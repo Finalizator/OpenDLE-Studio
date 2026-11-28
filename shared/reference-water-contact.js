@@ -44,8 +44,9 @@ export function contactWaterDrops({ objects, frame, previous = new Map(), time, 
     const key = String(object.id ?? contacts.size);
     const last = previous.get(key);
     const speed = Math.hypot(velocity[0], velocity[1], velocity[2]);
-    const crossed = Boolean(last) && Math.sign(last.height) !== 0 && Math.sign(height) !== 0 &&
-      Math.sign(height) !== Math.sign(last.height);
+    // Going under is a splash, and an object that was exactly at the surface counts as above it:
+    // comparing the signs of the two heights missed the frame it rested there before sinking.
+    const crossed = Boolean(last) && last.height >= 0 && height < 0;
     const due = !last || time - last.time >= interval;
     contacts.set(key, { time: crossed || due ? time : last.time, height });
     if (!crossed && !due) continue;

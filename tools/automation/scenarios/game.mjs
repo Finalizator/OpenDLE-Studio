@@ -260,6 +260,13 @@ async function scenario(_context, steps) {
     check('the menu is not a player-made overlay', menu.domMenu === false, menu);
     check('the editor is not in the page', menu.editor === false, menu);
     check('the loading overlay has gone', menu.loading === true, menu);
+    // The engine splash is a real picture, not a mark drawn for the page, and it has to be in the
+    // build: an exported game that shows a broken image looks unfinished.
+    const splash = await page.evaluate(`(() => {
+      const image = document.querySelector('#loading img');
+      return image ? { src: image.getAttribute('src'), width: image.naturalWidth, height: image.naturalHeight } : null;
+    })()`);
+    check('the loading screen shows the engine splash', Boolean(splash) && splash.width > 0 && splash.height > 0, splash);
 
     // Keyboard is how a Doom menu is used: ArrowDown moves, and the focused row is a real row. The
     // HUD rebuilds its nodes as state changes, so the focus is read back with a wait rather than
@@ -324,6 +331,31 @@ async function scenario(_context, steps) {
         afterWaterShot.state.preview && !afterWaterShot.state.lastError &&
         afterWaterShot.canvas.referenceWater === '1', afterWaterShot);
     }
+    // Walk by default, run with the speed key, and CapsLock as the always-run latch that can be
+    // turned off again. The latch used to stick: its state was read from the CapsLock key's own
+    // modifier flag, which some browsers report as the state the toggle is leaving.
+    const keyDown = code => page.send('Input.dispatchKeyEvent', { type: 'keyDown', code, key: code, windowsVirtualKeyCode: 0 });
+    const keyUp = code => page.send('Input.dispatchKeyEvent', { type: 'keyUp', code, key: code, windowsVirtualKeyCode: 0 });
+    const pressCapsLock = async () => { await keyDown('CapsLock'); await keyUp('CapsLock'); };
+    const runningNow = async () => {
+      await wait(250);
+      return page.evaluate('window.__game.status().run');
+    };
+    await keyDown('KeyW');
+    await wait(200);
+    const walking = await runningNow();
+    await keyDown('ShiftLeft'); const withShift = await runningNow();
+    await keyUp('ShiftLeft');
+    const afterShift = await runningNow();
+    await pressCapsLock(); const latched = await runningNow();
+    await pressCapsLock(); const unlatch = await runningNow();
+    const stored = await page.evaluate(`Object.fromEntries(Object.entries(localStorage))`);
+    await keyUp('KeyW');
+    check('the player walks by default', walking === false, { walking, stored });
+    check('the speed key runs', withShift === true, { walking, withShift });
+    check('letting go of the speed key walks again', afterShift === false, { withShift, afterShift });
+    check('CapsLock runs without the speed key', latched === true, { afterShift, latched });
+    check('pressing CapsLock again returns to walking', unlatch === false, { latched, unlatch });
     // Completing a level must not hand the player a free cursor. The next level rebuilds the runtime
     // and the renderer, and the pointer has to survive that — it belongs to the game, not the level.
     await page.evaluate('window.__game.start()');

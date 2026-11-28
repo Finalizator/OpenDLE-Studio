@@ -52,6 +52,12 @@ export async function run({ page }) {
       const caustics = await read(water.causticsTarget);
       if (caustics.some(value => !Number.isFinite(value))) throw new Error('Non-finite caustics');
       if (rippleError > 0.002 || spectrumError > 0.0002) throw new Error(JSON.stringify({ kind, rippleError, spectrumError }));
+      if (kind === 'clearwater') {
+        // A player resting in the water hands the ripple pass more drops than it takes; the queue
+        // used to grow without bound for the whole session.
+        for (let index = 0; index < 200; index++) water.surfaceDrop(0.2 + (index % 60) / 100, 0.5);
+        if (water.pendingDrops > 64) throw new Error('Clearwater drop queue is unbounded: ' + water.pendingDrops);
+      }
       water.dispose(); water.dispose();
       let rejected = false; try { water.update(5, [0, 1, 0]); } catch { rejected = true; }
       if (!rejected) throw new Error('Disposed runtime accepted an update');

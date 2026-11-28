@@ -74,6 +74,27 @@ export function setGameScreen(state, target) {
   state.hudState.cursor = screen !== 'playing';
 }
 
+/**
+ * The revision of the settings *defaults*.
+ *
+ * A stored settings object outlives the build that wrote it, so a default that changes meaning
+ * (version 2 turned `alwaysRun` off) has to be able to drop the old value. Without this the
+ * exported game kept running everywhere for anyone who had ever touched its options, because the
+ * old default had been written back as if the player had chosen it.
+ */
+export const GAME_SETTINGS_VERSION = 2;
+
+/** Stored settings from a build whose defaults meant something else. */
+export function migrateGameSettings(stored) {
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return {};
+  const values = { ...stored };
+  if (values.version !== GAME_SETTINGS_VERSION) {
+    delete values.alwaysRun;
+    values.version = GAME_SETTINGS_VERSION;
+  }
+  return values;
+}
+
 export function validateSetting(name, value) {
   const spec = GAME_SETTINGS[name];
   if (!spec || typeof value !== typeof spec.value ||
@@ -89,7 +110,8 @@ export function gameSettings(values = {}) {
   if (!values || typeof values !== 'object' || Array.isArray(values)) throw new Error('Game settings must be an object');
   const result = Object.fromEntries(Object.entries(GAME_SETTINGS).map(([key, spec]) => [key, spec.value]));
   for (const [key, value] of Object.entries(values)) {
-    if (key !== 'bindings') result[key] = validateSetting(key, value);
+    // `version` rides along in the stored object; it is not a setting.
+    if (key !== 'bindings' && key !== 'version') result[key] = validateSetting(key, value);
   }
   result.bindings = Object.fromEntries(Object.keys(GAME_BINDINGS).map(key => [key, key]));
   if (values.bindings !== undefined) {

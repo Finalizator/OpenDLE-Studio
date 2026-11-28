@@ -63,6 +63,11 @@ function pageSeeds(html) {
   const seeds = [];
   for (const match of String(html).matchAll(/<script[^>]*\btype=["']module["'][^>]*\bsrc=["']([^"']+)["']/gi)) seeds.push(match[1]);
   for (const match of String(html).matchAll(/<link[^>]*\brel=["']stylesheet["'][^>]*\bhref=["']([^"']+)["']/gi)) seeds.push(match[1]);
+  // A picture the page shows is part of the game too — the engine splash on the loading screen was
+  // in the checkout but not in the build, so an exported game opened on a broken image.
+  for (const match of String(html).matchAll(/<img[^>]*\bsrc=["']([^"']+)["']/gi)) {
+    if (!/^data:/i.test(match[1])) seeds.push(match[1]);
+  }
   return seeds.map(href => {
     if (/^[a-z]+:/i.test(href)) throw new Error(`A game page cannot load ${href}: it must ship with the build`);
     // `/x` is the build root (the studio's public folder); `./x` is the page's own folder.

@@ -177,6 +177,8 @@ export async function run({ page }) {
       unready: [...unready], screened: [...screened], raysAgain: [...raysAgain] }));
     passes.dispose(); passes.dispose();
     let disposedError = '';
+    try { passes.setSun(new THREE.Vector3(0, 1, 0)); } catch (error) { disposedError = error.message; }
+    if (!/disposed/.test(disposedError)) throw new Error('A disposed water pass accepted a sun update: ' + disposedError);
     try { passes.renderRays(mesh, camera); } catch (error) { disposedError = error.message; }
     if (!disposedError.includes('disposed')) throw new Error('Disposed water passes accepted rendering');
     clearPasses.dispose(); captured.dispose(); floorGeometry.dispose(); floor.dispose(); image.dispose();

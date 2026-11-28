@@ -13,7 +13,8 @@ import { createAudioPlayer } from '/audio.js';
 import { createHUDView } from '/hud-view.js';
 import { createRuntime, stepRuntime, lookPlayer } from '/shared/runtime.js';
 import { controllerSnapshot, gamepadLook, playRumble, readGamepads, rumbleEffect, stopRumble } from '/shared/gamepad.js';
-import { bindKey, gameSettings, mappedKeys, validBinding, setGameScreen } from '/shared/game-settings.js';
+import { capsLockState } from '/shared/caps-lock.js';
+import { bindKey, gameSettings, GAME_SETTINGS_VERSION, migrateGameSettings, mappedKeys, validBinding, setGameScreen } from '/shared/game-settings.js';
 import { statusBarHidden } from '/shared/game-view.js';
 import { selectGameLevel, stripInactiveLevels } from '/shared/game-levels.js';
 import { installIntermission } from '/shared/intermission.js';
@@ -129,11 +130,13 @@ function settingsKey() {
 function loadSettings() {
   let stored = {};
   try { stored = JSON.parse(localStorage.getItem(settingsKey()) || '{}') || {}; } catch { stored = {}; }
-  try { return gameSettings(stored); } catch { return gameSettings(); }
+  try { return gameSettings(migrateGameSettings(stored)); } catch { return gameSettings(); }
 }
 
 function saveSettings() {
-  try { localStorage.setItem(settingsKey(), JSON.stringify(game.settings)); } catch { /* storage is optional */ }
+  try {
+    localStorage.setItem(settingsKey(), JSON.stringify({ ...game.settings, version: GAME_SETTINGS_VERSION }));
+  } catch { /* storage is optional */ }
 }
 
 /**
@@ -471,7 +474,7 @@ async function startLevel(levelId, { progress = null, record = null, attempt = 1
   // The artwork loader owns most of the bar, so a first start shows it from the start instead of
   // jumping back from the level's own percentage to a smaller one.
   setLoading('Loading the level…', 4);
-  game.keys.clear(); game.pressed.clear();
+  clearHeldKeys();
   try {
     if (!game.hydrated) {
       const { failed } = await loadArtwork();
@@ -570,7 +573,7 @@ async function startLevel(levelId, { progress = null, record = null, attempt = 1
 
 /** Back to the game's own menu, from the pause screen or a finished campaign. */
 function quitToMenu() {
-  game.keys.clear(); game.pressed.clear();
+  clearHeldKeys();
   return openMenu();
 }
 
@@ -690,12 +693,20 @@ function onMenu() {
 
 /** The engine's menu screens are keyboard driven: arrows move between rows, Enter clicks one. */
 /**
- * CapsLock read from the event itself: it is a toggle, so a key held state cannot answer for it.
- * The runtime sees `CapsLock` in the held set and runs while the light is on.
+ * CapsLock as a latch: the runtime runs while `CapsLock` is held, and the press is the toggle.
+ * Reading the light from the CapsLock key's own event left the player running forever on browsers
+ * that report the state the toggle is leaving, so `shared/caps-lock.js` owns the rule.
  */
+let capsLocked = false;
+/** Drops every held key — a screen change, a lost window — without losing the CapsLock light. */
+function clearHeldKeys() {
+  game.keys.clear(); game.pressed.clear();
+  if (capsLocked) game.keys.add('CapsLock');
+}
 function syncCapsLock(event) {
-  const on = Boolean(event.getModifierState?.('CapsLock'));
-  if (on) game.keys?.add('CapsLock'); else game.keys?.delete('CapsLock');
+  capsLocked = capsLockState(capsLocked, event);
+  if (!game.keys) return;
+  if (capsLocked) game.keys.add('CapsLock'); else game.keys.delete('CapsLock');
 }
 
 function handleMenuKey(code) {
@@ -727,6 +738,9 @@ function handleMenuKey(code) {
 window.addEventListener('keydown', event => {
   primeAudio();
   syncCapsLock(event);
+  // CapsLock toggled the run latch above; it is not a held key, and adding it here would re-add a
+  // key the latch had just cleared.
+  if (event.code === 'CapsLock') return;
   // The Options sheet asks for the next key it sees (`captureGameBinding`); nothing read that, so
   // every rebind ended by doing nothing and the menu kept waiting. Escape cancels, as the HUD says.
   const binding = game.engine?.runtime?.bindingKey;
@@ -755,7 +769,7 @@ window.addEventListener('keydown', event => {
     if (runtime?.gameScreen === 'playing') {
       event.preventDefault();
       setGameScreen(runtime, 'pause');
-      game.keys.clear(); game.pressed.clear();
+      clearHeldKeys();
     } else if (onMenu() && handleMenuKey('Escape')) event.preventDefault();
     return;
   }
@@ -772,11 +786,14 @@ window.addEventListener('keydown', event => {
 }, true);
 window.addEventListener('keyup', event => {
   syncCapsLock(event);
-  // CapsLock raised its own keyup the moment it was pressed; deleting it here would drop the
-  // always-run flag until some other key repeated.
+  // The latch already decided; deleting the key here would clear a light that is still on.
   if (event.code !== 'CapsLock') game.keys.delete(event.code);
 });
-window.addEventListener('blur', () => { game.keys.clear(); game.pressed.clear(); });
+window.addEventListener('blur', () => {
+  clearHeldKeys();
+  // The light is still on after the window loses focus; only what was held is lost.
+  if (capsLocked) game.keys.add('CapsLock');
+});
 
 canvas.addEventListener('pointerdown', event => {
   const runtime = game.engine?.runtime;
@@ -945,6 +962,9 @@ window.__game = {
       // pair that answers "did my input reach the game?" without guessing.
       keys: [...game.keys].sort(),
       speed: Math.round(runtime?.speed ?? 0),
+      // What the movement code decided this tic: walking or running, which is what a report about
+      // the speed keys is really asking.
+      run: Boolean(runtime?.moveInput?.run),
       pointer: { locked: document.pointerLockElement === canvas, held: game.pointerHeld },
       // Save slots and save files, as the save and load screens see them; `saveStatus` is what the
       // menu prints under the rows, so a report can quote the game's own words.

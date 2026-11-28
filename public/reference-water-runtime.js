@@ -72,6 +72,8 @@ export function createReferenceWaterRuntime(renderer, {
     get rippleCenter() { return [...center]; },
     get causticShift() { return caustics.shift ? caustics.shift.value.toArray() : [0, 0]; },
     get idleWaves() { return waves; },
+    /** Drops waiting for the ripple pass; bounded, and a report can see it. */
+    get pendingDrops() { return drops.length; },
     /** Live dial: zero empties the schedule, so turning waves off stops them at once. */
     setIdleWaves(value) {
       live();
@@ -86,7 +88,14 @@ export function createReferenceWaterRuntime(renderer, {
       }
       const [x, z] = surfaceDropCoordinates(kind, u, v);
       if (kind === 'still') ripple.addDrop(x, z, radius, strength);
-      else { drops.push([x, z, radius, strength]); active = 0; }
+      else {
+        // The ripple pass takes one disturbance per step and stops after 900 steps of drift, so a
+        // player resting in the water could hand it drops faster than they are consumed. Only the
+        // newest ones can still be seen, and an unbounded queue is a leak in a long session.
+        drops.push([x, z, radius, strength]);
+        if (drops.length > 64) drops.splice(0, drops.length - 64);
+        active = 0;
+      }
     },
     addDrop(x, z, radius = kind === 'still' ? 0.03 : 0.022, strength = kind === 'still' ? 0.04 : 0.07) {
       live();

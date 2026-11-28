@@ -1107,7 +1107,10 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
     : (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
   // Shift toggles the walk/run default (the way Doom's `always_run` works), and CapsLock is the
   // "always run" switch on top of it: with the light on, the player runs whatever else is held.
-  const running = keys.has('CapsLock') || state.settings.alwaysRun !== keys.has('ShiftLeft');
+  // A settings object without the field means walking, not running: `undefined !== held` read as
+  // "run", which is what made a game started from an older save run everywhere.
+  const alwaysRun = state.settings.alwaysRun === true;
+  const running = keys.has('CapsLock') || (alwaysRun ? !keys.has('ShiftLeft') : keys.has('ShiftLeft'));
   const runMultiplier = running ? 2 : 1;
   // `GetPlayerInput(INPUT_FORWARDMOVE)` and `INPUT_SIDEMOVE` report what the player is doing this
   // tic, not what the settings say they could do: a script that waits for a shove to start could
@@ -1981,8 +1984,13 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
         const incoming = or ? new Map(picks || []) : null;
         if (or && !picks) picks = new Map();
         let branches = null;
-        for (let index = 0; index <= (event.conditions?.length || 0); index++) {
-          const condition = index === 0 ? event.condition : event.conditions[index - 1];
+        // A rule may have no first condition at all — the editor allows a list of additional ones,
+        // and GDevelop allows a rule with none — so the count follows what is actually there.
+        // Index 0 is the first condition only when the rule has one.
+        const first = event.condition ? 1 : 0;
+        const conditions = event.conditions || [];
+        for (let index = 0; index < first + conditions.length; index++) {
+          const condition = index < first ? event.condition : conditions[index - first];
           // Edge samplers must observe the frame even when another predicate decides the result.
           if (!or && !matches && !EDGE_CONDITIONS.has(condition.type)) continue;
           if (or) { picks.clear(); for (const [type, ids] of incoming) picks.set(type, ids); }

@@ -94,7 +94,9 @@ import { captureModelPreview } from './model-thumbnail.js';
 import { createPixiEditor, isEditableImage, PIXIEDITOR_KINDS } from './pixieditor.js';
 import { RENDER_RESOLUTIONS } from '/shared/render-resolution.js';
 import { installIntermission } from '/shared/intermission.js';
-import { GAME_SETTINGS, gameSettings, bindKey, mappedKeys, validBinding, setGameScreen, changeSetting, verticalFov } from '/shared/game-settings.js';
+import { GAME_SETTINGS, GAME_SETTINGS_VERSION, gameSettings, migrateGameSettings, bindKey, mappedKeys, validBinding,
+  setGameScreen, changeSetting, verticalFov } from '/shared/game-settings.js';
+import { capsLockState } from '/shared/caps-lock.js';
 import { controllerSnapshot, gamepadLook, playRumble, readGamepads, rumbleEffect, stopRumble } from '/shared/gamepad.js';
 import { statusBarHidden } from '/shared/game-view.js';
 import { engineTweaks } from '/shared/engine-tweaks.js';
@@ -6050,14 +6052,16 @@ async function beginPreview(gameMode = false, resumeSettings, start = false, lev
       hudView?.dispose(); hudView = null;
       runtime = null;
     }
+    previewCapsLocked = false;
     settingsStorageKey = `opendle-game-settings:${snapshot.title}`;
     let settings = resumeSettings;
     if (!settings) {
       const stored = localStorage.getItem(settingsStorageKey);
-      try { settings = gameSettings(stored ? JSON.parse(stored) : {}); }
+      try { settings = gameSettings(migrateGameSettings(stored ? JSON.parse(stored) : {})); }
       catch (error) {
         if (!confirm(`Saved game settings are invalid: ${error.message}. Reset them?`)) throw error;
-        settings = gameSettings(); localStorage.setItem(settingsStorageKey, JSON.stringify(settings));
+        settings = gameSettings();
+        localStorage.setItem(settingsStorageKey, JSON.stringify({ ...settings, version: GAME_SETTINGS_VERSION }));
       }
     }
     Object.assign(settings, readEngineTweaks());
@@ -6493,10 +6497,18 @@ document.addEventListener('keydown', event => {
   }
   if (!runtime || !(document.activeElement === $('preview') || event.code === 'Tab' && $('play-dialog').contains(document.activeElement))) return;
   if (INPUT_KEYS.includes(event.code) || validBinding(event.code)) event.preventDefault();
+  // CapsLock is the always-run latch, not a held key: the press toggles it, and the runtime reads it
+  // from the held set. Reading the light from its own key event left the player running for ever on
+  // browsers that report the state the toggle is leaving.
+  if (event.code === 'CapsLock') { syncPreviewCapsLock(event); return; }
   if (!keys.has(event.code)) pressed.add(event.code);
   keys.add(event.code);
+  syncPreviewCapsLock(event);
 }, true);
-document.addEventListener('keyup', event => { keys.delete(event.code); });
+document.addEventListener('keyup', event => {
+  syncPreviewCapsLock(event);
+  if (event.code !== 'CapsLock') keys.delete(event.code);
+});
 
 /**
  * Says what is plugged in, in the status line and in the pause menu's own readout, so "the
@@ -6552,12 +6564,22 @@ function pollGamepads(state, dt) {
   if ((look.x || look.y) && !state.hudState.cursor) lookPlayer(state, look.x, look.y);
   return result;
 }
+/** The play preview's CapsLock latch, kept in the same held set the keys use. */
+let previewCapsLocked = false;
+function syncPreviewCapsLock(event) {
+  previewCapsLocked = capsLockState(previewCapsLocked, event);
+  if (previewCapsLocked) keys.add('CapsLock'); else keys.delete('CapsLock');
+}
 window.addEventListener('blur', () => {
   lookDrag = null; keys.clear(); pressed.clear();
+  if (previewCapsLocked) keys.add('CapsLock');
   if (runtime) { runtime.input.mouseX = 0; runtime.input.mouseY = 0; }
   if (document.pointerLockElement === $('preview')) document.exitPointerLock();
 });
-$('preview').addEventListener('blur', () => { keys.clear(); pressed.clear(); });
+$('preview').addEventListener('blur', () => {
+  keys.clear(); pressed.clear();
+  if (previewCapsLocked) keys.add('CapsLock');
+});
 let lastFrame = performance.now();
 function frame(now) {
   const dt = (now - lastFrame) / 1000; lastFrame = now;
@@ -6582,7 +6604,7 @@ function frame(now) {
       addonHost.emit('frame', dt, runtime);
       if (settingsRevision !== runtime.settingsRevision) {
         settingsRevision = runtime.settingsRevision;
-        try { localStorage.setItem(settingsStorageKey, JSON.stringify(runtime.settings)); }
+        try { localStorage.setItem(settingsStorageKey, JSON.stringify({ ...runtime.settings, version: GAME_SETTINGS_VERSION })); }
         catch (error) { mouseStatus(`Settings could not be saved: ${error.message}`, true); }
       }
       const requests = runtime.menuRequests.splice(0);

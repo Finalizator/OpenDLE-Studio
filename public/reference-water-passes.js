@@ -102,6 +102,8 @@ export function createReferenceWaterPasses(renderer, {
     for (const target of targets) target.dispose();
     throw error;
   }
+  const scratchSize = new THREE.Vector2(), scratchViewport = new THREE.Vector4();
+  const scratchScissor = new THREE.Vector4(), scratchColor = new THREE.Color();
   const passScene = new THREE.Scene();
   const proxyGeometry = new THREE.BufferGeometry();
   const proxy = new THREE.Mesh(proxyGeometry, reflection);
@@ -113,6 +115,7 @@ export function createReferenceWaterPasses(renderer, {
     material,
     /** Turns the screen-space reflection on or off without rebuilding the graph. */
     setScreenSpaceReflections(value) {
+      if (disposed) throw new Error('Water passes have been disposed');
       if (typeof value !== 'boolean') throw new TypeError('Screen-space reflections is a yes or no');
       if (value && !screen?.isTexture) {
         throw new TypeError('Screen-space reflections need a picture of the level without the water');
@@ -120,8 +123,12 @@ export function createReferenceWaterPasses(renderer, {
       ssrEnabled.value = value ? 1 : 0;
     },
     /** False until the screen picture holds a drawn frame; before that the sky is reflected. */
-    setScreenReady(value) { screenReady.value = value ? 1 : 0; },
+    setScreenReady(value) {
+      if (disposed) throw new Error('Water passes have been disposed');
+      screenReady.value = value ? 1 : 0;
+    },
     setSun(value) {
+      if (disposed) throw new Error('Water passes have been disposed');
       if (!value?.isVector3 || !Number.isFinite(value.lengthSq()) || Math.abs(value.lengthSq() - 1) > 0.0001) {
         throw new RangeError('Water sun direction must be normalized');
       }
@@ -130,11 +137,14 @@ export function createReferenceWaterPasses(renderer, {
     renderRays(mesh, camera) {
       if (disposed) throw new Error('Water passes have been disposed');
       if (!mesh?.isMesh || !camera?.isCamera || !mesh.geometry) throw new TypeError('Water passes require a mesh and camera');
-      const size = renderer.getDrawingBufferSize(new THREE.Vector2());
-      const viewport = renderer.getViewport(new THREE.Vector4()), scissor = renderer.getScissor(new THREE.Vector4());
+      // These are read and written every frame for every surface; allocating them here was a few
+      // hundred short-lived objects a second on a map with a pool in view.
+      const size = scratchSize, viewport = scratchViewport, scissor = scratchScissor;
+      renderer.getDrawingBufferSize(size);
+      renderer.getViewport(viewport); renderer.getScissor(scissor);
       const pixelRatio = renderer.getPixelRatio();
       const scissorTest = renderer.getScissorTest(), previousTarget = renderer.getRenderTarget();
-      const previousColor = renderer.getClearColor(new THREE.Color()), previousAlpha = renderer.getClearAlpha();
+      const previousColor = renderer.getClearColor(scratchColor), previousAlpha = renderer.getClearAlpha();
       const autoClear = renderer.autoClear;
       const centerValue = runtime.rippleCenter;
       rippleCenter.value.set(centerValue[0], centerValue[1]);
