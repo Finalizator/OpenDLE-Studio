@@ -47,7 +47,8 @@ import { WEDGE_INDICES, wedgeCorners } from '/shared/ramp.js';
 import { createWorldNodeObject, createWorldTerminalController, gameplayCrosshairVisible, setWorldNodePose } from './world-media.js';
 import { chunkFoliage, chunkVisible, foliageInstanceCount, foliageOf, instanceTransform, transformQuaternion } from '../shared/foliage.js';
 import { brushFaceRecord } from '/shared/brush-batch.js';
-import { contactWaterDrops } from '/shared/reference-water-contact.js';
+import { PHYSICS_SCALE } from '/shared/physics.js';
+import { contactObjects, contactWaterDrops } from '/shared/reference-water-contact.js';
 import { createReferenceWaterRuntime } from './reference-water-runtime.js';
 import { createReferenceWaterScene } from './reference-water-scene.js';
 import { createReferenceWaterPasses } from './reference-water-passes.js';
@@ -368,30 +369,6 @@ export async function createPreview(canvas, project, state, { editor = false, on
       invalidateReferenceWater();
     };
   }
-  /**
-   * What can disturb a surface: the player and every body the physics world moves, in renderer
-   * coordinates (the map's Y is the renderer's Z).
-   */
-  function waterContactObjects() {
-    const objects = [], player = state?.player;
-    if (player && Number.isFinite(player.x) && Number.isFinite(player.y)) {
-      const velocity = state.momentum || {};
-      objects.push({ id: 'player', position: [player.x, player.z ?? 0, player.y],
-        velocity: [velocity.x || 0, velocity.z || 0, velocity.y || 0] });
-    }
-    const bodies = state?.physics?.bodies;
-    if (!(bodies instanceof Map)) return objects;
-    const playerId = (state.entities || []).find(entity => entity.type === 'player')?.id;
-    for (const [id, body] of bodies) {
-      if (id === playerId || typeof body?.isDynamic !== 'function') continue;
-      if (!body.isDynamic() && !body.isKinematic()) continue;
-      const position = body.translation?.(), velocity = body.linvel?.();
-      if (!position || !velocity) continue;
-      objects.push({ id, position: [position.x, position.z, position.y],
-        velocity: [velocity.x, velocity.z, velocity.y] });
-    }
-    return objects;
-  }
   function includeWaterScene(object) {
     for (let parent = object; parent && parent !== scene; parent = parent.parent) {
       if (parent.userData.referenceWater || parent.userData.waterRayExclude) return false;
@@ -451,7 +428,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
       canvas.dataset.referenceWaterPhase = 'simulation';
       entry.runtime.update(waterTime, localSun.toArray());
       if (objectWaves > 0) {
-        contacts ||= waterContactObjects();
+        contacts ||= contactObjects(state, { physicsScale: PHYSICS_SCALE });
         const touched = contactWaterDrops({ objects: contacts, frame: entry.frame, previous: entry.contacts,
           time: Math.max(0, waterTime), intensity: objectWaves });
         entry.contacts = touched.contacts;

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createProject, validateProject } from '../shared/project.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
-import { contactWaterDrops } from '../shared/reference-water-contact.js';
+import { contactObjects, contactWaterDrops } from '../shared/reference-water-contact.js';
 import { capsLockState } from '../shared/caps-lock.js';
 import { gameSettings, GAME_SETTINGS_VERSION, migrateGameSettings } from '../shared/game-settings.js';
 import { gameModuleClosure } from '../server/game-build.js';
@@ -84,4 +84,28 @@ test('the exported game ships the pictures its page shows', () => {
   const files = gameModuleClosure(root).map(file => file.path);
   assert.ok(files.includes('splash.webp'), 'the loading splash must be in the build');
   assert.ok(files.includes('index.html'));
+});
+
+test('a physics body ripples where its entity is, not 64 times closer', () => {
+  const state = {
+    player: { id: 'player', x: 10, y: 20, z: 30 },
+    momentum: { x: 1, y: 2, z: 0 },
+    entities: [
+      { id: 'player', type: 'player', x: 10, y: 20, z: 30 },
+      { id: 'crate', type: 'prop', x: 640, y: 320, z: 48 },
+    ],
+    physics: { bodies: new Map([
+      ['player', { isDynamic: () => true, translation: () => ({ x: 10 / 64, y: 30 / 64, z: 20 / 64 }), linvel: () => ({ x: 1, y: 0, z: 0 }) }],
+      ['crate', { isDynamic: () => true, translation: () => ({ x: 10, y: .75, z: 5 }), linvel: () => ({ x: 2, y: 0, z: -.5 }) }],
+      ['wall', { isDynamic: () => false, isKinematic: () => false, translation: () => ({ x: 0, y: 0, z: 0 }), linvel: () => ({ x: 0, y: 0, z: 0 }) }],
+      ['ghost', { isDynamic: () => false, isKinematic: () => true, translation: () => ({ x: 0, y: 0, z: 0 }), linvel: () => ({ x: 0, y: 0, z: 0 }) }],
+    ]) },
+  };
+  const objects = contactObjects(state);
+  const crate = objects.find(object => object.id === 'crate');
+  assert.deepEqual(crate.position, [640, 48, 320], 'the entity position, in map units');
+  assert.deepEqual(crate.velocity, [128, -32, 0], 'body velocity scaled back into map units');
+  assert.equal(objects.filter(object => object.id === 'player').length, 1, 'the player is not counted twice');
+  assert.equal(objects.some(object => object.id === 'wall'), false, 'a fixed body cannot move');
+  assert.equal(objects.some(object => object.id === 'ghost'), false, 'a body with no entity has no place');
 });

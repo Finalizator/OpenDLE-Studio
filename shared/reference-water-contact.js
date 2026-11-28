@@ -56,3 +56,37 @@ export function contactWaterDrops({ objects, frame, previous = new Map(), time, 
   }
   return { drops, contacts };
 }
+
+/**
+ * The things that can disturb a surface this frame: the player and every body the physics world
+ * moves, in renderer coordinates (the map's Y is the renderer's Z).
+ *
+ * A body's translation is in the physics world's own units — map units divided by the physics
+ * scale — while the renderer and the surface frame are in map units, so the *entity* supplies the
+ * position. Putting the body's translation straight into the frame put every prop's ripple a factor
+ * of 64 away from where it really touched the water.
+ */
+export function contactObjects(state, { physicsScale = 64 } = {}) {
+  const objects = [];
+  const player = state?.player;
+  if (player && Number.isFinite(player.x) && Number.isFinite(player.y)) {
+    const velocity = state.momentum || {};
+    objects.push({ id: 'player', position: [player.x, player.z ?? 0, player.y],
+      velocity: [velocity.x || 0, velocity.z || 0, velocity.y || 0] });
+  }
+  const bodies = state?.physics?.bodies;
+  if (!(bodies instanceof Map)) return objects;
+  const entities = new Map((state.entities || []).map(entity => [entity.id, entity]));
+  const playerId = (state.entities || []).find(entity => entity.type === 'player')?.id;
+  const scale = Number.isFinite(physicsScale) && physicsScale > 0 ? physicsScale : 64;
+  for (const [id, body] of bodies) {
+    if (id === playerId || typeof body?.isDynamic !== 'function') continue;
+    if (!body.isDynamic() && !body.isKinematic()) continue;
+    const entity = entities.get(id);
+    if (!entity || !Number.isFinite(entity.x) || !Number.isFinite(entity.y)) continue;
+    const velocity = body.linvel?.() || { x: 0, y: 0, z: 0 };
+    objects.push({ id, position: [entity.x, entity.z ?? 0, entity.y],
+      velocity: [velocity.x * scale, velocity.z * scale, velocity.y * scale] });
+  }
+  return objects;
+}
