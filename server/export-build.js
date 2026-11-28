@@ -484,6 +484,9 @@ three.js (r180) - MIT License
   Bundled files: vendor/three/*, vendor/three-addons/*
   License text: licenses/three-LICENSE.txt
 
+StillWaterPool and OceanClearwater water shaders - MIT License
+  License texts: licenses/threejs-water.txt and licenses/clearwater.txt
+
 Rapier 3D (@dimforge/rapier3d-compat 0.19.3) - Apache License 2.0
   Source: https://github.com/dimforge/rapier.js
   Bundled files: vendor/rapier/rapier.mjs (WebAssembly module embedded)
@@ -599,6 +602,8 @@ export async function createPortableBuild({
   add('data/project.json', documentBytes(data.document), 0o644);
   for (const file of data.files) add(file.path, file.bytes, 0o644);
   add('licenses/three-LICENSE.txt', readSource(join(nodeModules, 'three', 'LICENSE')));
+  add('licenses/threejs-water.txt', readSource(join(root, 'Docs', 'licenses', 'threejs-water.txt')));
+  add('licenses/clearwater.txt', readSource(join(root, 'Docs', 'licenses', 'clearwater.txt')));
   add('licenses/THIRD-PARTY-NOTICES.txt', noticeText());
   add('version.ini', gameVersionFile({ engine: engineVersion, game: gameRelease }));
   add('LICENSE', readSource(join(root, 'LICENSE')));

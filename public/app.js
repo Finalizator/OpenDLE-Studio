@@ -1651,7 +1651,7 @@ function installLibraryShader(next, folder) {
   const existing = next.shaders.find(shader => shader.library === entry.folder);
   if (existing) {
     // Applying the same library shader twice must not leave two copies drifting apart.
-    existing.source = entry.source;
+    if (entry.language === 'glsl') existing.source = entry.source;
     existing.uniforms = { ...entry.uniforms, ...existing.uniforms };
     return existing.id;
   }
@@ -1707,6 +1707,11 @@ const SHADER_LOOK_RANGES = {
   exposure: [.1, 2, .01], patch: [16, 600, 1], tileSize: [8, 400, 1],
 };
 function openShaderLook(preferredId = '') {
+  const preferred = (project.shaders || []).find(shader => shader.id === preferredId);
+  if (preferred?.language === 'reference-water') {
+    status(`${preferred.name} uses its native water simulation and has no adjustable dials yet`);
+    return;
+  }
   const shaders = (project.shaders || []).filter(shader => Object.keys(shader.uniforms || {}).length);
   if (!shaders.length) { status('This project has no shader with adjustable dials yet', true); return; }
   // The brush's own shader, or the water one by name, or whatever has dials: a mapper who asked for
@@ -1901,11 +1906,13 @@ function renderBrushFaceInspector(parent, brush) {
   field(parent, 'Push along normal', input(0, 'number', value => edit(next => {
     moveBrushFace(next, brush.id, selection.face, value);
   }, 'Face pushed')));
-  field(parent, 'Shader', select([['', 'Same as the brush'], ...(project.shaders || []).map(shader => [shader.id, shader.name])],
+  field(parent, 'Shader', select([['', 'Same as the brush'], ...(project.shaders || []).map(shader => [shader.id, shader.name]),
+    ...libraryOptions('surface')],
     face.shaderId || '', id => edit(next => {
       const target = next.map.brushes.find(entry => entry.id === brush.id);
       const faces = facesOf(target);
-      if (id) faces[selection.face].shaderId = id; else delete faces[selection.face].shaderId;
+      if (id.startsWith('library:')) faces[selection.face].shaderId = installLibraryShader(next, id.slice('library:'.length));
+      else if (id) faces[selection.face].shaderId = id; else delete faces[selection.face].shaderId;
     }, 'Face shader changed'), 'Face shader'));
   parent.append(button('Back to the brush', () => { selection = { kind: 'brush', id: brush.id }; render(); }));
   parent.append(make('p', 'A face is a plane and a texture frame. Moving it keeps that frame, so a texture does not slide when a wall is pushed out.', 'muted'));
@@ -3694,11 +3701,19 @@ function renderEnvironment() {
   parent.replaceChildren();
   parent.append(make('h2', 'Renderer and GLSL effects'), make('p',
     'WebGPU is preferred when available; WebGL2 is the explicit fallback. Browsers do not expose native Vulkan. The preview reports its actual API. GLSL effects run on both backends using the portable effect function below.', 'muted'));
-  field(parent, 'World shader', select([['', 'No effect'], ...(project.shaders || []).map(shader => [shader.id, shader.name])],
+  field(parent, 'World shader', select([['', 'No effect'], ...(project.shaders || []).filter(shader => shader.language === 'glsl').map(shader => [shader.id, shader.name])],
     project.environment.shaderId || '', value => edit(next => {
       if (value) next.environment.shaderId = value; else delete next.environment.shaderId;
     })));
   for (const shader of project.shaders || []) {
+    if (shader.language === 'reference-water') {
+      const details = make('details');
+      details.append(make('summary', `${shader.name} / native water`),
+        make('p', 'Native multipass water is applied to brush surfaces, not edited as GLSL.', 'muted'),
+        button('Delete shader', () => edit(next => { next.shaders = next.shaders.filter(item => item.id !== shader.id); })));
+      parent.append(details);
+      continue;
+    }
     const details = make('details'); details.append(make('summary', `${shader.name} / GLSL`));
     field(details, 'Name', input(shader.name, 'text', value => edit(next => { next.shaders.find(item => item.id === shader.id).name = value; })));
     const source = make('textarea'); source.rows = 10; source.value = shader.source;

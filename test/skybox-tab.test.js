@@ -58,7 +58,7 @@ test('the tab opens on a 3D viewport and offers the coverage map beside it', () 
   // One builder for both: the tab cannot show a sky the game would not draw.
   assert.match(viewport, /import \{ createSkyMaterial \} from '\.\/sky-material\.js'/);
   const render = readFileSync(resolve(root, 'public/render.js'), 'utf8');
-  assert.match(render, /import \{ createSkyMaterial \} from '\.\/sky-material\.js'/);
+  assert.match(render, /import \{ createSkyMaterial(?:, [\w, ]+)? \} from '\.\/sky-material\.js'/);
   assert.match(viewport, /createBrowserRenderer/, 'it is a real renderer, not a picture');
 });
 

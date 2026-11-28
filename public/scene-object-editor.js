@@ -919,7 +919,7 @@ export function createSceneObjectEditor({ callbacks }) {
       }
       if (!isRoot && visible('Shader')) {
         shown++;
-        const shaders = callbacks.shaders?.() || [];
+        const shaders = (callbacks.shaders?.() || []).filter(shader => shader.language === 'glsl');
         propertyRow(dom.properties, {
           label: 'Shader', value: target.shaderId ?? '',
           editor: selectEditor([['', '(use the level shader)'], ...shaders.map(shader => [shader.id, shader.name])],

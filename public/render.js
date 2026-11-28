@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { uniform, float, vec2, vec3, vec4, attribute, varying, materialColor, positionWorld, positionGeometry, output, uv, screenUV, viewportUV, texture, sin, cos, tan, atan, asin, cross, normalize, length, clamp, mix, fract,
+import { uniform, float, vec2, vec3, vec4, attribute, varying, materialColor, positionWorld, positionGeometry, output, uv, screenUV, viewportUV, texture, sin, cos, cross, normalize, length, clamp, mix, fract,
   reference, materialRotation, modelWorldMatrix, cameraViewMatrix, cameraWorldMatrix, rotate } from 'three/tsl';
 import { createBrowserRenderer } from './renderer-backend.js';
 import { compileGLSLEffect } from './shader-effects.js';
@@ -26,7 +26,7 @@ import { eyePosition, upVector, viewDirection } from '/shared/gravity.js';
 import { restoreCulling, restoreVisibility, revealForWarmup, uncullDrawables } from '/shared/render-warmup.js';
 import { skyView } from '/shared/sky-view.js';
 import { decodeSkyImage, skyImageFormat } from './sky-textures.js';
-import { createSkyMaterial } from './sky-material.js';
+import { createSkyMaterial, panoramaSkyNode } from './sky-material.js';
 import { normalizeSkybox, coverageWindow, skyboxSignature, SKY_LAYER_DRAW_LIMIT, animationFrameAt, activeSkybox, SKY_FACES } from '/shared/skybox.js';
 import { liveProjectPlan, entityRepresentation, entityMediaSignature, modelOrientation, modelWorldBox, entityOrigin, spriteWorldBox, spritePlacement } from '/shared/entity-visuals.js';
 import { renderBufferSize } from '/shared/render-resolution.js';
@@ -37,7 +37,6 @@ import { areaVolume, areaYaw } from '/shared/areas.js';
 import { gameView, viewNeedsScissor } from '/shared/game-view.js';
 import { gameLevelAssetIds } from '/shared/game-levels.js';
 import { skyAssetFor, skyRequestName } from '/shared/sky.js';
-import { skyDomeMapping } from '/shared/sky-dome.js';
 import { createSpriteIndex } from '/shared/sprite-animation.js';
 import { actorIndex, actorForThing, actorSpriteLook } from '/shared/actors.js';
 import { createFrameStats, createDatasetWriter } from '/shared/perf.js';
@@ -47,6 +46,11 @@ import { viewBob, weaponBob } from '/shared/player-motion.js';
 import { WEDGE_INDICES, wedgeCorners } from '/shared/ramp.js';
 import { createWorldNodeObject, createWorldTerminalController, gameplayCrosshairVisible, setWorldNodePose } from './world-media.js';
 import { chunkFoliage, chunkVisible, foliageInstanceCount, foliageOf, instanceTransform, transformQuaternion } from '../shared/foliage.js';
+import { brushFaceRecord } from '/shared/brush-batch.js';
+import { createReferenceWaterRuntime } from './reference-water-runtime.js';
+import { createReferenceWaterScene } from './reference-water-scene.js';
+import { createReferenceWaterPasses } from './reference-water-passes.js';
+import { waterWorldLightNode } from './reference-water-lighting.js';
 
 /**
  * A sprite that stands up, the way every Doom sprite does.
@@ -61,6 +65,7 @@ import { chunkFoliage, chunkVisible, foliageInstanceCount, foliageOf, instanceTr
  * world's up. Everything else — `center`, `scale`, rotation, size attenuation — behaves as before.
  */
 export class UprightSpriteMaterial extends THREE.SpriteNodeMaterial {
+  get isUprightSpriteMaterial() { return true; }
   setupPositionView(builder) {
     const { object } = builder;
     const { positionNode, rotationNode, scaleNode, sizeAttenuation } = this;
@@ -297,6 +302,114 @@ export async function createPreview(canvas, project, state, { editor = false, on
   // `iResolution` for Shadertoy effects: one uniform shared by every compiled effect.
   const effectResolution = uniform(new THREE.Vector2(1280, 720));
   const screenObjects = new Set();
+  const referenceWaters = new Set();
+  let referenceScene = null;
+  let referenceSkySignature = '';
+  const referenceSkyResources = [];
+  function disposeReferenceSky() {
+    for (const resource of referenceSkyResources.splice(0)) {
+      resource.geometry.dispose(); resource.material.dispose();
+      for (const cube of resource.cubes) cube.dispose();
+    }
+  }
+  function invalidateReferenceWater() {
+    for (const entry of referenceWaters) {
+      entry.passes?.dispose();
+      entry.passes = null;
+    }
+    referenceScene?.dispose(); referenceScene = null;
+    referenceSkySignature = '';
+    disposeReferenceSky();
+  }
+  function referenceWaterFor(id) {
+    const shader = project.shaders?.find(entry => entry.id === id);
+    return shader?.language === 'reference-water' ? shader.water : null;
+  }
+  function registerReferenceWater(mesh, kind, frame) {
+    const entry = { mesh, kind, frame, runtime: createReferenceWaterRuntime(renderer, { kind }), passes: null };
+    mesh.userData.referenceWater = true;
+    referenceWaters.add(entry);
+    invalidateReferenceWater();
+    return () => {
+      if (!referenceWaters.delete(entry)) return;
+      entry.passes?.dispose(); entry.runtime.dispose();
+      invalidateReferenceWater();
+    };
+  }
+  function includeWaterScene(object) {
+    for (let parent = object; parent && parent !== scene; parent = parent.parent) {
+      if (parent.userData.referenceWater || parent.userData.waterRayExclude) return false;
+    }
+    return !object.isLine && !object.isPoints;
+  }
+  function referenceSky(direction) {
+    const sky = activeSkybox(state, project);
+    if (sky && (sky.layers.some(layer => layer.assetId || layer.faces) || sky.shape === 'procedural')) {
+      const built = createSkyMaterial(sky, textures, { direction });
+      referenceSkyResources.push(built);
+      const background = new THREE.Color(project.environment.sky);
+      return mix(vec3(background.r, background.g, background.b), built.fragment.rgb, built.fragment.a);
+    }
+    const id = backgroundScene.userData.skyAssetId;
+    const asset = assetMap.get(id);
+    const panorama = backgroundScene.userData.panorama;
+    if (asset && textures.has(id) && panorama) {
+      return panoramaSkyNode(textures.get(id), direction, panorama.userData.panoramaUniforms.scroll,
+        { doom: project.environment.skyMode === 'doom', width: asset.width || 1024, height: asset.height || 240 }).rgb;
+    }
+    const color = new THREE.Color(project.environment.sky);
+    return vec3(color.r, color.g, color.b);
+  }
+  function renderReferenceWaters() {
+    if (!referenceWaters.size) {
+      delete canvas.dataset.referenceWater;
+      delete canvas.dataset.referenceWaterKinds;
+      return;
+    }
+    canvas.dataset.referenceWaterPhase = 'capture';
+    const skySignature = JSON.stringify([activeSkybox(state, project), backgroundScene.userData.skyAssetId]);
+    if (referenceSkySignature && skySignature !== referenceSkySignature) invalidateReferenceWater();
+    if (referenceScene?.structureChanged()) invalidateReferenceWater();
+    if (!referenceScene) {
+      referenceScene = createReferenceWaterScene(scene, { camera, include: includeWaterScene, opticalPasses: 'separate' });
+      referenceSkySignature = skySignature;
+    } else referenceScene.update();
+    const skybox = activeSkybox(state, project);
+    const azimuth = (skybox?.sun?.azimuth ?? 135) * Math.PI / 180;
+    const elevation = (skybox?.sun?.elevation ?? 40) * Math.PI / 180;
+    const sun = new THREE.Vector3(Math.cos(elevation) * Math.cos(azimuth), Math.sin(elevation),
+      Math.cos(elevation) * Math.sin(azimuth));
+    for (const entry of referenceWaters) {
+      if (!entry.mesh.visible || !entry.mesh.parent) continue;
+      const n = new THREE.Vector3(...entry.frame.normal), u = new THREE.Vector3(...entry.frame.tangentU);
+      const v = new THREE.Vector3(...entry.frame.tangentV);
+      const localSun = new THREE.Vector3(sun.dot(u), Math.max(0.001, sun.dot(n)), sun.dot(v)).normalize();
+      canvas.dataset.referenceWaterPhase = 'simulation';
+      entry.runtime.update(engineWaterTime(), localSun.toArray());
+      if (!entry.passes) {
+        entry.passes = createReferenceWaterPasses(renderer, {
+          kind: entry.kind, runtime: entry.runtime, scene: referenceScene, frame: entry.frame,
+          sun: sun.clone(), sky: referenceSky,
+          shade: (sample, hit, point, triangle) => sample.rgb.mul(waterWorldLightNode(triangle.light, point, lightBoost, lightNodes)),
+        });
+        entry.mesh.material = entry.passes.material;
+      }
+      entry.passes.setSun(sun);
+      for (const built of referenceSkyResources) {
+        built.uniforms.skyTime.value = Number(state?.skyClock) || 0;
+        for (const layer of built.layers) {
+          const index = animationFrameAt(layer.layer.animation, built.uniforms.skyTime.value);
+          const asset = index < 0 ? null : layer.layer.animation.frames[index]?.assetId;
+          if (asset && textures.has(asset)) layer.sampler.value = textures.get(asset);
+        }
+      }
+      canvas.dataset.referenceWaterPhase = 'rays';
+      entry.passes.renderRays(entry.mesh, camera);
+    }
+    canvas.dataset.referenceWater = String(referenceWaters.size);
+    canvas.dataset.referenceWaterKinds = [...new Set([...referenceWaters].map(entry => entry.kind))].join(',');
+    canvas.dataset.referenceWaterPhase = 'ready';
+  }
   /**
    * The clock a water surface rides.
    *
@@ -441,6 +554,9 @@ export async function createPreview(canvas, project, state, { editor = false, on
   function dispose() {
     if (disposed) return;
     disposed = true;
+    invalidateReferenceWater();
+    for (const entry of referenceWaters) entry.runtime.dispose();
+    referenceWaters.clear();
     terminalController?.dispose();
     for (const resource of crosshairResources) resource.dispose();
     for (const release of disposers.splice(0)) { try { release(); } catch { /* already gone */ } }
@@ -1187,6 +1303,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
       brushPbrMeshes.length = 0;
       for (const child of [...brushRoot.children]) {
         brushRoot.remove(child);
+        child.userData.disposeReferenceWater?.();
         child.geometry?.dispose();
       }
       if (typeof brushGeometry !== 'function') return;
@@ -1221,18 +1338,22 @@ export async function createPreview(canvas, project, state, { editor = false, on
           // frame with the same field the shader shades and refracts through. Everything else is
           // the flat fan it always was.
           const moving = isWaterBrush(brush) && entry.plane.normal[2] > .5;
-          const piece = (moving && buildWaterSurface(entry.points.map(point => [point[0], point[2], point[1]]),
-            { uvAt: point => brushFaceUv(face, entry.plane.normal, point), water: waterSettings(brush) })) || flat();
+          const shaderId = face.shaderId || brush.shaderId || '';
+          const referenceWater = referenceWaterFor(shaderId);
+          const record = referenceWater ? brushFaceRecord(brush, entry, { referenceWater }) : null;
+          const piece = record ? { positions: record.positions, uvs: record.uvs, index: record.indices, frame: record.frame }
+            : (moving && buildWaterSurface(entry.points.map(point => [point[0], point[2], point[1]]),
+              { uvAt: point => brushFaceUv(face, entry.plane.normal, point), water: waterSettings(brush) })) || flat();
           // A water body's own colour and transparency are part of the look, so they join the
           // batch key: two pools of different blues are two draws, not one average.
           const water = isWaterBrush(brush) ? waterSettings(brush) : null;
-          const shaderId = face.shaderId || brush.shaderId || '';
           // A moving surface and a still one cannot share a buffer, so the key says which it is.
-          const key = [shaderId, face.material || face.texture || '',
+          const key = [shaderId, face.material || face.texture || '', referenceWater ? entry.index : '',
             water ? `${water.color}/${water.opacity}/${moving ? 'moving' : 'still'}` : ''].join('|');
           if (!byMaterial.has(key)) {
             byMaterial.set(key, { positions: [], uvs: [], index: [], shaderId, water,
-              moving, material: (face.material && brushMaterialForMaterial(face.material)) || brushMaterialFor(face.texture) });
+              moving: moving && !referenceWater, referenceWater, frame: piece.frame,
+              material: (face.material && brushMaterialForMaterial(face.material)) || brushMaterialFor(face.texture) });
           }
           const target = byMaterial.get(key);
           const base = target.positions.length / 3;
@@ -1240,8 +1361,9 @@ export async function createPreview(canvas, project, state, { editor = false, on
           target.uvs.push(...piece.uvs);
           for (const value of piece.index) target.index.push(value + base);
         }
-        for (const { positions, uvs, index, material: baseMaterial, shaderId, water, moving } of byMaterial.values()) {
-          const { material: surfaceMaterial, waves } = brushSurface({ shaderId, base: baseMaterial, water });
+        for (const { positions, uvs, index, material: baseMaterial, shaderId, water, moving, referenceWater, frame } of byMaterial.values()) {
+          const { material: surfaceMaterial, waves } = referenceWater ? { material: baseMaterial, waves: null }
+            : brushSurface({ shaderId, base: baseMaterial, water });
           const buffer = new THREE.BufferGeometry();
           buffer.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
           buffer.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
@@ -1249,6 +1371,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
           buffer.computeVertexNormals();
           buffer.computeBoundingSphere();
           const mesh = new THREE.Mesh(buffer, surfaceMaterial);
+          if (referenceWater) mesh.userData.disposeReferenceWater = registerReferenceWater(mesh, referenceWater, frame);
           // The LOD switch walks these too, so a material's brush faces lose their normal and
           // detail maps with distance exactly as the walls do.
           if (surfaceMaterial.userData?.pbrVariants) {
@@ -1367,41 +1490,11 @@ export async function createPreview(canvas, project, state, { editor = false, on
         const forward = vec3(cos(pitch).mul(cos(heading)), sin(pitch), cos(pitch).mul(sin(heading)));
         const right = vec3(sin(heading).negate(), 0, cos(heading));
         const ray = normalize(forward.add(right.mul(p.x).mul(aspect)).add(cross(right, forward).mul(p.y)));
-        const doom = environment.skyMode === 'doom';
-        // A Doom sky is tiled around the view until it is at least 1024 pixels wide
-        // (`SetupMatrices` in hw_skydome.cpp: `xscale = texw < 1024 ? 1024 / texw : 1`), so a
-        // 1024-wide sky covers the whole turn once and a 256-wide one wraps four times. The
-        // sky is turned by `scroll`, which the caller derives from MAPINFO's `sky1` speed.
-        const tiling = Math.max(1, Math.floor(1024 / (skyAsset.width || 1024)));
-        const u = atan(ray.z, ray.x).add(scroll).div(6.2831853).mul(tiling);
-        const elevation = atan(ray.y, length(ray.xz));
-        // Doom's sky is a dome **60 degrees tall** — `SkyVertexDoom` walks `maxSideAngle = 60`
-        // and lays the picture's rows over it. Where the picture sits on that dome depends on
-        // its height: `FSkyVertexBuffer::SetupMatrices` has a branch per size, and a stock
-        // 128-row sky takes the `texh < 200` one, which drops the dome 1250 units and squashes
-        // it to `texh / 230`. `skyDomeMapping` holds that table, so the numbers here are read
-        // from GZDoom instead of remembered. With the 200..240 branch (the only one written
-        // before) a 128-row sky sat 4100 units too high and sampled its dark upper band where
-        // the mountains belong, which is the flat black sky seen through windows.
-        const skyRows = skyAsset.height || 240;
-        // A tiled sky is GZDoom's `LEVEL_FORCETILEDSKY` map flag, which the importer does not
-        // carry; a stock Doom level leaves it off.
-        const dome = skyDomeMapping(skyRows);
-        const skyScale = dome.scale, skyShift = dome.shift;
-        const skySlope = tan(elevation);
-        const skyRadius = length(vec2(skySlope, skyScale));
-        const skyTheta = atan(skySlope, skyScale).sub(asin(clamp(float(skyShift).div(skyRadius), -1, 1)));
-        // A picture shorter than the dome covers repeats, as GZDoom's `CLAMP_NONE` does.
-        const wrapped = () => skyTheta.div(1.0471976).oneMinus().mul(dome.textureScale).fract();
-        const v = doom
-          ? dome.textureScale === 1
-            ? clamp(skyTheta.div(1.0471976).oneMinus(), .001, .999)
-            : clamp(wrapped(), .001, .999)
-          : elevation.div(Math.PI).add(.5);
         const backgroundMaterial = new THREE.MeshBasicNodeMaterial({ depthTest: false, depthWrite: false });
         backgroundMaterial.vertexNode = vec4(positionGeometry.xy, 0, 1);
         // Keeping the sampler node lets ChangeSky swap the image without a rebuild.
-        const skyTexture = texture(textures.get(skyAsset.id), vec2(u, v));
+        const skyTexture = panoramaSkyNode(textures.get(skyAsset.id), ray, scroll,
+          { doom: environment.skyMode === 'doom', width: skyAsset.width || 1024, height: skyAsset.height || 240 });
         backgroundMaterial.fragmentNode = skyTexture;
         backgroundMaterial.userData.panoramaUniforms = { heading, pitch, aspect, fieldOfView, scroll };
         mesh(new THREE.PlaneGeometry(2, 2), backgroundMaterial, backgroundScene);
@@ -3040,6 +3133,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
       };
       renderer.getDrawingBufferSize(screenSize);
       effectResolution.value.set(screenSize.x, screenSize.y);
+      renderReferenceWaters();
       // The Shader Engine draws the level into a render target first, then runs its pass
       // chain over that picture. With no passes the frame goes straight to the canvas.
       const postPasses = rebuildPostStack(state);
@@ -3196,6 +3290,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
         for (const entry of worldPartKeys.values()) entry.signature = null;
         // Environment edits (sky image, skybox, mode) show up without a reload.
         buildSky(project.environment);
+        invalidateReferenceWater();
       }
       // buildStaticWorld keeps every part whose signature still matches, so a
       // single edited wall or sector costs one rebuild instead of the whole map.
@@ -3222,7 +3317,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
        * a water body — the surface built for it here. The editor's 3D view calls this too, so the
        * pool a mapper sees while drawing is drawn by the program the player will see it with.
        */
-      brushSurface,
+      brushSurface, referenceWaterFor, registerReferenceWater, invalidateReferenceWater,
       /**
        * Registers an object drawn with one of those surfaces. A shader that reads the screen needs
        * the background pass drawn, and the editor's own brush meshes are not in this renderer's

@@ -49,7 +49,8 @@ export function readShaderLibrary(root) {
   for (const { folder, kind, path } of shaderFolders(resolve(root))) {
     try {
       const manifest = JSON.parse(readFileSync(join(path, 'shader.json'), 'utf8'));
-      const source = readFileSync(join(path, manifest.entry || 'main.glsl'), 'utf8');
+      const source = manifest.language === 'reference-water' ? null
+        : readFileSync(join(path, manifest.entry || 'main.glsl'), 'utf8');
       shaders.push(shaderLibraryEntry({ manifest, source, folder, kind }));
     } catch (error) {
       problems.push({ folder, error: error.message });

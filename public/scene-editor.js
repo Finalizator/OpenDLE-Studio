@@ -70,6 +70,9 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
   // Where the routes are, so the pick radius for a line can follow the viewing distance.
   const pathCentre = new THREE.Vector3();
   scene.add(handles, helperGroup, vertexGroup, pathGroup, faceGroup, brushArrowGroup, brushGroup);
+  for (const group of [handles, helperGroup, vertexGroup, pathGroup, faceGroup, brushArrowGroup]) {
+    group.userData.waterRayExclude = true;
+  }
   // A PBR material is a lit surface, so the view needs a light to show one: a soft sky fill and a
   // key that separates faces, the same pair the play view lights imported models with. Everything
   // else in this view is an unlit editor material and is unaffected.
@@ -644,13 +647,16 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       return;
     }
     brushSignature = nextSignature;
-    for (const child of [...brushGroup.children]) brushGroup.remove(child);
+    for (const child of [...brushGroup.children]) {
+      child.userData.disposeReferenceWater?.();
+      brushGroup.remove(child);
+    }
     for (const resource of brushResources) resource.dispose?.();
     brushResources = [];
     // Every face is merged into one mesh per material, and every edge into one line, so a level of
     // five thousand brushes is a handful of draw calls instead of fifty thousand. A click is
     // resolved by the triangle it hit: `selectionRanges` names the brush and face of each.
-    const { batches, edges, surfaces } = batchBrushes(project.map.brushes);
+    const { batches, edges, surfaces } = batchBrushes(project.map.brushes, { referenceWaterFor: view.referenceWaterFor });
     waterMeshes = [];
     for (const [key, merged] of batches) {
       const buffer = new THREE.BufferGeometry();
@@ -664,10 +670,12 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       // The editor draws a shader or a water body with the same look the game will: the preview
       // hands out the material builder it uses itself, so a pool cannot be blue here and grey in
       // play.
-      const built = view.brushSurface
+      const built = surface?.referenceWater ? { material: base, waves: null } : view.brushSurface
         ? view.brushSurface({ shaderId: surface?.shaderId || '', base, water: surface?.water || null })
         : { material: base, waves: null };
       const mesh = new THREE.Mesh(buffer, built.material);
+      if (surface?.referenceWater) mesh.userData.disposeReferenceWater =
+        view.registerReferenceWater(mesh, surface.referenceWater, surface.frame);
       // A water shader refracts what is behind it, so this mesh has to be drawn into the pass that
       // captures the level behind it — otherwise the editor would show the water sampling a black
       // screen while the game showed the level.
@@ -692,6 +700,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       brushGroup.add(new THREE.LineSegments(buffer, brushEdgeMaterial));
     }
     canvas.dataset.waterMeshes = String(waterMeshes.length);
+    view.invalidateReferenceWater();
     rebuildBrushHandles();
     collectSceneHandles();
   }

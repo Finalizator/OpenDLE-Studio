@@ -178,8 +178,9 @@ export function validateShaders(project) {
     if (typeof shader.id !== 'string' || !/^[a-zA-Z][\w-]{0,63}$/.test(shader.id) || ids.has(shader.id)) errors.push(`${label} needs a unique id (letter followed by up to 63 letters, digits, _ or -)`);
     ids.add(shader.id);
     if (typeof shader.name !== 'string' || !shader.name.trim() || shader.name.length > 120) errors.push(`${label} needs a name of 1–120 characters`);
-    if (shader.language !== 'glsl') errors.push(`${label} language must be glsl`);
-    if (typeof shader.source !== 'string' || !shader.source.trim() || shader.source.length > 16384) errors.push(`${label} source must contain 1–16384 characters`);
+    if (!['glsl', 'reference-water'].includes(shader.language)) errors.push(`${label} language must be glsl or reference-water`);
+    if (shader.language === 'reference-water' && !['still', 'clearwater'].includes(shader.water)) errors.push(`${label} has an unknown reference water kind`);
+    if (shader.language === 'glsl' && (typeof shader.source !== 'string' || !shader.source.trim() || shader.source.length > 16384)) errors.push(`${label} source must contain 1–16384 characters`);
     const uniforms = shader.uniforms ?? {};
     if (!uniforms || typeof uniforms !== 'object' || Array.isArray(uniforms)) { errors.push(`${label} uniforms must be an object of scalar defaults`); continue; }
     if (Object.keys(uniforms).length > 32) errors.push(`${label} supports at most 32 scalar uniforms`);
@@ -187,11 +188,14 @@ export function validateShaders(project) {
       if (!validShaderUniformName(name)) errors.push(`${label} uniform ${name} has an invalid or reserved name`);
       if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > 1e20) errors.push(`${label} uniform ${name} must be a finite scalar between -1e20 and 1e20`);
     }
-    if (typeof shader.source === 'string' && shader.source.length <= 16384) {
+    if (shader.language === 'glsl' && typeof shader.source === 'string' && shader.source.length <= 16384) {
       try { parseShaderSource(shader.source, uniforms); }
       catch (error) { errors.push(`${label} GLSL: ${error.message}`); }
     }
   }
   if (project.environment?.shaderId && !ids.has(project.environment.shaderId)) errors.push(`Environment shader ${project.environment.shaderId} does not exist`);
+  if (shaders.find(shader => shader?.id === project.environment?.shaderId)?.language === 'reference-water') {
+    errors.push('Reference water can only be used on brush surfaces');
+  }
   return errors;
 }

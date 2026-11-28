@@ -14,6 +14,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yauzl from 'yauzl';
 import { createProject } from '../../../shared/project.js';
+import { brushGeometry } from '../../../shared/brushes.js';
 import { ProjectStore } from '../../../server/store.js';
 import { installDefaultHUD } from '../../../shared/hud.js';
 import { installGameMenu } from '../../../shared/game-menu.js';
@@ -182,6 +183,22 @@ async function scenario(_context, steps) {
   // this game installed by the person using the machine would otherwise own both, so the window the
   // scenario starts would hand its arguments to that one and quit.
   const project = { ...library, title: `${library.title} (automation)` };
+  if (process.env.OPENDLE_AUTOMATION_REFERENCE_WATER === '1') {
+    const active = project.game?.levels?.find(level => level.id === project.game.entry);
+    if (!active || active.id !== project.game.active || !project.map.brushes?.length) {
+      throw new Error('Reference-water export needs an active entry level with a brush');
+    }
+    const brush = structuredClone(project.map.brushes[0]);
+    const face = brushGeometry(brush).faces.find(entry => entry.plane.normal[2] > 0.5);
+    if (!face) throw new Error('The active brush has no upward face');
+    brush.faces[face.index].shaderId = 'reference_water_export_test';
+    project.shaders = [...(project.shaders || []), { id: 'reference_water_export_test', name: 'StillWaterPool export test',
+      language: 'reference-water', water: 'still', uniforms: {} }];
+    project.map = { ...project.map, brushes: [brush, ...project.map.brushes.slice(1)] };
+    project.game = { ...project.game, levels: project.game.levels.map(level => level.id === active.id
+      ? { ...level, data: { ...level.data, map: { ...level.data.map,
+        brushes: [structuredClone(brush), ...(level.data.map.brushes || []).slice(1)] } } } : level) };
+  }
   const slug = project.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'exported-hall';
   const classicBar = (project.hud?.elements || []).some(element => element.statusbar);
   // The finished game a person actually runs: its own Electron, its own server, no Node.js needed.
@@ -197,6 +214,8 @@ async function scenario(_context, steps) {
     [...files.keys()].filter(name => name.includes('game-serve.js')));
   check('the build has split data', files.has(`${appRoot}/data/project.json`),
     [...files.keys()].filter(name => name.includes('project.json')));
+  check('the build includes reference water licences', files.has(`${appRoot}/licenses/threejs-water.txt`) &&
+    files.has(`${appRoot}/licenses/clearwater.txt`));
   const manifest = JSON.parse(files.get(`${slug}/build.json`).toString('utf8'));
   check('the manifest names the app it starts', files.has(manifest.runtime?.application), manifest.runtime);
   const document = JSON.parse(files.get(`${appRoot}/data/project.json`).toString('utf8'));
@@ -211,11 +230,18 @@ async function scenario(_context, steps) {
   // The renderer has no adapter here, so the start must give up quickly and carry on: this is the
   // same path a player's machine takes when its GPU stalls, just with a shorter deadline.
   const pageFile = join(scratch, appRoot, 'index.html');
-  writeFileSync(pageFile, readFileSync(pageFile, 'utf8')
-    .replace('{"data":"data/"}', '{"data":"data/","previewTimeout":4000}'));
+  if (process.env.OPENDLE_AUTOMATION_REFERENCE_WATER !== '1') {
+    writeFileSync(pageFile, readFileSync(pageFile, 'utf8')
+      .replace('{"data":"data/"}', '{"data":"data/","previewTimeout":4000}'));
+  }
   const player = await launchPlayer(join(scratch, slug), join(scratch, manifest.runtime.executable));
   const page = player.page;
   try {
+    if (process.env.OPENDLE_AUTOMATION_REFERENCE_WATER === '1') {
+      await page.send('Emulation.setDeviceMetricsOverride', {
+        width: 640, height: 360, deviceScaleFactor: 1, mobile: false,
+      });
+    }
     // The game opens on **its own** main menu: the project's rows, drawn by the engine's HUD. There
     // is no player-made menu in the page, and no 3D renderer is needed to show the menu at all.
     const menu = await waitForGame(page, `(() => {
@@ -254,9 +280,18 @@ async function scenario(_context, steps) {
     // view cannot come up, which is exactly what a stalled renderer leaves behind.
     await page.evaluate('window.__game.start()');
     const playState = await waitForGame(page, `window.__game.status().screen === 'playing' ? window.__game.status() : null`,
-      { timeout: 30000, label: 'a running level' })
+      { timeout: process.env.OPENDLE_AUTOMATION_REFERENCE_WATER === '1' ? 60000 : 30000, label: 'a running level' })
       .catch(error => { check('the level starts', false, error.message); });
     check('the level starts', playState?.screen === 'playing', playState);
+    if (process.env.OPENDLE_AUTOMATION_REFERENCE_WATER === '1') {
+      const water = await waitForGame(page, `document.querySelector('#view')?.dataset.referenceWater === '1'
+        ? { ...document.querySelector('#view').dataset } : null`,
+      { timeout: 30000, label: 'native water to render in the exported game' }).catch(async error => {
+        const detail = await page.evaluate(`({ state: window.__game.status(), canvas: { ...document.querySelector('#view').dataset } })`);
+        throw new Error(error.message + ': ' + JSON.stringify(detail));
+      });
+      check('the exported game renders reference water', water.referenceWaterKinds === 'still', water);
+    }
 
     // The first level of a session used to need a click in the view before the mouse was captured:
     // nothing had asked for it yet, so the pointer stayed the system's and the cursor sat over the
@@ -281,6 +316,14 @@ async function scenario(_context, steps) {
     await released();
     check('a shot keeps the keys the player is holding', afterShot.keys.includes('KeyW'), { pressed, afterShot });
     check('a shot leaves the trigger in the game', afterShot.keys.includes('Mouse0') || afterShot.screen === 'playing', afterShot);
+    if (process.env.OPENDLE_AUTOMATION_REFERENCE_WATER === '1') {
+      const afterWaterShot = await waitForGame(page, `window.__game.status().frames > ${afterShot.frames + 2}
+        ? { state: window.__game.status(), canvas: { ...document.querySelector('#view').dataset } } : null`,
+      { timeout: 30000, label: 'water frames after firing' });
+      check('water remains active after firing', afterWaterShot.state.screen === 'playing' &&
+        afterWaterShot.state.preview && !afterWaterShot.state.lastError &&
+        afterWaterShot.canvas.referenceWater === '1', afterWaterShot);
+    }
     // Completing a level must not hand the player a free cursor. The next level rebuilds the runtime
     // and the renderer, and the pointer has to survive that — it belongs to the game, not the level.
     await page.evaluate('window.__game.start()');

@@ -65,6 +65,28 @@ test('the whole level is a handful of buffers, and a hit finds its brush', () =>
   assert.equal(edges.length, 12 * 2 * 3);
 });
 
+test('reference water faces are independent, framed grids on ordinary and water brushes', () => {
+  const [first, second] = scene();
+  first.faces[1].shaderId = 'reference-still';
+  first.faces[3].shaderId = 'reference-clear';
+  second.visible = true; second.kind = 'water';
+  second.faces[1].shaderId = 'reference-still';
+  const lookup = id => ({ 'reference-still': 'still', 'reference-clear': 'clearwater' })[id] ?? null;
+  const { batches, surfaces } = batchBrushes([first, second], { referenceWaterFor: lookup });
+  const water = [...surfaces.values()].filter(surface => surface.referenceWater);
+  assert.equal(water.length, 3);
+  assert.equal(new Set(water.map(surface => surface.key)).size, 3);
+  for (const surface of water) {
+    const batch = batches.get(surface.key);
+    assert.ok(surface.frame.extent.every(value => value > 0));
+    assert.equal(batch.index.length / 3, 80000);
+    assert.equal(batch.ranges.length, 1);
+    assert.equal(selectionAtTriangle(batch.ranges, 0).id, batch.ranges[0].selection.id);
+  }
+  assert.equal(water.find(surface => surface.water)?.water.surface, null);
+  assert.throws(() => batchBrushes([first], { referenceWaterFor: () => 'bad' }), /Unknown reference water kind/);
+});
+
 test('a floor on a brush level is the surface an object should stand on', async () => {
   const { brushSurfaceAt } = await import('../shared/brushes.js');
   const brushes = [

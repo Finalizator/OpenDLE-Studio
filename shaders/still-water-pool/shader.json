@@ -1,0 +1,8 @@
+{
+  "name": "StillWaterPool",
+  "kind": "surface",
+  "language": "reference-water",
+  "water": "still",
+  "description": "StillWaterPool ripple simulation and water optics.",
+  "license": "MIT"
+}

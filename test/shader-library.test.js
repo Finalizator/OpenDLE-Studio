@@ -26,12 +26,31 @@ test('every shader folder reads cleanly, one shader each', () => {
   for (const entry of library.shaders) {
     assert.equal(entry.id, entry.folder, 'the folder is the identity');
     assert.ok(entry.name.length > 0 && entry.name.length <= 60, `${entry.folder} has a name`);
-    assert.ok(entry.source.trim().length > 20, `${entry.folder} has source`);
-    assert.ok(/mainImage\s*\(|vec4\s+effect\s*\(/.test(entry.source), `${entry.folder} has an entry point`);
+    if (entry.language === 'glsl') {
+      assert.ok(entry.source.trim().length > 20, `${entry.folder} has source`);
+      assert.ok(/mainImage\s*\(|vec4\s+effect\s*\(/.test(entry.source), `${entry.folder} has an entry point`);
+    } else {
+      assert.equal(entry.language, 'reference-water');
+      assert.ok(['still', 'clearwater'].includes(entry.water));
+      assert.equal(entry.source, null);
+    }
     for (const [name, value] of Object.entries(entry.uniforms)) {
       assert.equal(typeof value, 'number', `${entry.folder}: ${name} is a scalar default`);
       assert.ok(Number.isFinite(value), `${entry.folder}: ${name} is finite`);
     }
+  }
+});
+
+test('native water entries copy into valid project shaders', async () => {
+  const { validateShaders } = await import('../shared/shaders.js');
+  for (const [folder, kind] of [['still-water-pool', 'still'], ['ocean-clearwater', 'clearwater']]) {
+    const entry = libraryShader(folder);
+    assert.equal(entry.water, kind);
+    const copy = shaderFromLibrary(entry, 'water_test');
+    assert.equal(copy.language, 'reference-water');
+    assert.equal(copy.water, kind);
+    assert.deepEqual(validateShaders({ shaders: [copy], environment: {} }), []);
+    assert.match(validateShaders({ shaders: [copy], environment: { shaderId: copy.id } }).join(' '), /brush surfaces/);
   }
 });
 

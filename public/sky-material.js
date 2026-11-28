@@ -22,6 +22,28 @@ export function directionFromAngles(azimuthDegrees, elevationDegrees) {
   return vec3(float(Math.cos(el) * Math.cos(az)), float(Math.sin(el)), float(Math.cos(el) * Math.sin(az)));
 }
 
+/**
+ * Sample the legacy panoramic or Doom sky along a normalized world-space ray.
+ * GZDoom repeats images narrower than 1024 pixels around the horizon; its
+ * height-dependent dome mapping is shared with the CPU in sky-dome.js.
+ */
+export function panoramaSkyNode(source, ray, scroll, { doom = false, width = 1024, height = 240 } = {}) {
+  const tiling = Math.max(1, Math.floor(1024 / width));
+  const u = atan(ray.z, ray.x).add(scroll).div(6.2831853).mul(tiling);
+  const elevation = atan(ray.y, ray.xz.length());
+  const dome = skyDomeMapping(height);
+  const slope = tan(elevation);
+  const radius = vec2(slope, dome.scale).length();
+  const theta = atan(slope, float(dome.scale)).sub(asin(clamp(float(dome.shift).div(radius), -1, 1)));
+  const wrapped = () => theta.div(1.0471976).oneMinus().mul(dome.textureScale).fract();
+  const v = doom
+    ? dome.textureScale === 1
+      ? clamp(theta.div(1.0471976).oneMinus(), .001, .999)
+      : clamp(wrapped(), .001, .999)
+    : elevation.div(Math.PI).add(.5);
+  return texture(source, vec2(u, v));
+}
+
 /** Combines one layer with what is under it; the same blend list the tab offers. */
 export function blendSkyLayer(base, source, alpha, blend) {
   if (blend === 'add') return base.add(source.mul(alpha));
@@ -41,11 +63,12 @@ export function blendSkyLayer(base, source, alpha, blend) {
 /**
  * Builds the fragment program for one skybox record.
  *
- * `textures` is a `Map` from asset id to a three texture. Returns the material, the quad geometry it
- * is drawn with, the per-view uniforms and the cubes this call made (which the caller owns and must
- * dispose).
+ * `textures` is a `Map` from asset id to a three texture. An optional direction
+ * node evaluates the same sky for an arbitrary world-space ray rather than the
+ * fullscreen view ray. The returned fragment retains the coverage alpha.
+ * The caller owns and must dispose the returned geometry, material and cubes.
  */
-export function createSkyMaterial(skybox, textures) {
+export function createSkyMaterial(skybox, textures, { direction = null } = {}) {
   const cubes = new Set();
   const DEG = Math.PI / 180, TWO_PI = Math.PI * 2;
   // `vec3(new THREE.Color('#2b4a73'))` is not a colour: a `Color` is a JavaScript object, and
@@ -71,7 +94,7 @@ export function createSkyMaterial(skybox, textures) {
   const p = uv().mul(2).sub(1).mul(tanFov);
   const forward = vec3(cos(pitch).mul(cos(heading)), sin(pitch), cos(pitch).mul(sin(heading)));
   const right = vec3(sin(heading).negate(), 0, cos(heading));
-  const ray = normalize(forward.add(right.mul(p.x).mul(aspect)).add(cross(right, forward).mul(p.y)));
+  const ray = normalize(direction || forward.add(right.mul(p.x).mul(aspect)).add(cross(right, forward).mul(p.y)));
   const elevationWorld = asin(clamp(ray.y, -1, 1));
   let azimuthWorld = atan(ray.z, ray.x);
   azimuthWorld = azimuthWorld.sub(azimuthWorld.div(TWO_PI).floor().mul(TWO_PI));
@@ -238,10 +261,11 @@ export function createSkyMaterial(skybox, textures) {
   // A procedural sky and a solid colour need nothing behind them; a picture sky is only as
   // wide as its window.
   const alpha = skybox.shape === 'procedural' || skybox.shape === 'solid' ? float(1) : drawn;
-  material.fragmentNode = vec4(colour.mul(colourVector(skybox.tint || '#ffffff')).mul(exposure), alpha);
+  const fragment = vec4(colour.mul(colourVector(skybox.tint || '#ffffff')).mul(exposure), alpha);
+  material.fragmentNode = fragment;
   material.transparent = true;
 
-  return { material, layers, geometry: new THREE.PlaneGeometry(2, 2), cubes,
+  return { material, fragment, layers, geometry: new THREE.PlaneGeometry(2, 2), cubes,
     uniforms: { heading, pitch, aspect, tanFov, skyTime, zoom, exposure, pixelsPerRadian } };
 
 }

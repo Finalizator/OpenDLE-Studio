@@ -44,7 +44,12 @@ export function shaderLibraryEntry({ manifest, source, folder, kind }) {
   if (manifest.kind !== undefined && manifest.kind !== kind) {
     throw new Error(`${where}: shader.json says kind "${manifest.kind}" but it sits in the ${kind} folder`);
   }
-  if (typeof source !== 'string' || !source.trim()) throw new Error(`${where}: ${manifest.entry || 'main.glsl'} is empty`);
+  const language = manifest.language ?? 'glsl';
+  if (!['glsl', 'reference-water'].includes(language)) throw new Error(`${where}: unknown shader language`);
+  if (language === 'reference-water' && (kind !== 'surface' || !['still', 'clearwater'].includes(manifest.water))) {
+    throw new Error(`${where}: reference water needs a surface and a recognized water kind`);
+  }
+  if (language === 'glsl' && (typeof source !== 'string' || !source.trim())) throw new Error(`${where}: ${manifest.entry || 'main.glsl'} is empty`);
   const uniforms = manifest.uniforms ?? {};
   if (!uniforms || typeof uniforms !== 'object' || Array.isArray(uniforms)) throw new Error(`${where}: "uniforms" must be an object of scalar defaults`);
   for (const [uniform, value] of Object.entries(uniforms)) {
@@ -57,6 +62,7 @@ export function shaderLibraryEntry({ manifest, source, folder, kind }) {
     id: folder,
     folder,
     kind,
+    language,
     name,
     description: String(manifest.description ?? '').trim(),
     author: String(manifest.author ?? '').trim(),
@@ -66,7 +72,8 @@ export function shaderLibraryEntry({ manifest, source, folder, kind }) {
     // out, and the editor reaches for it by name.
     starter: manifest.starter === true,
     revision: Number.isFinite(manifest.revision) ? manifest.revision : 0,
-    entry: String(manifest.entry ?? 'main.glsl'),
+    entry: language === 'glsl' ? String(manifest.entry ?? 'main.glsl') : null,
+    ...(language === 'reference-water' ? { water: manifest.water } : {}),
     uniforms: Object.freeze({ ...uniforms }),
     source,
   });
@@ -83,8 +90,8 @@ export function shaderFromLibrary(entry, id) {
   return {
     id,
     name: entry.name,
-    language: 'glsl',
-    source: entry.source,
+    language: entry.language,
+    ...(entry.language === 'reference-water' ? { water: entry.water } : { source: entry.source }),
     uniforms: { ...entry.uniforms },
     library: entry.folder,
     ...(entry.builtin ? { builtin: entry.builtin } : {}),

@@ -575,6 +575,9 @@ function validateEntityShaders(project) {
     if (entity?.shaderId === undefined || entity.shaderId === null) return;
     assert(typeof entity.shaderId === 'string' && known.has(entity.shaderId),
       `${label} references the unknown shader ${entity.shaderId}`);
+    assert(!(label.startsWith('Object ') || label.startsWith('Scene object ')) ||
+      project.shaders.find(shader => shader.id === entity.shaderId)?.language !== 'reference-water',
+    `${label} cannot use a brush-only reference water shader`);
   };
   for (const entity of project.map?.entities || []) check(entity, `Object ${entity.id}`);
   for (const scene of project.scenes || []) for (const entity of scene.entities || []) check(entity, `Scene object ${entity.id}`);

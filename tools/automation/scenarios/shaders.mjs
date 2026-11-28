@@ -38,7 +38,8 @@ export async function run({ page }) {
   check('the full-screen one lives in on_screen/', screen.every(entry => entry.folder.startsWith('on_screen/')),
     screen.map(entry => entry.folder));
   check('each entry carries its source and its dials',
-    library.shaders.every(entry => typeof entry.source === 'string' && entry.source.length > 20 && entry.uniforms && typeof entry.uniforms === 'object'));
+    library.shaders.every(entry => (entry.language === 'reference-water' ||
+      typeof entry.source === 'string' && entry.source.length > 20) && entry.uniforms && typeof entry.uniforms === 'object'));
 
   // ---------- A surface shader is offered on a brush, and applying it copies it in.
   await evaluate('window.__opendle.projection("xy")');
