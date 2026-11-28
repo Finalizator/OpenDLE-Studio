@@ -64,6 +64,8 @@ function playRumbles(runtime) {
 }
 /** Bumped by every start: a load that finishes after the player gave up is thrown away. */
 let startToken = 0;
+/** Milliseconds the last 3D view took to build, or 0 before one was asked for. */
+let previewMs = 0;
 /** How long the 3D view may take to come up before the game goes on without it. */
 const PREVIEW_TIMEOUT = (() => {
   // The build writes no timeout; a test can shorten it in the page's config block.
@@ -511,8 +513,12 @@ async function startLevel(levelId, { progress = null, record = null, attempt = 1
     // Without a number the bar creeps: the renderer answers when it answers, and a stage that
     // takes seconds must not sit frozen on the mark the previous one left.
     setLoading('Starting the 3D view…');
+    const previewStarted = performance.now();
     const pending = createPreview(canvas, engine.snapshot, engine.runtime, { onMediaError: message => showToast(message, true) });
     const started = await withDeadline(pending, PREVIEW_TIMEOUT);
+    // How long the 3D view took to come up. A level that misses the deadline leaves the player
+    // without one, and this number is what says whether it nearly made it.
+    previewMs = Math.round(performance.now() - previewStarted);
     if (!started) {
       // The renderer may answer after the deadline: nothing will ever draw it, and a preview that
       // is never disposed holds its WebGL context and every texture it uploaded for the whole
@@ -962,6 +968,7 @@ window.__game = {
         };
       })(),
       preview: Boolean(game.engine?.preview),
+      previewMs,
       frames: frameCount, lastError: lastFrameError,
     };
   },

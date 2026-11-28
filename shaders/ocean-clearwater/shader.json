@@ -4,5 +4,9 @@
   "language": "reference-water",
   "water": "clearwater",
   "description": "OceanClearwater FFT waves, ripples and water optics.",
-  "license": "MIT"
+  "license": "MIT",
+  "uniforms": {
+    "screenSpaceReflections": 0,
+    "objectWaves": 1
+  }
 }

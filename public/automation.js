@@ -224,6 +224,9 @@ export function installAutomationHooks({
       };
     },
     brushes: () => getBrushes(),
+    /** The project's shaders, dials and all: what a native water setting was committed as. */
+    shaders: () => (getProject()?.shaders || []).map(({ id, name, language, water, library, uniforms }) => ({
+      id, name, language, water: water ?? null, library: library ?? null, uniforms: { ...(uniforms || {}) } })),
     /** What the 3D view is drawing, and where its camera is. */
     sceneStats: () => getSceneStats(),
     /** The textures a compiled map brought with it, and how many brush faces point at one. */

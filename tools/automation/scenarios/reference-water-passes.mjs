@@ -58,6 +58,48 @@ export async function run({ page }) {
       count++;
     }
     floorMesh.position.x = 0; captured.update();
+    // Screen-space reflections: the reflected ray is replaced by the level drawn on screen, which is
+    // the reflection mode a machine short of frames turns on. The picture is one green texel, so the
+    // surface shows green where it showed the sky.
+    const screenPicture = new THREE.DataTexture(new Uint8Array([0, 255, 0, 255]), 1, 1);
+    screenPicture.minFilter = screenPicture.magFilter = THREE.LinearFilter; screenPicture.needsUpdate = true;
+    const ssrPasses = createReferenceWaterPasses(renderer, { kind: 'still',
+      runtime: { kind: 'still', size: 4, ripple, spectrum: ripple, rippleCenter: [0, 0] },
+      scene: captured, frame, sky: () => tsl.vec3(1, 0, 0), shade: sample => sample.rgb,
+      sun: new THREE.Vector3(Math.SQRT1_2, Math.SQRT1_2, 0), metresPerUnit: 1, far: 10, maxLayers: 2,
+      screen: screenPicture, screenSpaceReflections: true });
+    mesh.material = ssrPasses.material;
+    const reflectionPixel = async () => {
+      ssrPasses.renderRays(mesh, camera);
+      renderer.setRenderTarget(output); renderer.render(scene, camera); renderer.setRenderTarget(null);
+      return renderer.readRenderTargetPixelsAsync(output, 3, 3, 1, 1);
+    };
+    const unready = await reflectionPixel();
+    for (let i = 0; i < 4; i++) {
+      if (!Number.isFinite(unready[i])) throw new Error('Non-finite screen-space reflection output');
+      maxError = Math.max(maxError, Math.abs(unready[i] - [0.625, 0.375, 0, 1][i]));
+    }
+    ssrPasses.setScreenReady(true);
+    const screened = await reflectionPixel();
+    for (let i = 0; i < 4; i++) {
+      if (!Number.isFinite(screened[i])) throw new Error('Non-finite screen-space reflection output');
+      maxError = Math.max(maxError, Math.abs(screened[i] - [0.375, 0.625, 0, 1][i]));
+    }
+    // The setting is live: turning it off goes back to tracing the reflected ray.
+    ssrPasses.setScreenSpaceReflections(false);
+    const raysAgain = await reflectionPixel();
+    for (let i = 0; i < 4; i++) maxError = Math.max(maxError, Math.abs(raysAgain[i] - [0.625, 0.375, 0, 1][i]));
+    count += 3;
+    ssrPasses.dispose(); screenPicture.dispose();
+    const noScreen = createReferenceWaterPasses(renderer, { kind: 'still',
+      runtime: { kind: 'still', size: 4, ripple, spectrum: ripple, rippleCenter: [0, 0] },
+      scene: captured, frame, sky: () => tsl.vec3(1, 0, 0), shade: sample => sample.rgb,
+      sun: new THREE.Vector3(Math.SQRT1_2, Math.SQRT1_2, 0), metresPerUnit: 1, far: 10, maxLayers: 2 });
+    let refused = false;
+    try { noScreen.setScreenSpaceReflections(true); } catch { refused = true; }
+    noScreen.dispose();
+    if (!refused) throw new Error('Screen-space reflections without a picture were not refused');
+    mesh.material = passes.material;
     const n = 1.3335, cs = Math.SQRT1_2;
     const fresnel = ci => {
       const ct = Math.sqrt(1 - (1 - ci * ci) / (n * n));
@@ -131,7 +173,8 @@ export async function run({ page }) {
       runtimes.push([live, runtime]); count++;
     }
     if (errors.length) throw new Error(errors.join('\\n'));
-    if (maxError > 0.005) throw new Error('Water surface pass error: ' + maxError);
+    if (maxError > 0.005) throw new Error('Water surface pass error: ' + maxError + ' ' + JSON.stringify({
+      unready: [...unready], screened: [...screened], raysAgain: [...raysAgain] }));
     passes.dispose(); passes.dispose();
     let disposedError = '';
     try { passes.renderRays(mesh, camera); } catch (error) { disposedError = error.message; }

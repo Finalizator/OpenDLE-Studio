@@ -4,6 +4,7 @@
  */
 import { createClearwaterCausticsGPU, createClearwaterGPU, createReferenceRippleGPU } from './reference-water-gpu.js';
 import { createStillWaterCausticsGPU } from './still-water-caustics.js';
+import { idleWaterDrops } from '../shared/reference-water-idle.js';
 
 function pair(value, label) {
   if (!Array.isArray(value) || value.length !== 2 || !value.every(Number.isFinite)) {
@@ -11,19 +12,29 @@ function pair(value, label) {
   }
 }
 
+/** The slot a face's frame uses for a drop: `[0, 1]` across the surface, whichever look it is. */
+function surfaceDropCoordinates(kind, u, v) {
+  return kind === 'still' ? [u * 2 - 1, v * 2 - 1] : [u, v];
+}
+
 /**
  * One water surface's reference simulation and caustics, advanced once per
  * rendered frame. Clearwater positions are in metres; StillWater drops use the
  * reference pool's [-1, 1] coordinates.
+ *
+ * `idleWaves` is the still pool's dial for the random drops that stop it
+ * settling into a mirror; Clearwater's spectrum is never still, so it ignores
+ * the dial.
  */
 export function createReferenceWaterRuntime(renderer, {
   kind, size = 256, extent = 7, causticSize = 1024, causticGrid = kind === 'still' ? 200 : 256,
-  initialDrops = true, random = Math.random,
+  initialDrops = true, idleWaves = 0.55, random = Math.random,
 } = {}) {
   if (!['still', 'clearwater'].includes(kind)) throw new Error(`Unknown reference water kind: ${kind}`);
   if (!Number.isInteger(size) || size < 2 || !Number.isFinite(extent) || extent <= 0 ||
       !Number.isInteger(causticSize) || causticSize < 2 || !Number.isInteger(causticGrid) || causticGrid < 1 ||
-      typeof initialDrops !== 'boolean' || typeof random !== 'function') throw new RangeError('Invalid reference water settings');
+      typeof initialDrops !== 'boolean' || typeof random !== 'function' ||
+      !Number.isFinite(idleWaves) || idleWaves < 0) throw new RangeError('Invalid reference water settings');
   const resources = [];
   let ripple, spectrum, caustics;
   try {
@@ -51,7 +62,7 @@ export function createReferenceWaterRuntime(renderer, {
     throw error;
   }
   const center = [0, 0], drops = [];
-  let active = 0, disposed = false;
+  let active = 0, disposed = false, idle = 0, lastUpdate = null, waves = Math.min(1, idleWaves);
   function live() {
     if (disposed) throw new Error('The reference water runtime has been disposed');
   }
@@ -60,6 +71,23 @@ export function createReferenceWaterRuntime(renderer, {
     rippleTarget: ripple.target, spectrumTarget: spectrum?.target || null, causticsTarget: caustics.target,
     get rippleCenter() { return [...center]; },
     get causticShift() { return caustics.shift ? caustics.shift.value.toArray() : [0, 0]; },
+    get idleWaves() { return waves; },
+    /** Live dial: zero empties the schedule, so turning waves off stops them at once. */
+    setIdleWaves(value) {
+      live();
+      if (!Number.isFinite(value) || value < 0) throw new RangeError('Idle wave intensity must be non-negative');
+      waves = Math.min(1, value);
+    },
+    /** A drop at a point given in the face's own `[0, 1]` frame, whoever asked for it. */
+    surfaceDrop(u, v, radius = kind === 'still' ? 0.03 : 0.022, strength = kind === 'still' ? 0.03 : 0.05) {
+      live();
+      if (![u, v, radius, strength].every(Number.isFinite) || u < 0 || u > 1 || v < 0 || v > 1 || radius <= 0) {
+        throw new RangeError('A water drop needs a point on the surface');
+      }
+      const [x, z] = surfaceDropCoordinates(kind, u, v);
+      if (kind === 'still') ripple.addDrop(x, z, radius, strength);
+      else { drops.push([x, z, radius, strength]); active = 0; }
+    },
     addDrop(x, z, radius = kind === 'still' ? 0.03 : 0.022, strength = kind === 'still' ? 0.04 : 0.07) {
       live();
       if (![x, z, radius, strength].every(Number.isFinite) || radius <= 0) throw new RangeError('Invalid water drop');
@@ -81,8 +109,16 @@ export function createReferenceWaterRuntime(renderer, {
           Math.abs(Math.hypot(...sun) - 1) > 1e-4 || sun[1] <= 0) {
         throw new RangeError('Water sun direction must be normalized and above the horizon');
       }
-      if (kind === 'still') ripple.step();
-      else {
+      if (kind === 'still') {
+        const elapsed = lastUpdate === null ? 0 : Math.max(0, Math.min(0.25, seconds - lastUpdate));
+        lastUpdate = seconds;
+        ripple.step();
+        // The reference's own drops fade within a few seconds, so a pool nobody disturbs would turn
+        // into a mirror. This is the dial that keeps it alive.
+        const wave = idleWaterDrops({ elapsed: idle, seconds: elapsed, intensity: waves, random });
+        idle = wave.elapsed;
+        for (const drop of wave.drops) ripple.addDrop(drop.x, drop.z, drop.radius, drop.strength);
+      } else {
         spectrum.update(seconds * 0.9);
         const texel = extent / size;
         const shift = desiredCenter.map((value, axis) => Math.round((value - center[axis]) / texel));

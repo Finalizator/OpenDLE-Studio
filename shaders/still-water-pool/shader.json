@@ -4,5 +4,10 @@
   "language": "reference-water",
   "water": "still",
   "description": "StillWaterPool ripple simulation and water optics.",
-  "license": "MIT"
+  "license": "MIT",
+  "uniforms": {
+    "screenSpaceReflections": 0,
+    "idleWaves": 0.55,
+    "objectWaves": 1
+  }
 }

@@ -1705,14 +1705,23 @@ const SHADER_LOOK_RANGES = {
   refraction: [0, 1.5, .02], foam: [0, 2, .02], sun: [0, 2, .02],
   absorption: [0, 2, .02], depth: [0.2, 20, .1],
   exposure: [.1, 2, .01], patch: [16, 600, 1], tileSize: [8, 400, 1],
+  // Native water: a yes/no reflection mode and how much the surface is disturbed by what touches
+  // it. They are numbers because every shader dial in a project is one, but a 0/1 slider is the
+  // toggle the setting means.
+  screenSpaceReflections: [0, 1, 1], idleWaves: [0, 1, .05], objectWaves: [0, 1, .05],
+};
+/** A dial's name is its uniform, so the window says what the number does instead. */
+const SHADER_LOOK_LABELS = {
+  screenSpaceReflections: 'Screen-space reflections (0 off, 1 on)',
+  idleWaves: 'Idle waves', objectWaves: 'Waves from objects and the player',
 };
 function openShaderLook(preferredId = '') {
   const preferred = (project.shaders || []).find(shader => shader.id === preferredId);
-  if (preferred?.language === 'reference-water') {
-    status(`${preferred.name} uses its native water simulation and has no adjustable dials yet`);
+  const shaders = (project.shaders || []).filter(shader => Object.keys(shader.uniforms || {}).length);
+  if (preferred && !Object.keys(preferred.uniforms || {}).length) {
+    status(`${preferred.name} uses its native water simulation and has no adjustable dials`);
     return;
   }
-  const shaders = (project.shaders || []).filter(shader => Object.keys(shader.uniforms || {}).length);
   if (!shaders.length) { status('This project has no shader with adjustable dials yet', true); return; }
   // The brush's own shader, or the water one by name, or whatever has dials: a mapper who asked for
   // a water body's look should not be shown an unrelated effect because their brush lost its link.
@@ -1723,7 +1732,9 @@ function openShaderLook(preferredId = '') {
     shaderLookDialog.className = 'shader-look';
     shaderLookDialog.setAttribute('aria-label', 'Shader look');
     // Non-modal: show(), never showModal(). The point of the window is to watch what it changes.
-    shaderLookDialog.addEventListener('close', () => { shaderLookDialog = null; });
+    // Closing takes the element with it: a closed dialog left in the page is the stale one the next
+    // open would find, showing the dials of whatever shader was chosen before.
+    shaderLookDialog.addEventListener('close', () => { shaderLookDialog.remove(); shaderLookDialog = null; });
   }
   shaderLookDialog.replaceChildren();
   shaderLookDialog.append(make('h2', 'Shader look'));
@@ -1747,6 +1758,7 @@ function openShaderLook(preferredId = '') {
     const shader = (project.shaders || []).find(item => item.id === shaderId);
     body.replaceChildren();
     if (!shader) return;
+    const native = shader.language === 'reference-water';
     for (const [name, value] of Object.entries(shader.uniforms || {})) {
       const [low, high, step] = SHADER_LOOK_RANGES[name] || [0, 10, .05];
       const row = make('div', undefined, 'shader-look-row');
@@ -1763,7 +1775,12 @@ function openShaderLook(preferredId = '') {
         // surface answers the slider in the same frame.
         const live = sceneEditor?.shaderUniforms?.(shaderId)?.[name];
         if (live) live.value = next;
-        else if (runtime?.shaderUniforms) runtime.shaderUniforms[name] = next;
+        else if (native) {
+          // The water reads its dials from the shader it was assigned, so a dragged number has to
+          // reach the renderer, not a compiled effect. Both views are the same renderer as play's.
+          sceneEditor?.referenceWaterDial?.(shaderId, name, next);
+          previewRenderer?.setReferenceWaterDial?.(shaderId, name, next);
+        } else if (runtime?.shaderUniforms) runtime.shaderUniforms[name] = next;
         mapNeedsDraw = true;
       }));
       const commit = () => {
@@ -1772,13 +1789,15 @@ function openShaderLook(preferredId = '') {
           const target = (project_.shaders || []).find(item => item.id === shaderId);
           if (target) { target.uniforms ||= {}; target.uniforms[name] = next; }
         }, `${name} set to ${Math.round(next * 100) / 100}`);
+        sceneEditor?.commitReferenceWaterDial?.(shaderId, name);
+        previewRenderer?.clearReferenceWaterDial?.(shaderId, name);
         drawDials();
       };
       slider.addEventListener('change', guard(commit));
-      row.append(make('label', name), slider, readout);
+      row.append(make('label', SHADER_LOOK_LABELS[name] || name), slider, readout);
       body.append(row);
     }
-    body.append(button('Reset to the shipped water', () => edit(project_ => {
+    if (!native) body.append(button('Reset to the shipped water', () => edit(project_ => {
       const shader = (project_.shaders || []).find(item => item.id === shaderId);
       if (shader) shader.uniforms = { ...waterDefaults() };
     }, 'Water look reset')));
@@ -3709,7 +3728,7 @@ function renderEnvironment() {
     if (shader.language === 'reference-water') {
       const details = make('details');
       details.append(make('summary', `${shader.name} / native water`),
-        make('p', 'Native multipass water is applied to brush surfaces, not edited as GLSL.', 'muted'),
+        make('p', 'Native multipass water is applied to brush surfaces, not edited as GLSL. Its dials — screen-space reflections and the waves the world raises — are in “Water look…”.', 'muted'),
         button('Delete shader', () => edit(next => { next.shaders = next.shaders.filter(item => item.id !== shader.id); })));
       parent.append(details);
       continue;

@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
-import { cameraPosition, float, modelWorldMatrix, modelWorldMatrixInverse, positionLocal, positionWorld,
-  screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { and, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, float, length, max, modelWorldMatrix,
+  modelWorldMatrixInverse, positionLocal, positionWorld, select, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { traceWaterRadianceNode } from './reference-water-radiance.js';
 import { stillWaterDisplacedPosition, stillWaterSceneRays, stillWaterSceneComposite,
   clearwaterDisplacedPosition, clearwaterSceneOptics, clearwaterSceneComposite } from './reference-water-surface.js';
@@ -10,10 +10,18 @@ import { stillWaterDisplacedPosition, stillWaterSceneRays, stillWaterSceneCompos
  * simulation, captured scene and geometry, and must update them before drawing.
  * The mesh using `material` must have the same transform as the mesh passed to
  * `renderRays`; both passes must use the same camera and viewport as the final draw.
+ *
+ * `screenSpaceReflections` replaces the reflected ray with a sample of `screen`,
+ * a picture of the level with this surface hidden. That is one pass fewer and no
+ * reflected-ray traversal, which is what a machine short of frames needs; the
+ * refraction ray is still traced, so the water is still see-through. The screen
+ * holds the previous frame, so callers must draw it every frame and must not
+ * include the water surfaces in it — the surface must never reflect itself.
  */
 export function createReferenceWaterPasses(renderer, {
   kind, runtime, scene, frame, sky, shade, near = 0.001, far = 100000,
   maxLayers = 8, heightScale = 1, sun = new THREE.Vector3(0, 1, 0), metresPerUnit = 0.0254,
+  screenSpaceReflections = false, screen = null,
 } = {}) {
   if (!renderer?.isRenderer || !['still', 'clearwater'].includes(kind) || runtime?.kind !== kind ||
       !runtime.ripple?.isTexture || (kind === 'clearwater' && !runtime.spectrum?.isTexture) ||
@@ -28,12 +36,17 @@ export function createReferenceWaterPasses(renderer, {
     !Number.isFinite(near) || !Number.isFinite(far) || near <= 0 || far <= near ||
     !Number.isInteger(maxLayers) || maxLayers < 1 || maxLayers > 64 ||
     !Number.isInteger(runtime.size) || runtime.size < 2 ||
-    !sun?.isVector3 || !Number.isFinite(sun.lengthSq()) || Math.abs(sun.lengthSq() - 1) > 0.0001) {
+    !sun?.isVector3 || !Number.isFinite(sun.lengthSq()) || Math.abs(sun.lengthSq() - 1) > 0.0001 ||
+    typeof screenSpaceReflections !== 'boolean') {
     throw new RangeError('Invalid water surface frame or optical settings');
+  }
+  if (screenSpaceReflections && !screen?.isTexture) {
+    throw new TypeError('Screen-space reflections need a picture of the level without the water');
   }
   const center = vec3(...frame.center), tangentU = vec3(...frame.tangentU), normal = vec3(...frame.normal);
   const tangentV = vec3(...frame.tangentV), extent = vec2(...frame.extent);
-  const sunNode = uniform(sun), rippleCenter = uniform(new THREE.Vector2());
+  const sunNode = uniform(sun), rippleCenter = uniform(new THREE.Vector2()), ssrEnabled = uniform(screenSpaceReflections ? 1 : 0);
+  const screenReady = uniform(0);
   const point = modelWorldMatrix.mul(vec4(positionLocal, 1)).xyz;
   const basis = { center, tangentU, normal, tangentV };
   const displaced = kind === 'still'
@@ -63,7 +76,25 @@ export function createReferenceWaterPasses(renderer, {
         maxLayers, shade: kind === 'still' ? shade
           : (sample, hit, hitPoint, triangle) => refracted.volume(shade(sample, hit, hitPoint, triangle), hit.x),
       });
-    const inputs = { optical: optics(), reflection: texture(targets[0].texture, screenUV),
+    const rayReflection = texture(targets[0].texture, screenUV);
+    // Screen-space reflection: where the reflected ray would land on screen, read the level that
+    // was drawn there. Off screen (or before the first capture) the composite falls back to the sky.
+    const screenReflection = (() => {
+      if (!screen?.isTexture) return null;
+      const distance = max(length(cameraPosition.sub(positionWorld)).mul(0.5), float(1));
+      const projected = cameraProjectionMatrix.mul(cameraViewMatrix)
+        .mul(vec4(positionWorld.add(reflected.reflectionRay.mul(distance)), 1));
+      const uv = projected.xy.div(max(projected.w, float(0.0001))).mul(0.5).add(0.5);
+      const visible = and(and(uv.x.greaterThanEqual(0), uv.x.lessThanEqual(1)),
+        and(and(uv.y.greaterThanEqual(0), uv.y.lessThanEqual(1)),
+          and(projected.w.greaterThan(0), screenReady.greaterThan(0.5))));
+      const sampled = texture(screen, uv);
+      // The composite adds the sky against this alpha, exactly as a traced ray adds it against its
+      // remaining transmittance: a sample taken from the screen is a hit, so it leaves nothing over.
+      return vec4(select(visible, sampled.rgb, vec3(0)), select(visible, float(0), float(1)));
+    })();
+    const inputs = { optical: optics(),
+      reflection: screenReflection ? select(ssrEnabled.greaterThan(0.5), screenReflection, rayReflection) : rayReflection,
       refraction: texture(targets[1].texture, screenUV), sky };
     material.outputNode = kind === 'still' ? stillWaterSceneComposite(inputs) : clearwaterSceneComposite({ ...inputs, far });
   } catch (error) {
@@ -80,6 +111,16 @@ export function createReferenceWaterPasses(renderer, {
   let disposed = false;
   return {
     material,
+    /** Turns the screen-space reflection on or off without rebuilding the graph. */
+    setScreenSpaceReflections(value) {
+      if (typeof value !== 'boolean') throw new TypeError('Screen-space reflections is a yes or no');
+      if (value && !screen?.isTexture) {
+        throw new TypeError('Screen-space reflections need a picture of the level without the water');
+      }
+      ssrEnabled.value = value ? 1 : 0;
+    },
+    /** False until the screen picture holds a drawn frame; before that the sky is reflected. */
+    setScreenReady(value) { screenReady.value = value ? 1 : 0; },
     setSun(value) {
       if (!value?.isVector3 || !Number.isFinite(value.lengthSq()) || Math.abs(value.lengthSq() - 1) > 0.0001) {
         throw new RangeError('Water sun direction must be normalized');
@@ -105,6 +146,8 @@ export function createReferenceWaterPasses(renderer, {
         renderer.autoClear = true;
         renderer.setClearColor(0, 0);
         for (const [index, pass] of [reflection, refraction].entries()) {
+          // The reflected ray is the expensive half, and the half screen-space reflections replace.
+          if (index === 0 && ssrEnabled.value > 0.5) continue;
           const target = targets[index];
           if (target.width !== size.x || target.height !== size.y) target.setSize(size.x, size.y);
           target.viewport.copy(viewport).multiplyScalar(pixelRatio);

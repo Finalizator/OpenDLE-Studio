@@ -675,7 +675,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
         : { material: base, waves: null };
       const mesh = new THREE.Mesh(buffer, built.material);
       if (surface?.referenceWater) mesh.userData.disposeReferenceWater =
-        view.registerReferenceWater(mesh, surface.referenceWater, surface.frame);
+        view.registerReferenceWater(mesh, surface.referenceWater, surface.frame, surface.shaderId);
       // A water shader refracts what is behind it, so this mesh has to be drawn into the pass that
       // captures the level behind it — otherwise the editor would show the water sampling a black
       // screen while the game showed the level.
@@ -2147,6 +2147,12 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
      * commits the number to the project when the slider is let go.
      */
     shaderUniforms(id) { return view.effectOf?.(id)?.uniforms || null; },
+    /**
+     * A native water dial being dragged, and the commit that follows it. The 3D view is the same
+     * renderer the game uses, so the pool answers the slider exactly as it will in play.
+     */
+    referenceWaterDial(id, name, value) { view.setReferenceWaterDial?.(id, name, value); },
+    commitReferenceWaterDial(id, name) { view.clearReferenceWaterDial?.(id, name); },
     /** Does the selection have a volume? Form and volume scaling only apply when it does. */
     hasVolume(value) { hasVolume = Boolean(value); select(callbacks.selection(), { rebuildHandles: false }); },
     /** Engine tweaks (render resolution, FOV, brightness) apply to the editor preview too. */

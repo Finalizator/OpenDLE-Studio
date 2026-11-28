@@ -45,7 +45,64 @@ export async function run({ page }) {
         status.errors.length || status.state.view !== '3d') {
       throw new Error('Reference water did not render: ' + JSON.stringify(status));
     }
-    results.push({ kind, shader: brushes[0].shaderId, backend: status.canvas.rendererBackend });
+    // The reflection mode is the performance switch, and it has to reach the renderer live: a
+    // mapper judges it by watching the surface change, not by reloading the level.
+    const dials = async () => {
+      for (let attempt = 0; attempt < 40; attempt++) {
+        const labels = await page.evaluate(`[...document.querySelectorAll('dialog.shader-look input[type=range]')]
+          .map(input => input.getAttribute('aria-label'))`);
+        if (labels.length) return labels;
+        await wait(100);
+      }
+      return [];
+    };
+    const toggle = async value => {
+      await page.evaluate(`(() => {
+        const ui = window.__opendle.ui;
+        if (!document.querySelector('dialog.shader-look')) ui.click(ui.find('Water look', { within: '#inspector' }));
+        return true;
+      })()`);
+      const labels = await dials();
+      if (!labels.includes('screenSpaceReflections')) {
+        throw new Error('The look window does not offer a reflection dial: ' + JSON.stringify({ labels,
+          status: await page.evaluate(`document.getElementById('status').textContent`),
+          dialogs: await page.evaluate('window.__opendle.ui.dialogs()'),
+          shaders: await page.evaluate('window.__opendle.shaders()') }));
+      }
+      await page.evaluate(`(() => {
+        const slider = [...document.querySelectorAll('dialog.shader-look input[type=range]')]
+          .find(input => input.getAttribute('aria-label') === 'screenSpaceReflections');
+        slider.value = ${JSON.stringify(String(value))};
+        slider.dispatchEvent(new Event('input', { bubbles: true }));
+        slider.dispatchEvent(new Event('change', { bubbles: true }));
+        return slider.value;
+      })()`);
+      let seen = null;
+      for (let attempt = 0; attempt < 80; attempt++) {
+        seen = await page.evaluate(`({ ...document.querySelector('#scene-3d').dataset, errors: window.__opendle.errors() })`);
+        if (!seen.errors.length && seen.referenceWaterReflections === (value ? 'screen' : 'rays')) break;
+        await wait(150);
+      }
+      return { ...seen, labels };
+    };
+    const screen = await toggle(1);
+    if (screen.referenceWaterReflections !== 'screen' || screen.errors.length) {
+      throw new Error('Screen-space reflections did not reach the view: '
+        + JSON.stringify({ reflections: screen.referenceWaterReflections, errors: screen.errors,
+          dials: screen.labels, seen: { shader: screen.referenceWaterShader, dials: screen.referenceWaterDials },
+          shaders: await page.evaluate('window.__opendle.shaders()') }));
+    }
+    const shaders = await page.evaluate('window.__opendle.shaders()');
+    const dialled = shaders.find(shader => shader.id === brushes[0].shaderId);
+    if (dialled?.uniforms?.screenSpaceReflections !== 1) {
+      throw new Error('The reflection setting was not stored in the project: ' + JSON.stringify(dialled));
+    }
+    const traced = await toggle(0);
+    if (traced.referenceWaterReflections !== 'rays' || traced.errors.length) {
+      throw new Error('Turning screen-space reflections off did not restore the ray pass: ' + JSON.stringify(traced));
+    }
+    await page.evaluate(`document.querySelector('dialog.shader-look')?.close()`);
+    results.push({ kind, shader: brushes[0].shaderId, backend: status.canvas.rendererBackend, reflections: 'toggled' });
     await page.evaluate('window.__opendle.view("2d")');
     await wait(300);
   }

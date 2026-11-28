@@ -47,6 +47,7 @@ import { WEDGE_INDICES, wedgeCorners } from '/shared/ramp.js';
 import { createWorldNodeObject, createWorldTerminalController, gameplayCrosshairVisible, setWorldNodePose } from './world-media.js';
 import { chunkFoliage, chunkVisible, foliageInstanceCount, foliageOf, instanceTransform, transformQuaternion } from '../shared/foliage.js';
 import { brushFaceRecord } from '/shared/brush-batch.js';
+import { contactWaterDrops } from '/shared/reference-water-contact.js';
 import { createReferenceWaterRuntime } from './reference-water-runtime.js';
 import { createReferenceWaterScene } from './reference-water-scene.js';
 import { createReferenceWaterPasses } from './reference-water-passes.js';
@@ -305,6 +306,8 @@ export async function createPreview(canvas, project, state, { editor = false, on
   const referenceWaters = new Set();
   let referenceScene = null;
   let referenceSkySignature = '';
+  // True once the water-free picture the screen-space reflection reads holds a drawn frame.
+  let referenceScreenReady = false;
   const referenceSkyResources = [];
   function disposeReferenceSky() {
     for (const resource of referenceSkyResources.splice(0)) {
@@ -325,16 +328,69 @@ export async function createPreview(canvas, project, state, { editor = false, on
     const shader = project.shaders?.find(entry => entry.id === id);
     return shader?.language === 'reference-water' ? shader.water : null;
   }
-  function registerReferenceWater(mesh, kind, frame) {
-    const entry = { mesh, kind, frame, runtime: createReferenceWaterRuntime(renderer, { kind }), passes: null };
+  /**
+   * A dial being dragged, before it is committed to the project.
+   *
+   * The look window has to answer the pointer while it moves — judging a reflection setting means
+   * watching it change — so the live value lives here instead of in the project, and the undo step
+   * stays the one the slider's `change` writes.
+   */
+  const referenceWaterDials = new Map();
+  function setReferenceWaterDial(shaderId, name, value) {
+    if (typeof name !== 'string' || !name) throw new TypeError('A water dial needs a name');
+    if (!Number.isFinite(value)) throw new RangeError('A water dial must be a finite number');
+    const dials = referenceWaterDials.get(shaderId) || {};
+    dials[name] = value;
+    referenceWaterDials.set(shaderId, dials);
+  }
+  function clearReferenceWaterDial(shaderId, name) {
+    const dials = referenceWaterDials.get(shaderId);
+    if (!dials || !(name in dials)) return;
+    delete dials[name];
+    if (!Object.keys(dials).length) referenceWaterDials.delete(shaderId);
+  }
+  /** The dials of the native water shader a surface is drawn with, project values plus live ones. */
+  function referenceWaterSettings(shaderId) {
+    const shader = project.shaders?.find(entry => entry.id === shaderId);
+    if (shader?.language !== 'reference-water') return {};
+    return { ...(shader.uniforms || {}), ...(referenceWaterDials.get(shaderId) || {}) };
+  }
+  function registerReferenceWater(mesh, kind, frame, shaderId = '') {
+    const entry = { mesh, kind, frame, shaderId, runtime: createReferenceWaterRuntime(renderer, { kind }),
+      passes: null, contacts: new Map(), screenSpace: false };
     mesh.userData.referenceWater = true;
     referenceWaters.add(entry);
     invalidateReferenceWater();
     return () => {
       if (!referenceWaters.delete(entry)) return;
       entry.passes?.dispose(); entry.runtime.dispose();
+      entry.contacts.clear();
       invalidateReferenceWater();
     };
+  }
+  /**
+   * What can disturb a surface: the player and every body the physics world moves, in renderer
+   * coordinates (the map's Y is the renderer's Z).
+   */
+  function waterContactObjects() {
+    const objects = [], player = state?.player;
+    if (player && Number.isFinite(player.x) && Number.isFinite(player.y)) {
+      const velocity = state.momentum || {};
+      objects.push({ id: 'player', position: [player.x, player.z ?? 0, player.y],
+        velocity: [velocity.x || 0, velocity.z || 0, velocity.y || 0] });
+    }
+    const bodies = state?.physics?.bodies;
+    if (!(bodies instanceof Map)) return objects;
+    const playerId = (state.entities || []).find(entity => entity.type === 'player')?.id;
+    for (const [id, body] of bodies) {
+      if (id === playerId || typeof body?.isDynamic !== 'function') continue;
+      if (!body.isDynamic() && !body.isKinematic()) continue;
+      const position = body.translation?.(), velocity = body.linvel?.();
+      if (!position || !velocity) continue;
+      objects.push({ id, position: [position.x, position.z, position.y],
+        velocity: [velocity.x, velocity.z, velocity.y] });
+    }
+    return objects;
   }
   function includeWaterScene(object) {
     for (let parent = object; parent && parent !== scene; parent = parent.parent) {
@@ -379,21 +435,40 @@ export async function createPreview(canvas, project, state, { editor = false, on
     const elevation = (skybox?.sun?.elevation ?? 40) * Math.PI / 180;
     const sun = new THREE.Vector3(Math.cos(elevation) * Math.cos(azimuth), Math.sin(elevation),
       Math.cos(elevation) * Math.sin(azimuth));
+    const waterTime = engineWaterTime();
+    // One list of what could touch any surface this frame, and only when some surface asks for it:
+    // a map with no native water never pays for walking the physics bodies.
+    let contacts = null;
     for (const entry of referenceWaters) {
       if (!entry.mesh.visible || !entry.mesh.parent) continue;
+      const dials = referenceWaterSettings(entry.shaderId);
+      const screenSpace = Number(dials.screenSpaceReflections) >= 0.5;
+      const objectWaves = Number(dials.objectWaves ?? 1);
+      if (Number.isFinite(Number(dials.idleWaves))) entry.runtime.setIdleWaves(Number(dials.idleWaves));
       const n = new THREE.Vector3(...entry.frame.normal), u = new THREE.Vector3(...entry.frame.tangentU);
       const v = new THREE.Vector3(...entry.frame.tangentV);
       const localSun = new THREE.Vector3(sun.dot(u), Math.max(0.001, sun.dot(n)), sun.dot(v)).normalize();
       canvas.dataset.referenceWaterPhase = 'simulation';
-      entry.runtime.update(engineWaterTime(), localSun.toArray());
+      entry.runtime.update(waterTime, localSun.toArray());
+      if (objectWaves > 0) {
+        contacts ||= waterContactObjects();
+        const touched = contactWaterDrops({ objects: contacts, frame: entry.frame, previous: entry.contacts,
+          time: Math.max(0, waterTime), intensity: objectWaves });
+        entry.contacts = touched.contacts;
+        for (const drop of touched.drops) entry.runtime.surfaceDrop(drop.u, drop.v, drop.radius, drop.strength);
+        entry.drops = (entry.drops || 0) + touched.drops.length;
+      } else entry.contacts.clear();
       if (!entry.passes) {
         entry.passes = createReferenceWaterPasses(renderer, {
           kind: entry.kind, runtime: entry.runtime, scene: referenceScene, frame: entry.frame,
-          sun: sun.clone(), sky: referenceSky,
+          sun: sun.clone(), sky: referenceSky, screen: screenTarget.texture, screenSpaceReflections: screenSpace,
           shade: (sample, hit, point, triangle) => sample.rgb.mul(waterWorldLightNode(triangle.light, point, lightBoost, lightNodes)),
         });
         entry.mesh.material = entry.passes.material;
       }
+      entry.passes.setScreenSpaceReflections(screenSpace);
+      entry.passes.setScreenReady(referenceScreenReady);
+      entry.screenSpace = screenSpace;
       entry.passes.setSun(sun);
       for (const built of referenceSkyResources) {
         built.uniforms.skyTime.value = Number(state?.skyClock) || 0;
@@ -408,6 +483,12 @@ export async function createPreview(canvas, project, state, { editor = false, on
     }
     canvas.dataset.referenceWater = String(referenceWaters.size);
     canvas.dataset.referenceWaterKinds = [...new Set([...referenceWaters].map(entry => entry.kind))].join(',');
+    // Which half of the work each surface is doing: a report can tell a slow frame with reflection
+    // rays from one that only samples the screen.
+    canvas.dataset.referenceWaterReflections = [...referenceWaters].some(entry => entry.screenSpace) ? 'screen' : 'rays';
+    // How many waves the world has raised on the water so far: a report can tell "the pool ignores
+    // the player" from "nobody has been near it yet".
+    canvas.dataset.referenceWaterDrops = String([...referenceWaters].reduce((total, entry) => total + (entry.drops || 0), 0));
     canvas.dataset.referenceWaterPhase = 'ready';
   }
   /**
@@ -422,6 +503,8 @@ export async function createPreview(canvas, project, state, { editor = false, on
     : (Number.isFinite(state.time) ? state.time : 0));
   function needsScreenPass() {
     for (const object of screenObjects) if (object.visible) return true;
+    // A surface reflecting the screen needs that picture drawn every frame, with itself hidden.
+    for (const entry of referenceWaters) if (entry.screenSpace && entry.mesh.visible) return true;
     return false;
   }
   // Objects can carry their own shader; compile each one once and reuse it. The key holds
@@ -1371,7 +1454,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
           buffer.computeVertexNormals();
           buffer.computeBoundingSphere();
           const mesh = new THREE.Mesh(buffer, surfaceMaterial);
-          if (referenceWater) mesh.userData.disposeReferenceWater = registerReferenceWater(mesh, referenceWater, frame);
+          if (referenceWater) mesh.userData.disposeReferenceWater = registerReferenceWater(mesh, referenceWater, frame, shaderId);
           // The LOD switch walks these too, so a material's brush faces lose their normal and
           // detail maps with distance exactly as the walls do.
           if (surfaceMaterial.userData?.pbrVariants) {
@@ -3162,10 +3245,16 @@ export async function createPreview(canvas, project, state, { editor = false, on
         if (screenTarget.width !== size.x || screenTarget.height !== size.y) screenTarget.setSize(size.x, size.y);
         const hidden = [];
         for (const object of screenObjects) if (object.visible) { hidden.push(object); object.visible = false; }
+        // No water may be in the picture another surface reflects: a pool showing itself is a halo
+        // of its own colour, and a ray-traced pool in the corner would leak into it too.
+        for (const entry of referenceWaters) {
+          if (entry.mesh.visible) { hidden.push(entry.mesh); entry.mesh.visible = false; }
+        }
         renderer.setRenderTarget(screenTarget);
         drawWorld();
         renderer.setRenderTarget(null);
         for (const object of hidden) object.visible = true;
+        referenceScreenReady = true;
       }
       if (usePost) {
         // The chain's result replaces the frame on the canvas, so the level drawn above is
@@ -3318,6 +3407,11 @@ export async function createPreview(canvas, project, state, { editor = false, on
        * pool a mapper sees while drawing is drawn by the program the player will see it with.
        */
       brushSurface, referenceWaterFor, registerReferenceWater, invalidateReferenceWater,
+      /**
+       * The dials of a native water shader. `set` is what a slider writes while it is dragged — the
+       * surface answers immediately — and `clear` is called once the number is committed.
+       */
+      setReferenceWaterDial, clearReferenceWaterDial, referenceWaterSettings,
       /**
        * Registers an object drawn with one of those surfaces. A shader that reads the screen needs
        * the background pass drawn, and the editor's own brush meshes are not in this renderer's

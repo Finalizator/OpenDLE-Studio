@@ -1,3 +1,5 @@
+const canvasSize = (process.env.OPENDLE_REFERENCE_WATER_CANVAS || '160x90').split('x').map(Number);
+
 export async function run({ page }) {
   return page.evaluate(`(async () => {
     const token = (await fetch('/api/session').then(response => response.json())).token;
@@ -19,7 +21,8 @@ export async function run({ page }) {
     if (!face) throw new Error('Active project brush has no upward face');
     const record = brushFaceRecord(brush, face, { referenceWater: 'still' });
     const canvas = document.createElement('canvas');
-    canvas.style.cssText = 'position:fixed;left:0;top:0;width:160px;height:90px;z-index:-1';
+    canvas.style.cssText = 'position:fixed;left:0;top:0;width:' + ${JSON.stringify(canvasSize[0])} + 'px;height:'
+      + ${JSON.stringify(canvasSize[1])} + 'px;z-index:-1';
     document.body.append(canvas);
     const state = createRuntime(level);
     const preview = await createPreview(canvas, level, state, { editor: true });
@@ -49,16 +52,29 @@ export async function run({ page }) {
       language: 'reference-water', water: 'clearwater', uniforms: {} });
     brush.faces[face.index].shaderId = 'reference_water_automation';
     const gameCanvas = document.createElement('canvas');
-    gameCanvas.style.cssText = 'position:fixed;left:0;top:0;width:160px;height:90px;z-index:-1';
+    gameCanvas.style.cssText = 'position:fixed;left:0;top:0;width:' + ${JSON.stringify(canvasSize[0])} + 'px;height:'
+      + ${JSON.stringify(canvasSize[1])} + 'px;z-index:-1';
     document.body.append(gameCanvas);
     const gameState = createRuntime(level);
+    const started = performance.now();
     const game = await createPreview(gameCanvas, level, gameState);
+    const created = performance.now() - started;
     try {
+      const drawn = performance.now();
       game.render(gameState, 1 / 60);
+      const firstFrame = performance.now() - drawn;
       if (gameCanvas.dataset.referenceWater !== '1' || gameCanvas.dataset.referenceWaterKinds !== 'clearwater' ||
           gameCanvas.dataset.shaderError) throw new Error('Active level game water failed: ' + JSON.stringify(gameCanvas.dataset));
+      // The surface has to answer the world: put the player in the water and move it.
+      const at = record.frame.center;
+      gameState.player.x = at[0]; gameState.player.y = at[2]; gameState.player.z = at[1];
+      gameState.momentum = { x: 60, y: 0, z: 0 };
+      for (let frame = 0; frame < 8; frame++) game.render(gameState, 1 / 60);
+      const drops = Number(gameCanvas.dataset.referenceWaterDrops || 0);
+      if (!(drops > 0)) throw new Error('The player in the water raised no waves: ' + JSON.stringify(gameCanvas.dataset));
       return { editor: editorResult, game: { backend: gameCanvas.dataset.rendererBackend,
-        triangles: gameCanvas.dataset.triangles, water: gameCanvas.dataset.referenceWater } };
+        triangles: gameCanvas.dataset.triangles, water: gameCanvas.dataset.referenceWater, drops,
+        createdMs: Math.round(created), firstFrameMs: Math.round(firstFrame) } };
     } finally { game.dispose(); gameCanvas.remove(); }
   })()`);
 }
