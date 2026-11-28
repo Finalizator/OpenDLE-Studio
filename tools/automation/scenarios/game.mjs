@@ -24,7 +24,7 @@ import { connect as netConnect } from 'node:net';
 import { resolveDist } from '../../../server/electron-runtime.js';
 import { connect } from '../cdp.mjs';
 import { track } from '../lifecycle.mjs';
-import { extraElectronArgs, freePort, windowVisibilityArgs } from '../studio.mjs';
+import { extraElectronArgs, freePort, visibleWindows, windowVisibilityArgs } from '../studio.mjs';
 
 export const needsStudio = false;
 
@@ -481,6 +481,19 @@ async function scenario(_context, steps) {
     // that starts before the old listener has released the port walks to the next one and loses
     // them, so the run waits for the socket to go free the way a player's second double-click does.
     await waitForPortFree(gamePortFor(slug), 15000);
+    // A hidden window is never painted, and Chromium does not commit its browser storage for one:
+    // the slot written a moment ago is in memory but not on disk when the next launch reads it.
+    // Players' windows are painted, so this only limits what automation can prove — the earlier
+    // save and save-file checks still run, they just cannot be repeated across a restart here.
+    const persists = visibleWindows();
+    if (!persists) console.log('save persistence after a restart: skipped, it needs a painted window (OPENDLE_AUTOMATION_VISIBLE=1)');
+    if (!persists) {
+      await player.stop();
+      return { source, menuRows: menu.rows, labels: menu.labels, focused, classicBar, bottom,
+        keysAfterShot: afterShot.keys, pointer: { captured, afterLevel: afterLevel.pointer },
+        saves: { slot: written.saveSlots[0], status: written.saveStatus, files: file.files, persistence: 'skipped' },
+        transition: inFrame, splash };
+    }
     const relaunched = await launchPlayer(join(scratch, slug), join(scratch, manifest.runtime.executable));
     try {
       await waitForGame(relaunched.page, `document.querySelectorAll('#hud [role="button"]').length > 0`,
@@ -495,7 +508,7 @@ async function scenario(_context, steps) {
       check('the relaunched game keeps the same storage scope',
         before.saveIdentity === written.saveIdentity, { first: written.saveIdentity, second: before.saveIdentity,
           keysBefore: written.storageKeys, keysAfter: before.storageKeys });
-      check('the slots are still there after a restart', before.saveSlots[0] !== '', before);
+      check('the slots are still there after a restart', before.saveSlots[0] !== '', { before, debug: before.saveDebug });
       await relaunched.page.evaluate(`window.__game.request({ type: 'load', slot: 1 })`);
       const resumed = await waitForGame(relaunched.page,
         `window.__game.status().screen === 'playing' ? window.__game.status() : null`,

@@ -982,28 +982,6 @@ window.__game = {
       origin: location.origin,
       storageKeys: (() => { try { return Object.keys(localStorage).length; } catch { return -1; } })(),
       saveIdentity: (() => { try { return saves().identity; } catch { return null; } })(),
-      pointer: { locked: document.pointerLockElement === canvas, held: game.pointerHeld },
-      // Save slots and save files, as the save and load screens see them; `saveStatus` is what the
-      // menu prints under the rows, so a report can quote the game's own words.
-      saveSlots: runtime?.saveSlots ?? [],
-      saveFiles: [...(runtime?.saveFiles || [])],
-      saveStatus: runtime?.saveStatus ?? '',
-      lastLoadError,
-      viewSize: game.engine?.runtime?.settings?.viewSize ?? null,
-      statusBar: (() => {
-        const elements = [...(game.engine?.runtime?.hudState?.elements?.values?.() || [])].filter(element => element.statusbar);
-        const nodes = elements.map(element => document.querySelector(`#hud [data-hud-id="${element.id}"]`)).filter(Boolean);
-        const first = nodes[0]?.getBoundingClientRect();
-        return {
-          elements: elements.length,
-          visibleFlags: elements.filter(element => element.visible).length,
-          displays: [...new Set(elements.map(element => element.display))],
-          nodes: nodes.length,
-          nodeHidden: nodes.filter(node => node.hidden).length,
-          window: [window.innerWidth, window.innerHeight],
-          rect: first ? [Math.round(first.x), Math.round(first.y), Math.round(first.width), Math.round(first.height)] : null,
-        };
-      })(),
       preview: Boolean(game.engine?.preview),
       previewMs,
       frames: frameCount, lastError: lastFrameError,
