@@ -311,9 +311,12 @@ async function start() {
   // No port argument: the server derives the game's own port from the slug, and the port *is* the
   // browser origin — the same port every launch is what makes settings and saves survive a restart.
   server = await startGameServer({ root: ROOT, slug: SLUG, open: false, log: message => console.log(message) });
+  // A hidden automation window is never fullscreen: a fullscreen window is one the compositor is
+  // entitled to put on screen, and an automation run must not do that to whoever is working there.
   gameWindow = new BrowserWindow({
     title: TITLE, width: 1280, height: 800, minWidth: 960, minHeight: 600,
-    backgroundColor: '#0b0d10', show: false, autoHideMenuBar: true, skipTaskbar: hidden, fullscreen: true,
+    backgroundColor: '#0b0d10', show: false, autoHideMenuBar: true, skipTaskbar: hidden,
+    fullscreen: !hidden, fullscreenable: !hidden,
     // An invisible window is throttled by Chromium, and a game that is throttled is not the game:
     // frames are what it is made of. This keeps a hidden window at full speed.
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
@@ -338,7 +341,8 @@ async function start() {
   gameWindow.webContents.on('before-input-event', (event, input) => {
     if (input.type === 'keyDown' && input.key === 'F11') gameWindow.setFullScreen(!gameWindow.isFullScreen());
   });
-  await gameWindow.loadURL(server.url);
+  // The page is told it is an automation run so it never asks for fullscreen itself.
+  await gameWindow.loadURL(automationPort ? \`\${server.url}?automation=1\` : server.url);
 }
 `;
 }

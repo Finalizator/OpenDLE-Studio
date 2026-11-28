@@ -95,6 +95,11 @@ export async function startStudioDesktop({ app, BrowserWindow, Menu, dialog, she
       title: 'OpenDLE: Studio', width: 1440, height: 960, minWidth: 960, minHeight: 640,
       backgroundColor: '#101418', icon: join(root, 'public', 'studio-icon.png'), show: false,
       autoHideMenuBar: true, skipTaskbar: hidden,
+      // An invisible automation window is never allowed to go fullscreen: that is the one request
+      // that asks the compositor to put a window on screen. It stays focusable, because pointer
+      // lock — which a played level really does need — is refused to a window that cannot be
+      // focused.
+      ...(hidden ? { fullscreenable: false } : {}),
       // A hidden window is throttled by Chromium: timers and animation frames slow to a crawl and a
       // scenario that needs frames — anything in the 3D view — would measure the throttle, not the
       // code. `backgroundThrottling: false` keeps a hidden window running at full speed.

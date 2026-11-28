@@ -14,6 +14,7 @@ import { createHUDView } from '/hud-view.js';
 import { createRuntime, stepRuntime, lookPlayer } from '/shared/runtime.js';
 import { controllerSnapshot, gamepadLook, playRumble, readGamepads, rumbleEffect, stopRumble } from '/shared/gamepad.js';
 import { capsLockState } from '/shared/caps-lock.js';
+import { isAutomationSearch } from '/shared/automation-mode.js';
 import { bindKey, gameSettings, GAME_SETTINGS_VERSION, migrateGameSettings, mappedKeys, validBinding, setGameScreen } from '/shared/game-settings.js';
 import { statusBarHidden } from '/shared/game-view.js';
 import { selectGameLevel, stripInactiveLevels } from '/shared/game-levels.js';
@@ -65,6 +66,8 @@ function playRumbles(runtime) {
 }
 /** Bumped by every start: a load that finishes after the player gave up is thrown away. */
 let startToken = 0;
+/** An automation window is hidden; it must never ask to be made fullscreen. */
+const automationMode = isAutomationSearch(location.search);
 /** Milliseconds the last 3D view took to build, or 0 before one was asked for. */
 let previewMs = 0;
 /** How long the 3D view may take to come up before the game goes on without it. */
@@ -245,12 +248,13 @@ function hideFatal() {
 // ---------------------------------------------------------------------------------------------------
 
 async function goFullscreen() {
-  if (document.fullscreenElement) return;
+  if (automationMode || document.fullscreenElement) return;
   try { await document.documentElement.requestFullscreen({ navigationUI: 'hide' }); }
   catch { /* a browser can refuse; the game plays windowed */ }
 }
 
 async function toggleFullscreen() {
+  if (automationMode) return;
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
     else await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
@@ -859,7 +863,12 @@ let frameScheduled = false;
 function scheduleFrame() {
   if (frameScheduled) return;
   frameScheduled = true;
-  requestAnimationFrame(now => { frameScheduled = false; frame(now); });
+  const next = now => { frameScheduled = false; frame(now); };
+  // An automation window is hidden and may never be painted, and a window that is not painted gets
+  // no animation frames: the loop stopped after a handful of them, which is why a scenario saw a
+  // frozen game. A timer drives it there instead; a window somebody is looking at keeps rAF.
+  if (automationMode) setTimeout(() => next(performance.now()), 16);
+  else requestAnimationFrame(next);
 }
 
 function frame(now) {
@@ -965,6 +974,14 @@ window.__game = {
       // What the movement code decided this tic: walking or running, which is what a report about
       // the speed keys is really asking.
       run: Boolean(runtime?.moveInput?.run),
+      alwaysRun: runtime?.settings?.alwaysRun === true,
+      // A hidden automation window is never focused, and the browser refuses pointer lock to a
+      // document without focus; a report needs to tell that from "the game did not ask".
+      focused: document.hasFocus(),
+      // The origin is the game's storage identity; two sessions with different ones share nothing.
+      origin: location.origin,
+      storageKeys: (() => { try { return Object.keys(localStorage).length; } catch { return -1; } })(),
+      saveIdentity: (() => { try { return saves().identity; } catch { return null; } })(),
       pointer: { locked: document.pointerLockElement === canvas, held: game.pointerHeld },
       // Save slots and save files, as the save and load screens see them; `saveStatus` is what the
       // menu prints under the rows, so a report can quote the game's own words.

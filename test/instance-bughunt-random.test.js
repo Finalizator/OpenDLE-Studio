@@ -5,6 +5,7 @@ import { createProject, validateProject } from '../shared/project.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
 import { contactObjects, contactWaterDrops } from '../shared/reference-water-contact.js';
 import { capsLockState } from '../shared/caps-lock.js';
+import { isAutomationSearch } from '../shared/automation-mode.js';
 import { gameSettings, GAME_SETTINGS_VERSION, migrateGameSettings } from '../shared/game-settings.js';
 import { gameModuleClosure } from '../server/game-build.js';
 import { dirname, resolve } from 'node:path';
@@ -108,4 +109,12 @@ test('a physics body ripples where its entity is, not 64 times closer', () => {
   assert.equal(objects.filter(object => object.id === 'player').length, 1, 'the player is not counted twice');
   assert.equal(objects.some(object => object.id === 'wall'), false, 'a fixed body cannot move');
   assert.equal(objects.some(object => object.id === 'ghost'), false, 'a body with no entity has no place');
+});
+
+test('an automation page is recognised from its query string', () => {
+  assert.equal(isAutomationSearch('?automation=1'), true);
+  assert.equal(isAutomationSearch('?automation=1&x=2'), true);
+  assert.equal(isAutomationSearch('?automation=0'), false);
+  assert.equal(isAutomationSearch(''), false);
+  assert.equal(isAutomationSearch(undefined), false);
 });

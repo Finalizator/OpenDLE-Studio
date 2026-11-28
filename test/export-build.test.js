@@ -561,7 +561,11 @@ test('a bundled build carries its own runtime, so a clean machine installs nothi
   assert.match(main, /from 'electron'/, 'the entry point is the electron shell');
   assert.match(main, /startGameServer/, 'it starts the same small server a portable build starts');
   assert.match(main, /open: false/, 'it must not hand the game to an outside browser');
-  assert.match(main, /fullscreen: true/, 'a game opens fullscreen');
+  // A player's game opens fullscreen; an automation window never does, because a fullscreen or
+  // focusable window is one the compositor may put on the screen of whoever is working there.
+  assert.match(main, /fullscreen: !hidden/, 'a game opens fullscreen unless it is an automation window');
+  assert.match(main, /fullscreenable: !hidden/, 'and it may never become fullscreen either');
+  assert.match(main, /automation=1/, 'the page is told it is an automation run so it cannot ask itself');
   assert.match(main, /requestSingleInstanceLock/, 'a second double-click focuses the running game');
 
   const readme = entries.get(`${slug}/README.md`).data.toString('utf8');

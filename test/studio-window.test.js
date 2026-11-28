@@ -273,6 +273,21 @@ test('desktop entry refuses remote targets and missing profiles before opening a
   assert.equal(f.windows.length, 0);
 });
 
+test('a hidden automation window can never be made fullscreen', async t => {
+  // A fullscreen window is one the compositor is entitled to put on screen, which would show an
+  // automation run to whoever is using the machine. It stays focusable: pointer lock, which a
+  // played level needs, is refused to a window that cannot be focused.
+  const hidden = fixture(t);
+  await startStudioDesktop(hidden.electron, [...hidden.args, '--hidden']);
+  assert.equal(hidden.windows[0].options.fullscreenable, false);
+  assert.notEqual(hidden.windows[0].options.focusable, false);
+  assert.equal(hidden.windows[0].options.skipTaskbar, true);
+  assert.equal(hidden.windows[0].shown, 0, 'and it is never shown');
+  const watched = fixture(t);
+  await startStudioDesktop(watched.electron, [...watched.args, '--show']);
+  assert.notEqual(watched.windows[0].options.fullscreenable, false, 'a window somebody watches may go fullscreen');
+});
+
 test('desktop load failures reject startup and remove the failed hidden window', async t => {
   const f = fixture(t);
   let destroyed = false;

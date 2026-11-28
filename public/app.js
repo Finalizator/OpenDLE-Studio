@@ -97,6 +97,7 @@ import { installIntermission } from '/shared/intermission.js';
 import { GAME_SETTINGS, GAME_SETTINGS_VERSION, gameSettings, migrateGameSettings, bindKey, mappedKeys, validBinding,
   setGameScreen, changeSetting, verticalFov } from '/shared/game-settings.js';
 import { capsLockState } from '/shared/caps-lock.js';
+import { isAutomationSearch } from '/shared/automation-mode.js';
 import { controllerSnapshot, gamepadLook, playRumble, readGamepads, rumbleEffect, stopRumble } from '/shared/gamepad.js';
 import { statusBarHidden } from '/shared/game-view.js';
 import { engineTweaks } from '/shared/engine-tweaks.js';
@@ -148,7 +149,7 @@ let documentGeneration = 0, documentSession = {}, projectOperationBusy = false;
  * It starts from a blank project instead of the stored campaign and never autosaves, so a test run
  * is fast, deterministic and cannot add anything to the author's project library.
  */
-const automationMode = new URLSearchParams(location.search).get('automation') === '1';
+const automationMode = isAutomationSearch(location.search);
 const automationErrors = [];
 /** The last completed 2D drag, so a scenario can explain a surprising result instead of guessing. */
 let automationLastDrag = null;
@@ -6369,6 +6370,8 @@ function pauseGame() {
 }
 $('pause-game').addEventListener('click', pauseGame);
 async function togglePreviewFullscreen() {
+  // An automation window is hidden on purpose; a fullscreen request would put it on screen.
+  if (automationMode) throw new Error('Fullscreen is unavailable in an automation window.');
   if (!document.fullscreenEnabled) throw new Error('Fullscreen is unavailable in this browser or embedded preview. Open in system browser.');
   if (document.fullscreenElement) await document.exitFullscreen();
   else await $('preview-stage').requestFullscreen();

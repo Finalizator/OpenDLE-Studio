@@ -19,6 +19,8 @@ import { ProjectStore } from '../../../server/store.js';
 import { installDefaultHUD } from '../../../shared/hud.js';
 import { installGameMenu } from '../../../shared/game-menu.js';
 import { createPortableBuild } from '../../../server/export-build.js';
+import { gamePortFor } from '../../../server/game-port.js';
+import { connect as netConnect } from 'node:net';
 import { resolveDist } from '../../../server/electron-runtime.js';
 import { connect } from '../cdp.mjs';
 import { track } from '../lifecycle.mjs';
@@ -101,6 +103,24 @@ export async function waitForGame(page, expression, { timeout = 30000, interval 
     await wait(interval);
   }
   throw new Error(`Timed out after ${Math.round(timeout / 1000)} s waiting for ${label} (last value: ${JSON.stringify(last)})`);
+}
+
+/** Resolves once nothing is listening on the port, or after the deadline. */
+function waitForPortFree(port, timeout) {
+  const deadline = Date.now() + timeout;
+  return new Promise(done => {
+    const attempt = () => {
+      const socket = netConnect({ port, host: '127.0.0.1' });
+      const finish = free => {
+        socket.destroy();
+        if (free || Date.now() > deadline) done(free);
+        else setTimeout(attempt, 120);
+      };
+      socket.once('connect', () => finish(false));
+      socket.once('error', () => finish(true));
+    };
+    attempt();
+  });
 }
 
 /** Run the build's own Electron main, exactly as its launch script does. */
@@ -199,6 +219,9 @@ async function scenario(_context, steps) {
       ? { ...level, data: { ...level.data, map: { ...level.data.map,
         brushes: [structuredClone(brush), ...(level.data.map.brushes || []).slice(1)] } } } : level) };
   }
+  // A single-map project has no campaign: the game plays the root map and reports no level id, so
+  // the checks that name a level only apply to a project that actually has levels.
+  const campaign = Boolean(project.game?.levels?.length);
   const slug = project.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'exported-hall';
   const classicBar = (project.hud?.elements || []).some(element => element.statusbar);
   // The finished game a person actually runs: its own Electron, its own server, no Node.js needed.
@@ -339,7 +362,10 @@ async function scenario(_context, steps) {
     const pressCapsLock = async () => { await keyDown('CapsLock'); await keyUp('CapsLock'); };
     const runningNow = async () => {
       await wait(250);
-      return page.evaluate('window.__game.status().run');
+      return page.evaluate(`(() => { const status = window.__game.status();
+        return { run: status.run, keys: status.keys, screen: status.screen, level: status.level,
+          alwaysRun: status.alwaysRun, focused: status.focused, frames: status.frames,
+          lastError: status.lastError }; })()`);
     };
     await keyDown('KeyW');
     await wait(200);
@@ -351,11 +377,11 @@ async function scenario(_context, steps) {
     await pressCapsLock(); const unlatch = await runningNow();
     const stored = await page.evaluate(`Object.fromEntries(Object.entries(localStorage))`);
     await keyUp('KeyW');
-    check('the player walks by default', walking === false, { walking, stored });
-    check('the speed key runs', withShift === true, { walking, withShift });
-    check('letting go of the speed key walks again', afterShift === false, { withShift, afterShift });
-    check('CapsLock runs without the speed key', latched === true, { afterShift, latched });
-    check('pressing CapsLock again returns to walking', unlatch === false, { latched, unlatch });
+    check('the player walks by default', walking.run === false, { walking, stored });
+    check('the speed key runs', withShift.run === true, { withShift, walking });
+    check('letting go of the speed key walks again', afterShift.run === false, { afterShift, withShift });
+    check('CapsLock runs without the speed key', latched.run === true, { latched, afterShift });
+    check('pressing CapsLock again returns to walking', unlatch.run === false, { unlatch, latched });
     // Completing a level must not hand the player a free cursor. The next level rebuilds the runtime
     // and the renderer, and the pointer has to survive that — it belongs to the game, not the level.
     await page.evaluate('window.__game.start()');
@@ -375,7 +401,8 @@ async function scenario(_context, steps) {
         frames: window.__game.status().frames, lastError: window.__game.status().lastError || '',
         stale: globalThis.__staleRenders || 0 };
     })()`);
-    check('a level change leaves the game playing the new level', transition.screen === 'playing' && Boolean(transition.level), transition);
+    check('a level change leaves the game playing the new level',
+      transition.screen === 'playing' && (!campaign || Boolean(transition.level)), transition);
     check('a level change shows no error and no fatal screen',
       !/stopped|could not start/i.test(transition.toast) && transition.fatal === false, transition);
     // Nothing in the frame that *asked* for the new level may draw with the renderer it disposed.
@@ -450,11 +477,24 @@ async function scenario(_context, steps) {
     check('the game booted without a page exception', errors.length === 0,
       errors.slice(0, 2).map(event => event.params?.exceptionDetails?.exception?.description));
     await player.closeGracefully();
+    // The game keeps its saves in browser storage, whose identity *is* its loopback port. A relaunch
+    // that starts before the old listener has released the port walks to the next one and loses
+    // them, so the run waits for the socket to go free the way a player's second double-click does.
+    await waitForPortFree(gamePortFor(slug), 15000);
     const relaunched = await launchPlayer(join(scratch, slug), join(scratch, manifest.runtime.executable));
     try {
       await waitForGame(relaunched.page, `document.querySelectorAll('#hud [role="button"]').length > 0`,
         { timeout: 30000, label: 'the menu after a restart' }).catch(() => null);
+      // The slots are read from browser storage while the menu is being built, so a menu that is
+      // already on screen can still be showing an empty list for a moment.
+      await waitForGame(relaunched.page, `window.__game.status().saveSlots[0] !== '' ? true : null`,
+        { timeout: 15000, label: 'the saved game to be listed again' }).catch(() => null);
       const before = await relaunched.page.evaluate('window.__game.status()');
+      check('the relaunched game uses the same storage origin', before.origin === written.origin,
+        { first: written.origin, second: before.origin });
+      check('the relaunched game keeps the same storage scope',
+        before.saveIdentity === written.saveIdentity, { first: written.saveIdentity, second: before.saveIdentity,
+          keysBefore: written.storageKeys, keysAfter: before.storageKeys });
       check('the slots are still there after a restart', before.saveSlots[0] !== '', before);
       await relaunched.page.evaluate(`window.__game.request({ type: 'load', slot: 1 })`);
       const resumed = await waitForGame(relaunched.page,
