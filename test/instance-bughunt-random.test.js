@@ -165,3 +165,14 @@ test('a language entry that names another entry is followed, and a loop stops', 
   assert.equal(resolveString(strings, '$D'), '$D', 'a cycle stops instead of spinning');
   assert.equal(resolveString(strings, '$NOPE'), 'NOPE', 'an unknown key still reads as its own text');
 });
+
+test('an actor declared on one line does not swallow the actor after it', () => {
+  // The body's closing brace was taken to be the first `}` on the line, which in
+  // `{ States { ... } }` is the states block's own: the actor was closed early and the next
+  // declaration was read as the rest of this body, so its doomed number never registered.
+  const parsed = parseDecorate('actor A 1 { States { Spawn: TROO A 2 A_Look Loop } }\nactor B 2 { Health 20 }');
+  assert.deepEqual(parsed.actors.map(actor => `${actor.name}@${actor.doomedNum}`), ['A@1', 'B@2']);
+  const resolved = resolveActorInheritance(parsed.actors);
+  assert.equal(compileActorStates(resolved.actors.get('A')).frames.length, 2);
+  assert.equal(resolved.actors.get('B').properties.Health, 20);
+});

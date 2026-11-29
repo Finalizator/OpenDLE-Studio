@@ -274,13 +274,10 @@ function parseStates(lines, start, { zscript = false } = {}) {
   const opening = lines[start] || [];
   const braceAt = opening.findIndex(token => token.kind === 'punct' && token.value === '{');
   const inline = braceAt >= 0 && opening.length > braceAt + 1 ? opening.slice(braceAt + 1) : null;
-  if (inline) lines.splice(start + 1, 0, inline);
-  const finish = value => {
-    if (!inline) return value;
-    lines.splice(start + 1, 1);
-    return { ...value, index: value.index - 1 };
-  };
-  let index = start + 1;
+  // Reading resumes on the opening line itself when it carried statements, with the brace taken off;
+  // inserting a line instead would shift every index the caller still uses.
+  if (inline) lines[start] = inline;
+  let index = inline ? start : start + 1;
   const states = [];
   let current = null;
   let pendingBlock = null;
@@ -377,7 +374,7 @@ function parseStates(lines, start, { zscript = false } = {}) {
     }
     index++;
   }
-  return finish({ states, index });
+  return { states, index };
 }
 
 /** The token just after a frame's action, its parenthesised arguments included. */
@@ -505,7 +502,10 @@ export function parseDecorate(text, { source = 'DECORATE' } = {}) {
       const brace = line.findIndex(token => token.kind === 'punct' && token.value === '{');
       if (brace >= 0) {
         const rest = line.slice(brace);
-        const close = rest.findIndex(token => token.kind === 'punct' && token.value === '}');
+        // The body's own closing brace is the LAST one on the line: `{ States { ... } }` closes the
+        // states block and then the actor, and taking the first `}` for the actor's dropped the
+        // declaration on the next line — it was read as the rest of this body and skipped.
+        const close = rest.map(token => token.kind === 'punct' && token.value === '}').lastIndexOf(true);
         const opened = [rest[0]];
         const inner = rest.slice(1, close >= 0 ? close : undefined);
         lines.splice(index, 1, opened, ...(inner.length ? [inner] : []), ...(close >= 0 ? [[rest[close]]] : []));
