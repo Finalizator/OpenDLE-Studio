@@ -36,7 +36,7 @@ function panelFixture(project, scriptletLibrary) {
     make: (tag, textContent) => ({ ...element(), tag, textContent }),
     button: (textContent, action) => { const result = { textContent, action }; buttons.push(result); return result; },
     cloneProjectData, cloneProjectForEdit, createProject,
-    editHistoryLimit: () => 10, confirm: () => true, openScript() {},
+    editHistoryLimit: () => 10, confirm: () => true, askConfirm: () => context.confirm(), openScript() {},
     commit(next) { history.push(context.project); context.project = next; },
     render() {},
   });

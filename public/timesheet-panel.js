@@ -1,5 +1,6 @@
 import { createTrack, removeTimesheet, TIMESHEET_LIMITS, TIMESHEET_TRACK_COLORS } from '/shared/timesheet.js';
 import { newId } from '/shared/project.js';
+import { askConfirm } from './confirm-action.js';
 import { commandRow, openCommandDialog } from './event-sheet.js';
 
 /**
@@ -98,7 +99,7 @@ export function createTimesheetPanel(nodes, {
   }
 
   function deleteTimesheet(sheet) {
-    if (!confirm(`Delete the timeline "${sheet.name}" and its ${sheet.cues.length} cue(s)? You can undo this change.`)) return;
+    if (!askConfirm(`Delete the timeline "${sheet.name}" and its ${sheet.cues.length} cue(s)? You can undo this change.`)) return;
     selectedId = null; selectedCue = null;
     let released = 0, rules = 0;
     change(next => {

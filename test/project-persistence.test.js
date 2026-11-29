@@ -46,7 +46,7 @@ function fixture(api = async () => {}) {
     },
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
     status: (message, error = false) => notices.push({ message, error }),
-    api, validateProject, draftProject, recoverProject, writeProjectDraft, upgradeSceneInstances, confirm: () => true,
+    api, validateProject, draftProject, recoverProject, writeProjectDraft, upgradeSceneInstances, confirm: () => true, askConfirm: () => context.confirm(),
     draftTooLarge: () => (context.project.assets?.length || 0) > 300 || (context.project.game?.levels.length || 0) > 4,
     historyLimit: () => 10, syncRampModels() {}, render() {}, clearDraft() {}, fitMap() {}, renderSceneObjectTabs() {},
     upgradePickupReach: () => false, upgradeCrusherRules: () => 0, upgradeSurfAirAccelerate: () => 0, refreshProjects: async () => {}, badgeText: () => context.dirty ? 'Unsaved' : 'Saved',

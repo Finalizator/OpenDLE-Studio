@@ -21,6 +21,8 @@ function summariseText(value, limit = TEXT_LIMIT) {
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
 }
 
+import { answeredQuestions } from './confirm-action.js';
+
 /**
  * The universal DOM driver.
  *
@@ -240,6 +242,14 @@ export function installAutomationHooks({
     /** World point to CSS pixels, which is what CDP mouse events are expressed in. */
     worldToScreen: (x, y, z = 0) => worldToScreen(x, y, z),
     screenToWorld: (x, y) => screenToWorld(x, y),
+    /**
+     * The yes/no questions the page answered instead of showing.
+     *
+     * Chromium draws `confirm()` as a native window owned by the browser process, which lands on
+     * the desktop even when the page itself is hidden. A scenario that asked "Open this project?"
+     * therefore has to prove the question was answered here, not handed to the window server.
+     */
+    questions: () => answeredQuestions(),
     /** The universal DOM driver. */
     ui: createUiDriver(),
   };

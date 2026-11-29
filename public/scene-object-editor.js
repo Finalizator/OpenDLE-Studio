@@ -1,6 +1,7 @@
 import { entityColors } from './render.js';
 import { noseAngle } from '/shared/entity-visuals.js';
 import { askText } from './text-prompt.js';
+import { askConfirm } from './confirm-action.js';
 import {
   sceneChildren, sceneDepths, sceneSubtree, sceneDescendants, sceneBounds, sceneOrigin,
   addSceneObject, removeSceneObjects, duplicateSceneObject, reparentSceneObject, placeSceneObject, moveSceneObject,
@@ -496,7 +497,7 @@ export function createSceneObjectEditor({ callbacks }) {
     const owned = (current.events || []).filter(event => event.ownerId && ids.has(event.ownerId)).length;
     const label = subtree.length > 1 ? `${entity.name} and ${subtree.length - 1} grouped node(s)` : entity.name;
     if (!outside.length) {
-      if (owned && !confirm(`Delete ${label}? Its ${owned} event(s) go with it. You can undo this change.`)) return;
+      if (owned && !askConfirm(`Delete ${label}? Its ${owned} event(s) go with it. You can undo this change.`)) return;
       editScene(next => removeSceneObjects(next, id), 'Node deleted');
       select(current.id);
       return;

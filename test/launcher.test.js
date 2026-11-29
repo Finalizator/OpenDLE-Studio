@@ -64,7 +64,7 @@ test('Studio and browser handoff save edits first and use separate authenticated
   assert.ok(start >= 0 && end > start);
   const elements = new Map(), calls = [], notices = [];
   const context = {
-    dirty: true, confirm: () => true,
+    dirty: true, confirm: () => true, askConfirm: () => context.confirm(),
     savePendingProject: async () => { calls.push('save'); context.dirty = false; },
     $: id => {
       if (!elements.has(id)) elements.set(id, { disabled: false, addEventListener() {} });
@@ -81,7 +81,7 @@ test('Studio and browser handoff save edits first and use separate authenticated
   calls.length = 0;
   await context.openEditorWindow('system-browser', '/api/open-browser', 'your system browser');
   assert.deepEqual(calls, ['/api/open-browser']);
-  context.dirty = true; context.confirm = () => false; calls.length = 0;
+  context.dirty = true; context.confirm = () => false; context.askConfirm = () => context.confirm(); calls.length = 0;
   await context.openEditorWindow('studio-window', '/api/open-window', 'a Studio window');
   assert.deepEqual(calls, [], 'cancelling never loses edits or launches another window');
   context.dirty = false;

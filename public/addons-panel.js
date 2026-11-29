@@ -13,6 +13,7 @@
 
 import { ADDON_MANIFEST, addonUsage, installAddon, removeAddon, replaceAddon, setAddonEnabled } from '/shared/addons.js';
 import { ACTIONS, CONDITIONS } from '/shared/project.js';
+import { askConfirm } from './confirm-action.js';
 
 /** Every command type the engine itself has, so an addon cannot redeclare one. */
 const ENGINE_TYPES = new Set([...ACTIONS, ...CONDITIONS]);
@@ -199,7 +200,7 @@ export function createAddonsPanel(nodes, { project, edit, status = () => {}, fet
       const message = removal.length
         ? `Remove "${addon.name}"? ${removal.length} rule(s) use its commands and will lose them. Everything else it added is removed too.`
         : `Remove "${addon.name}" and everything it added?`;
-      if (!confirm(message)) return;
+      if (!askConfirm(message)) return;
       let result = null;
       // The removal is refused while something still draws with what the addon brought; saying so beats
       // a console stack and a project that no longer saves.

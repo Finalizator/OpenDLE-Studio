@@ -359,7 +359,7 @@ test('importing a save file asks before it replaces one of the same name', async
   assert.ok(handler, 'the import handler is there');
   const body = handler[1];
   assert.match(body, /saveFileKeys\(\)\.includes\(parsed\.name\)/, 'it looks for a file already stored under that name');
-  assert.match(body, /confirm\(`Replace the save file \$\{parsed\.name\}/, 'and asks before writing over it');
+  assert.match(body, /askConfirm\(`Replace the save file \$\{parsed\.name\}/, 'and asks before writing over it');
   assert.ok(body.indexOf('saveFileKeys().includes(parsed.name)') < body.indexOf('writeSaveFile(parsed.name'),
     'the question comes before the write');
 });

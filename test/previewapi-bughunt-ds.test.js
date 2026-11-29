@@ -41,7 +41,7 @@ function fixture(api = async () => {}) {
     },
     status: (message, error = false) => notices.push({ message, error }),
     api, validateProject, draftProject, recoverProject, writeProjectDraft,
-    confirm: () => true,
+    confirm: () => true, askConfirm: () => context.confirm(),
     draftTooLarge: () => (context.project.assets?.length || 0) > 300 || (context.project.game?.levels.length || 0) > 4,
     historyLimit: () => 10, syncRampModels() {}, render() {}, clearDraft() {}, fitMap() {}, renderSceneObjectTabs() {},
     upgradePickupReach: () => false, upgradeCrusherRules: () => 0, upgradeSurfAirAccelerate: () => 0, upgradeSceneInstances: () => false, refreshProjects: async () => {},
@@ -94,7 +94,7 @@ test('cancelling a reload keeps the draft, and a reload without edits does not d
     ({ project: structuredClone(original), projectId: 'first', revision: 1, temporary: false }));
   const edited = structuredClone(original); edited.title = 'Kept edit';
   context.commit(edited, 'edit');
-  context.confirm = () => false;
+  context.confirm = () => false; context.askConfirm = () => context.confirm();
   await context.reloadProject(false);
   assert.equal(context.dirty, true, 'cancelled discard keeps the edits');
   assert.ok(storage.has('opendle-draft'), 'cancelled discard keeps the draft backup');
