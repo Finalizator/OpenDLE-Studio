@@ -346,9 +346,15 @@ function parseTokens(tokens) {
   function params() {
     expect('(');
     const list = [];
+    // `(void)` is how an argument-less script or function is written in C, ACS and every library
+    // that ports C code — and it is the form in most ZDoom ACS in the wild. Read as a parameter it
+    // demanded a name after `void` and refused the whole file.
+    if (isWord('void') && token(1).type === 'op' && token(1).value === ')') { at += 2; return list; }
     if (!isOp(')')) {
       for (;;) {
         const valueType = type() ?? 'int';
+        // `void` is only legal as the whole parameter list; `(void x)` is not a parameter.
+        if (valueType === 'void') fail('void cannot be a parameter type');
         list.push({ name: expectName(), type: valueType });
         if (!eat(',')) break;
       }

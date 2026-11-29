@@ -6,6 +6,9 @@ import { createRuntime, stepRuntime } from '../shared/runtime.js';
 import { contactObjects, contactWaterDrops } from '../shared/reference-water-contact.js';
 import { capsLockState } from '../shared/caps-lock.js';
 import { isAutomationSearch } from '../shared/automation-mode.js';
+import { parseDecorate, resolveActorInheritance, compileActorStates } from '../shared/decorate.js';
+import { compileAcsSource } from '../shared/acs-source.js';
+import { parseLanguage, resolveString as resolveLanguageString } from '../shared/language.js';
 import { gameSettings, GAME_SETTINGS_VERSION, migrateGameSettings } from '../shared/game-settings.js';
 import { gameModuleClosure } from '../server/game-build.js';
 import { dirname, resolve } from 'node:path';
@@ -117,4 +120,48 @@ test('an automation page is recognised from its query string', () => {
   assert.equal(isAutomationSearch('?automation=0'), false);
   assert.equal(isAutomationSearch(''), false);
   assert.equal(isAutomationSearch(undefined), false);
+});
+
+test('a DECORATE state block written on one line keeps every statement', () => {
+  const inline = 'actor A 1 { States { Spawn: TROO A 2 A_Look Goto See See: TROO B 1 A_Chase Loop } }';
+  const canonical = `actor A 1
+{
+  States
+  {
+  Spawn:
+    TROO A 2 A_Look
+    Goto See
+  See:
+    TROO B 1 A_Chase
+    Loop
+  }
+}`;
+  const frames = text => {
+    const resolved = resolveActorInheritance(parseDecorate(text).actors);
+    return compileActorStates(resolved.actors.get('A')).frames
+      .map(frame => frame.kind === 'frame' ? `F${frame.letter}` : `${frame.kind}>${frame.target ?? ''}`);
+  };
+  const expected = ['FA', 'goto>See', 'FB', 'loop>'];
+  assert.deepEqual(frames(inline), expected, 'one line, same statements');
+  assert.deepEqual(frames(canonical), expected, 'and the layout everyone writes');
+});
+
+test('ACS accepts the C-style empty parameter list and refuses void as a parameter', () => {
+  // `SCRIPT 01 (void)` is how an argument-less script is written in every ACS library that ports C
+  // code; it used to be read as a parameter called ... nothing, and the whole file was refused.
+  const compiled = compileAcsSource('function int Twice(int a) { return a * 2; }\nscript 1 (void) { }');
+  assert.equal(compiled.scripts.length, 1);
+  assert.equal(compiled.functions.length, 1);
+  assert.equal(compiled.scripts[0].argCount, 0);
+  assert.equal(compiled.functions[0].argCount, 1);
+  assert.throws(() => compileAcsSource('script 1 (void x) { }'), /void cannot be a parameter type/);
+});
+
+test('a language entry that names another entry is followed, and a loop stops', () => {
+  const strings = parseLanguage('[enu default]\nA = $B;\nB = hello;\nC = $A;\nD = $D;');
+  const resolveString = resolveLanguageString;
+  assert.equal(resolveString(strings, '$A'), 'hello', 'one hop');
+  assert.equal(resolveString(strings, '$C'), 'hello', 'two hops');
+  assert.equal(resolveString(strings, '$D'), '$D', 'a cycle stops instead of spinning');
+  assert.equal(resolveString(strings, '$NOPE'), 'NOPE', 'an unknown key still reads as its own text');
 });

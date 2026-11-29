@@ -138,7 +138,21 @@ export const isKeyword = value => typeof value === 'string' && /^\$[A-Za-z0-9_]/
 export function resolveString(strings, value, fallback = null) {
   if (typeof value !== 'string') return value ?? fallback;
   if (!isKeyword(value)) return value;
-  const key = value.trim().slice(1);
+  let key = value.trim().slice(1);
+  // A language entry may itself be a reference (`A = $B;`), which GZDoom follows. Returning the
+  // reference's own text put a literal `$B` on a menu row; the chain is followed instead, with a
+  // bound so a pair that points at each other cannot spin.
+  const seen = new Set();
+  for (let hop = 0; hop < 8; hop++) {
+    if (seen.has(key)) break;
+    seen.add(key);
+    const next = strings?.[key] ?? strings?.[key.toUpperCase()];
+    if (typeof next !== 'string' || !isKeyword(next)) {
+      if (next !== undefined) return next;
+      break;
+    }
+    key = next.trim().slice(1);
+  }
   const found = strings?.[key] ?? strings?.[key.toUpperCase()];
   if (found !== undefined) return found;
   if (key.includes('_')) {

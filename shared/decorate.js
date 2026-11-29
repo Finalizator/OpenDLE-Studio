@@ -266,6 +266,20 @@ const STATE_END = { type: 'end' };
  * and `goto`/`loop`/`stop`/`wait` terminate them.
  */
 function parseStates(lines, start, { zscript = false } = {}) {
+  // `States { Spawn: TROO A 1 A_Look Loop }` is a whole block on one line: DECORATE allows it, and a
+  // generated or minified file writes it that way. Reading starts on the line *after* the opening
+  // brace, so everything after that brace used to be dropped — every animation silently vanished
+  // with no warning. The tail is spliced in as a line of its own and taken out again before the
+  // caller continues, so its line indices still mean what they meant.
+  const opening = lines[start] || [];
+  const braceAt = opening.findIndex(token => token.kind === 'punct' && token.value === '{');
+  const inline = braceAt >= 0 && opening.length > braceAt + 1 ? opening.slice(braceAt + 1) : null;
+  if (inline) lines.splice(start + 1, 0, inline);
+  const finish = value => {
+    if (!inline) return value;
+    lines.splice(start + 1, 1);
+    return { ...value, index: value.index - 1 };
+  };
   let index = start + 1;
   const states = [];
   let current = null;
@@ -308,6 +322,20 @@ function parseStates(lines, start, { zscript = false } = {}) {
     if (keyword === 'goto' || keyword === 'loop' || keyword === 'stop' || keyword === 'wait' || keyword === 'fail') {
       const target = keyword === 'goto' ? readGotoTarget(line, 1) : readWordRun(line, 1)[0] || null;
       current.frames.push({ type: 'keyword', keyword, target, line: first.line });
+      // A label can follow the keyword on the same line (`Goto See See: ...`); the rest of the line
+      // is the next statement, not part of this one.
+      // `goto`, the label, and an offset written either as `+2` attached to the label or as a
+      // separate `+ 2` the tokenizer split.
+      const offset = line[2];
+      const consumed = keyword === 'goto'
+        ? 2 + (offset?.kind === 'number' && /^[+-]/.test(offset.value) ? 1
+          : offset?.kind === 'punct' && (offset.value === '+' || offset.value === '-') ? 2 : 0)
+        : 1;
+      const rest = line.length > consumed ? line.slice(consumed) : null;
+      if (rest && rest.some(token => !(token.kind === 'punct' && token.value === '}'))) {
+        lines[index] = rest;
+        continue;
+      }
       index++; continue;
     }
     // Sprite frames: SPRT AABB 4 [flags/action] or # / - continuation forms.
@@ -337,9 +365,33 @@ function parseStates(lines, start, { zscript = false } = {}) {
       }
     }
     current.frames.push({ type: 'frame', sprite, letters, duration, flags, action, line: first.line });
+    // Frames take the rest of their line, which is right when the tail is the action's own arguments
+    // — but a label and its frames can share one line (`Spawn: TROO A 2 A_Look Loop`), and the
+    // keyword after a frame belongs to the next statement. Without this the `Loop` was swallowed and
+    // the animation simply ended after its first frame.
+    const consumed = action ? afterAction(line, cursor) : cursor;
+    const rest = consumed > 0 && consumed < line.length ? line.slice(consumed) : null;
+    if (rest && rest.some(token => !(token.kind === 'punct' && token.value === '}'))) {
+      lines[index] = rest;
+      continue;
+    }
     index++;
   }
-  return { states, index };
+  return finish({ states, index });
+}
+
+/** The token just after a frame's action, its parenthesised arguments included. */
+function afterAction(line, cursor) {
+  const open = line.findIndex((token, at) => at > cursor && token.kind === 'punct' && token.value === '(');
+  if (open < 0) return cursor + 1;
+  let depth = 0;
+  for (let at = open; at < line.length; at++) {
+    const token = line[at];
+    if (token.kind !== 'punct') continue;
+    if (token.value === '(') depth++;
+    else if (token.value === ')' && --depth === 0) return at + 1;
+  }
+  return line.length;
 }
 
 /** Parses one actor block body into properties, flags and states. */
