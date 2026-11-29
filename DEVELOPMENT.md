@@ -459,6 +459,17 @@ provider credits or network access are required for tests.
   and sight* toggle sets `brush.passable`. Such a brush is skipped by `brushVolumes` (nothing sees,
   walks or shoots through it) and by `collisionMesh` (the player passes too), while still being
   drawn and selectable — the "decorative, non-solid" object a TrenchBroom mapper expects.
+- **A brush can be invisible and still be a wall.** The brush menu's *Invisible in game: not drawn,
+  still solid* toggle (and the *Visibility* section of the Brush inspector) sets
+  `brush.visible = false`. It is the exact opposite of the passthrough toggle: `brushVolumes` and
+  `collisionMesh` never ask the flag, so the player still stands on it and a monster still cannot
+  see, walk or shoot through it, while `batchBrushes`, the preview renderer and the world bake skip
+  it, so nothing is drawn in play. A compiled map's `clip` brushes arrive with the same flag
+  (`shared/bsp.js`), which is why the readers already existed. Two consequences are deliberate: the
+  plan draws such a brush as a dashed, unfilled outline and keeps it selectable — otherwise turning
+  one invisible would lose it for good, since neither the 3D view nor the game draws it — and
+  merging only produces an invisible brush when every part was invisible; one drawn part makes the
+  union drawn. Hiding is a set action, like Lock: it applies to every selected brush.
 - **3D scene editor:** switch between 2D and 3D on the Layout toolbar.
   Fly freely, select rendered objects/walls/sectors or vertex markers, edit
   Properties, drag colored transform handles, place objects and draw rooms.

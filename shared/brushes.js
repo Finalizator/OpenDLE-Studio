@@ -67,6 +67,34 @@ export function isWaterBrush(brush) {
   return brush?.kind === 'water';
 }
 
+/**
+ * True when a brush is not drawn but is still there.
+ *
+ * An invisible brush is solid in every sense the game cares about — the player walks into it, a
+ * monster cannot see through it, a bullet stops in it, because `collisionMesh` and `brushVolumes`
+ * ask what a brush *is* and never whether it is drawn. Only the two things that draw a level skip
+ * it: `batchBrushes` (the 3D view and the preview) and the world bake the exported game renders
+ * from. A compiled map already arrives with brushes like this — a `clip` brush is invisible to the
+ * eye and solid to the player (`shared/bsp.js`) — which is why the flag and its readers exist.
+ */
+export function isInvisibleBrush(brush) {
+  return brush?.visible === false;
+}
+
+/**
+ * Hide brushes from the game, or draw them again.
+ *
+ * The whole selection, because a mapper who selected ten brushes to make a collider meant ten: the
+ * same reason locking is a set action.
+ */
+export function setBrushesVisible(project, ids, visible) {
+  const list = (Array.isArray(ids) ? ids : [ids]).filter(id => id !== undefined && id !== null);
+  if (!list.length) throw new Error('No brush is selected');
+  for (const id of list) findBrush(project, id).visible = Boolean(visible);
+  project.map.worldRevision = (project.map.worldRevision || 0) + 1;
+  return list.length;
+}
+
 /** Signed distance from a point to a face's plane: positive outside the brush. */
 export function faceDistance(face, point) {
   const plane = facePlane(face);
@@ -582,7 +610,10 @@ export function mergeBrushes(project, brushIds) {
     if (facePolygon(candidate, index).length < 3) throw new Error('Brushes cannot be merged: a face would be lost');
   }
   const merged = {
-    id: newId('brush'), name: brushes[0].name, layerId: brushes[0].layerId, visible: true, locked: false,
+    id: newId('brush'), name: brushes[0].name, layerId: brushes[0].layerId, locked: false,
+    // Merging invisible brushes must not make the result appear: the polygon they make is the
+    // collider the mapper built, and its visibility came from the parts.
+    visible: brushes.every(brush => brush.visible === false) ? false : true,
     faces, bounds: brushBounds(candidate),
   };
   const firstIndex = project.map.brushes.findIndex(brush => brush.id === brushes[0].id);

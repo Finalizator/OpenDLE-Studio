@@ -122,7 +122,7 @@ import {
   createBoxBrush, createWedgeBrush, brushGeometry, brushBounds, brushVertices, isWaterBrush, setBrushKind,
   moveBrush, moveBrushFace, moveBrushVertex, clipBrush, clipPlaneFromView, subtractBrush,
   mergeBrushes, hollowBrush, duplicateBrush, removeBrushes, setBrushFaceMaterial,
-  setBrushFacePosition, facePlane, facesOf, brushSurfaceAt,
+  setBrushFacePosition, facePlane, facesOf, brushSurfaceAt, setBrushesVisible, isInvisibleBrush,
 } from '/shared/brushes.js';
 import { assignMaterial } from '/shared/materials.js';
 
@@ -1648,6 +1648,31 @@ function renderBrushTypeControls(brush) {
 }
 
 /**
+ * Whether the brush is drawn in the game.
+ *
+ * A checkbox rather than a button because it is a state a mapper comes back to: the brush stays in
+ * the world, so the panel has to say which way it currently is. The line under it says what an
+ * invisible brush still does, because "invisible" reads like "gone" and losing the collider with it
+ * would be the opposite of what a clip volume is for.
+ */
+function renderBrushVisibilityControls(brush) {
+  const holder = make('div');
+  const hidden = isInvisibleBrush(brush);
+  holder.append(checkbox('Invisible in game', !hidden, value => {
+    edit(next => {
+      const target = next.map.brushes.find(entry => entry.id === brush.id);
+      if (target) target.visible = value;
+    }, value ? 'Brush is drawn again' : 'Brush is invisible in game, but still solid');
+  }));
+  holder.append(make('p', hidden
+    ? 'Not drawn in play — and still solid: the player stands on it, shots and sight stop at it. It is drawn as a dashed outline here so it can be selected.'
+    : 'Drawn and solid. Turn this off to build a collider the player cannot see — a clip volume, an invisible ceiling, a boundary wall.', 'muted'));
+  holder.append(button('Hide every selected brush', () => setSelectedBrushesVisible(false)));
+  if (hidden) holder.append(button('Draw every selected brush', () => setSelectedBrushesVisible(true)));
+  return holder;
+}
+
+/**
  * Copies a library shader into the project and returns the id of the copy.
  *
  * A level keeps the copy rather than a path, so the look it was built with survives the folder
@@ -1854,12 +1879,30 @@ function setSelectedBrushKind(kind) {
 }
 
 /**
+ * Draw the selected brushes in the game, or make them a collider only.
+ *
+ * An invisible brush is not a deleted one and not a passable one: everything that draws the level
+ * skips it and everything that traces the level keeps it, so the player still stands on it, a
+ * monster still cannot see through it and a rocket still stops in it. That is what a mapper builds
+ * a clip volume for, and the same flag a compiled map's `clip` brushes arrive with.
+ */
+function setSelectedBrushesVisible(visible) {
+  const ids = selectedBrushIds();
+  if (!ids.length) { status('Select a brush first', true); return; }
+  edit(next => { setBrushesVisible(next, ids, visible); },
+    ids.length > 1
+      ? `${ids.length} brushes ${visible ? 'drawn' : 'invisible in game, still solid'}`
+      : visible ? 'Brush is drawn again' : 'Brush is invisible in game, but still solid');
+}
+
+/**
  * A brush's properties. The numbers are its bounding planes, and changing one moves that
  * plane — the same thing as dragging the matching face, so typing and dragging never disagree.
  */
 function renderBrushInspector(parent, brush) {
   const bounds = brushBounds(brush);
-  $('selection-kind').textContent = 'Brush';
+  // An invisible brush is not drawn, so the panel is the only place that can say it is selected.
+  $('selection-kind').textContent = isInvisibleBrush(brush) ? 'Brush (invisible in game)' : 'Brush';
   field(parent, 'Name', input(brush.name || 'Brush', 'text', value => edit(next => {
     next.map.brushes.find(entry => entry.id === brush.id).name = value;
   }, 'Brush renamed')));
@@ -1881,6 +1924,7 @@ function renderBrushInspector(parent, brush) {
   field(grid, 'Height', input(bounds.height, 'number', value => extent(2, bounds.z + Math.max(1, value), 1)));
   parent.append(grid);
   parent.append(make('h3', 'Brush type'), renderBrushTypeControls(brush));
+  parent.append(make('h3', 'Visibility'), renderBrushVisibilityControls(brush));
   parent.append(make('h3', 'Shader'), renderBrushShaderControls(brush));
   parent.append(make('h3', 'Brush editing'));
   parent.append(
@@ -4343,8 +4387,15 @@ function brushBoundsFromView(a, b) {
 function brushIsSelected(brushId) {
   return ['brush', 'brushFace', 'brushVertex'].includes(selection?.kind) && selection?.id === brushId;
 }
-function brushVisible(brush, hiddenLayers) {
-  if (brush.visible === false) return false;
+/**
+ * Whether the plan shows a brush, which is a question about its layer and nothing else.
+ *
+ * `brush.visible === false` is not asked here on purpose: that flag means "not drawn in the game",
+ * and a brush nobody can see in either view cannot be selected again — a mapper who turned one
+ * invisible lost it for good. The plan draws those brushes as a dashed outline instead, so they
+ * stay findable, and every place that could select or drag a brush goes through this same test.
+ */
+function brushLayerShown(brush, hiddenLayers) {
   if (hiddenLayers?.has(brush.layerId)) return false;
   const layer = worldLayers(project).find(item => item.id === (brush.layerId || 'default'));
   return !layer || layer.visible !== false;
@@ -4395,7 +4446,7 @@ function brushVertexAt(point) {
 }
 function brushFaceAt(point) {
   const tolerance = 0;
-  const brushes = (project.map.brushes || []).filter(brush => brushVisible(brush) && !brush.locked);
+  const brushes = (project.map.brushes || []).filter(brush => brushLayerShown(brush) && !brush.locked);
   for (let b = brushes.length - 1; b >= 0; b--) {
     const brush = brushes[b];
     const faces = brushGeometry(brush).faces;
@@ -4447,21 +4498,29 @@ function drawBrushes2d(hiddenWorldLayers) {
   const selectedSet = new Set(selectedBrushIds());
   const faces = new Set(multiSelectionKind === 'brushFace' ? multiSelection : []);
   for (const brush of brushes) {
-    if (!brushVisible(brush, hiddenWorldLayers)) continue;
+    if (!brushLayerShown(brush, hiddenWorldLayers)) continue;
     const selected = selectedSet.has(brush.id);
     const water = isWaterBrush(brush);
+    // A brush the game will not draw is a collider, and the plan has to show it without pretending
+    // it is part of the level: no fill, a dashed outline, its own colour. It stays selectable, which
+    // is the whole point — the 3D view and the game both leave it out, so this is the only place a
+    // mapper can pick it up again.
+    const invisible = isInvisibleBrush(brush);
     const previewPoint = corner => brushPointPreview(brush, corner);
     const geometry = brushGeometry(brush);
     // Filled faces read as a solid brush and show the shape a slope actually has; the white
     // filler matches TrenchBroom's default material for a brush that has no texture yet.
     for (const face of geometry.faces) {
       if (face.points.length < 3) continue;
+      const faceSelected = faces.has(`${brush.id}:${face.index}`) ||
+        (selection?.kind === 'brushFace' && selection.id === brush.id && selection.face === face.index);
+      // An invisible brush has no fill, but a selected face of it still lights up: face mode has to
+      // show what is about to be textured even when nothing about the brush is drawn in play.
+      if (invisible && !faceSelected) continue;
       const polygon = face.points.map(point => projectWorld(previewPoint(point)));
       ctx.beginPath();
       polygon.forEach((corner, index) => index ? ctx.lineTo(corner.x, corner.y) : ctx.moveTo(corner.x, corner.y));
       ctx.closePath();
-      const faceSelected = faces.has(`${brush.id}:${face.index}`) ||
-        (selection?.kind === 'brushFace' && selection.id === brush.id && selection.face === face.index);
       // A water body reads as water in the plan too: a mapper looking at the top view should be
       // able to see where the pool is without selecting it.
       ctx.fillStyle = faceSelected ? 'rgba(220,196,124,0.55)'
@@ -4469,14 +4528,18 @@ function drawBrushes2d(hiddenWorldLayers) {
           : water ? 'rgba(80,180,220,0.30)' : 'rgba(222,222,222,0.24)';
       ctx.fill();
     }
-    ctx.strokeStyle = selected ? '#ffe08a' : water ? '#7fd8f5' : '#d8d8d8';
+    ctx.strokeStyle = selected ? '#ffe08a' : invisible ? '#8f8f9c' : water ? '#7fd8f5' : '#d8d8d8';
     ctx.lineWidth = (selected ? 2 : 1) / camera.zoom;
+    // Dashes are the one thing a filled brush never is, so an invisible one reads as "there is a
+    // collider here" at a glance without a legend.
+    if (invisible) ctx.setLineDash([5 / camera.zoom, 4 / camera.zoom]);
     ctx.beginPath();
     for (const [a, b] of geometry.edges) {
       const pa = projectWorld(previewPoint(a)), pb = projectWorld(previewPoint(b));
       ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y);
     }
     ctx.stroke();
+    if (invisible) ctx.setLineDash([]);
     if (selected) {
       ctx.fillStyle = '#ffffff';
       const size = 7 / camera.zoom;
@@ -4914,6 +4977,10 @@ function brushMenuItems(brush) {
       const target = next.map.brushes.find(item => item.id === brush.id);
       target.passable = !brush.passable;
     }, brush.passable ? 'Brush is solid again' : 'Brush is passable: walk, shoot and see through it') },
+    // The opposite of the line above: nothing is drawn, everything still collides. It is a set
+    // action like Lock, so ten selected brushes become ten clip volumes in one click.
+    { label: 'Invisible in game: not drawn, still solid', checked: !isInvisibleBrush(brush),
+      run: () => setSelectedBrushesVisible(isInvisibleBrush(brush)) },
     // The look of the shader this brush is drawn with, one click from the brush itself. A water
     // body's waves are part of its shape, and hunting the Environment tab for the dials while the
     // water is on screen was the wrong way round.
@@ -5104,7 +5171,7 @@ function hitTest(point) {
   if (vertex) return { kind: 'vertex', id: vertex.id };
   // Brushes sit above the old sector geometry: they are the thing the mapper is building, so a
   // click on one must not fall through to the wall or floor underneath it.
-  const clickableBrushes = (project.map.brushes || []).filter(brush => brushVisible(brush) && !brush.locked);
+  const clickableBrushes = (project.map.brushes || []).filter(brush => brushLayerShown(brush) && !brush.locked);
   for (let index = clickableBrushes.length - 1; index >= 0; index--) {
     const brush = clickableBrushes[index];
     if (selection?.kind === 'brushVertex' && selection.id === brush.id) {
@@ -5421,7 +5488,7 @@ canvas.addEventListener('pointerup', guard(event => {
     // are picked at once.
     const brushes = brushMode === 'object'
       ? (project.map.brushes || []).filter(brush => {
-        if (!brushVisible(brush, hidden)) return false;
+        if (!brushLayerShown(brush, hidden)) return false;
         let corners = [];
         try { corners = brushVertices(brush).map(projectWorld); } catch { return false; }
         return corners.length > 0 && corners.every(corner => inside(corner.x, corner.y));
@@ -5429,7 +5496,7 @@ canvas.addEventListener('pointerup', guard(event => {
       : [];
     const faces = brushMode === 'face'
       ? (project.map.brushes || []).flatMap(brush => {
-        if (!brushVisible(brush, hidden)) return [];
+        if (!brushLayerShown(brush, hidden)) return [];
         let geometry;
         try { geometry = brushGeometry(brush); } catch { return []; }
         return geometry.faces.filter(face => {
@@ -9373,6 +9440,9 @@ function installAutomation() {
         locked: Boolean(brush.locked), bounds: brushBounds(brush), faceList,
         // A passthrough brush: still drawn, but nothing collides with it or is hidden by it.
         passable: Boolean(brush.passable),
+        // Not drawn in play, and still solid — the opposite of passable, and the pair a scenario
+        // needs to tell "gone" from "invisible".
+        visible: brush.visible !== false,
         // A water body, with the settings the game will read, so a test can drive the switch and
         // see the volume it made rather than only the button it pressed.
         kind: brush.kind || 'solid',

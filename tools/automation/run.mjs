@@ -19,6 +19,7 @@ const runTimeout = timeoutIndex >= 0 ? Number(rest[timeoutIndex + 1]) : undefine
 const scenarios = {
   brushes: () => import('./scenarios/brushes.mjs'),
   menus: () => import('./scenarios/menus.mjs'),
+  invisible: () => import('./scenarios/invisible.mjs'),
   skybox: () => import('./scenarios/skybox.mjs'),
   water: () => import('./scenarios/water.mjs'),
   'reference-water-gpu': () => import('./scenarios/reference-water-gpu.mjs'),

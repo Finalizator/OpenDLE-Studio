@@ -1010,6 +1010,7 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
     identifier(brush.id, 'Brush ID');
     assert(typeof brush.name === 'string' && brush.name.length <= 100, 'Brush name must contain at most 100 characters');
     if (brush.passable !== undefined) assert(typeof brush.passable === 'boolean', 'Brush passable flag must be boolean');
+    if (brush.visible !== undefined) assert(typeof brush.visible === 'boolean', 'Brush visible flag must be boolean');
     if (brush.kind !== undefined) assert(BRUSH_KINDS.includes(brush.kind), 'Brush kind must be solid or water');
     if (brush.shaderId !== undefined && brush.shaderId !== null) assert(typeof brush.shaderId === 'string', 'Brush shader must be a shader id');
     if (brush.water !== undefined) validateWater(brush.water, `Brush ${brush.id} water`);

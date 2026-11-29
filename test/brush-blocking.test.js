@@ -38,6 +38,7 @@ function room({ brush = null } = {}) {
   let wall = null;
   if (brush) wall = createBoxBrush(project, { x: -16, y: -100, z: 0, width: 32, depth: 200, height: 128 });
   if (brush === 'passable') wall.passable = true;
+  if (brush === 'invisible') wall.visible = false;
   validateProject(project);
   return { project, wall };
 }
@@ -109,4 +110,28 @@ test('the trace volume of a brush is its own box, and a ray enters where the box
   assert.equal(volumeDistance(volume, { x: 0, y: 0, z: 40 }, { x: -1, y: 0, z: 0 }, 400), Infinity,
     'a trace that starts inside answers nothing rather than zero, so a thing stuck in a wall can still act');
   assert.equal(brushVolumes([{ ...project.map.brushes[0], passable: true }]).length, 0, 'a passthrough brush is not a volume');
+});
+
+
+test('an invisible brush is a collider, not a piece of scenery', () => {
+  // The flag a mapper sets with "Invisible in game" is the one a compiled map's clip brushes arrive
+  // with: nothing draws it, everything traces it. It must never become a passthrough brush — that is
+  // the other toggle, and the two are opposites.
+  const roomAlone = collisionMesh(room().project, triangulate).indices.length / 6;
+  const invisible = room({ brush: 'invisible' });
+  assert.equal(invisible.project.map.brushes[0].visible, false);
+  assert.equal(collisionMesh(invisible.project, triangulate).indices.length / 6 - roomAlone, 6 * 2,
+    'the player still stands on and walks into it');
+  assert.equal(brushVolumes(invisible.project.map.brushes).length, 1, 'the game still traces it');
+
+  const { state, monster } = runtimeOf(invisible.project);
+  assert.equal(canSeePlayer(state, monster, SIGHT_RANGE), false, 'a monster cannot see through it');
+  launchProjectile(state, { speed: 2000, damage: 20, diceSides: 1, radius: 0, color: '#66bbff' });
+  for (let step = 0; step < 10; step++) advanceProjectiles(state, .05);
+  assert.equal(state.entities.find(entity => entity.id === 'imp').health, 60, 'a shot stops in it');
+  assert.equal(state.projectiles.length, 0);
+
+  const stepped = runtimeOf(invisible.project);
+  for (let step = 0; step < 240; step++) moveEnemy(stepped.state, stepped.monster, 200, 1 / 60, stepped.state.player);
+  assert.ok(stepped.monster.x < -16, `a monster cannot walk through it (x = ${stepped.monster.x})`);
 });
