@@ -192,7 +192,7 @@ per pixel through that captured geometry and the sky. Their dials are in **Water
 
 | Dial | What it does |
 | --- | --- |
-| `screenSpaceReflections` | 0 traces the reflected ray — the reference look, and the most expensive. 1 samples the level as it was drawn on screen instead, which drops the reflection pass entirely and is the setting to reach for when the frame rate matters. Off-screen reflections fall back to the sky |
+| `screenSpaceReflections` | 0 traces the reflected and the refracted ray — the reference look, and the most expensive. 1 reads both of them from the level as it was drawn on screen instead, so no ray pass is drawn at all, and it is the setting to reach for when the frame rate matters. The screen holds the level without the water in it, so the surface still shows what is under it; a ray that would leave the picture falls back to the sky |
 | `idleWaves` | StillWaterPool only. How often the pool receives a small random drop. The reference's own drops fade in seconds, and without this the surface settles into a mirror |
 | `objectWaves` | How strongly the player and the physics objects raise waves where they touch or pass near the surface, with a harder splash when one crosses it |
 
@@ -200,6 +200,11 @@ per pixel through that captured geometry and the sky. Their dials are in **Water
 
 *A water body running a reference look inside the editor's 3D view: the walls, the sky and the things
 standing on the ledge are what the surface reflects, not a colour.*
+
+Screen-space reflections are an approximation and are the only switch that trades looks for frames:
+the level under and around the water is read at the pixel the ray points at, so absorption through a
+deep column, the caustics the traced refraction carries, and anything off screen are lost — the sky
+takes their place. With `0` nothing is approximated.
 
 What these looks do **not** yet do: a camera below the surface is unsupported (Clearwater), submerged
 caustics are generated but only reach geometry seen through the water, and the material a ray hits is

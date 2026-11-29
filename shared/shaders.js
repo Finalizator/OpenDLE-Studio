@@ -1,6 +1,6 @@
 import { parseShaderSource, validShaderUniformName } from './shader-language.js';
 import { projectIds } from './project-ids.js';
-import { builtinShader, shaderFromLibrary, starterSource } from './shader-library.js';
+import { builtinShader, libraryShader, libraryShadersOfKind, shaderFromLibrary, starterSource } from './shader-library.js';
 
 /**
  * The source a new GLSL effect begins as, from `shaders/_starter-effect/`.
@@ -141,7 +141,50 @@ function refreshWaterShader(shader) {
  */
 export function refreshShippedShaders(project) {
   let changed = 0;
-  for (const shader of project?.shaders || []) if (refreshWaterShader(shader)) changed++;
+  for (const shader of project?.shaders || []) {
+    if (refreshWaterShader(shader) || refreshReferenceWaterShader(shader)) changed++;
+  }
+  return changed;
+}
+
+/**
+ * The library entry a project's reference-water copy came from, or null for a look no longer
+ * shipped. The folder is the identity (`shader.library`); the water kind is the fallback for copies
+ * written before that field existed.
+ */
+function referenceWaterLibraryEntry(shader) {
+  const byFolder = shader.library ? libraryShader(shader.library) : null;
+  if (byFolder?.language === 'reference-water') return byFolder;
+  return libraryShadersOfKind('surface')
+    .find(entry => entry.language === 'reference-water' && entry.water === shader.water) || null;
+}
+
+/**
+ * Brings one copy of a shipped reference water look up to this build.
+ *
+ * These carry no source to replace — the look is native — so the only thing that goes stale is the
+ * set of dials, and a copy installed before a dial existed cannot offer it. That is exactly the
+ * difference between "this water can switch to screen-space reflections" and "this water traces
+ * every ray it has": the mapper cannot choose a number the project does not carry. Stored values
+ * are kept, a missing dial starts at the library's default, and one this build no longer has is
+ * dropped.
+ */
+function refreshReferenceWaterShader(shader) {
+  if (shader?.language !== 'reference-water') return false;
+  const entry = referenceWaterLibraryEntry(shader);
+  if (!entry) return false;
+  const kept = {};
+  let changed = false;
+  for (const [name, value] of Object.entries(shader.uniforms || {})) {
+    if (!Object.hasOwn(entry.uniforms, name)) { changed = true; continue; }
+    kept[name] = value;
+  }
+  for (const [name, value] of Object.entries(entry.uniforms)) {
+    if (Object.hasOwn(kept, name)) continue;
+    kept[name] = value; changed = true;
+  }
+  shader.library = entry.folder;
+  if (changed) shader.uniforms = { ...kept };
   return changed;
 }
 

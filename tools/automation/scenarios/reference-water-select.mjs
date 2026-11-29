@@ -92,6 +92,12 @@ export async function run({ page }) {
           dials: screen.labels, seen: { shader: screen.referenceWaterShader, dials: screen.referenceWaterDials },
           shaders: await page.evaluate('window.__opendle.shaders()') }));
     }
+    // The switch has to stop the work, not only change a label: a water look that keeps tracing
+    // both rays while it says "screen" saves nothing, and this is the number that says so.
+    if (Number(screen.referenceWaterRayPasses) !== 0) {
+      throw new Error('Screen-space reflections still traced ray passes: '
+        + JSON.stringify({ passes: screen.referenceWaterRayPasses }));
+    }
     const shaders = await page.evaluate('window.__opendle.shaders()');
     const dialled = shaders.find(shader => shader.id === brushes[0].shaderId);
     if (dialled?.uniforms?.screenSpaceReflections !== 1) {
@@ -100,6 +106,9 @@ export async function run({ page }) {
     const traced = await toggle(0);
     if (traced.referenceWaterReflections !== 'rays' || traced.errors.length) {
       throw new Error('Turning screen-space reflections off did not restore the ray pass: ' + JSON.stringify(traced));
+    }
+    if (Number(traced.referenceWaterRayPasses) !== 2) {
+      throw new Error('The traced look drew ' + traced.referenceWaterRayPasses + ' ray passes instead of 2');
     }
     await page.evaluate(`document.querySelector('dialog.shader-look')?.close()`);
     results.push({ kind, shader: brushes[0].shaderId, backend: status.canvas.rendererBackend, reflections: 'toggled' });

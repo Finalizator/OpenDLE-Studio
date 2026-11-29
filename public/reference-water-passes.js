@@ -6,17 +6,24 @@ import { stillWaterDisplacedPosition, stillWaterSceneRays, stillWaterSceneCompos
   clearwaterDisplacedPosition, clearwaterSceneOptics, clearwaterSceneComposite } from './reference-water-surface.js';
 
 /**
+ * How far along the refracted ray the screen is read, as a fraction of the distance used for the
+ * reflected ray. A refracted ray is nearly perpendicular to the surface, so at the reflection's
+ * distance the sample lands far below the level's floor; a short stretch keeps the picture under
+ * the water where the eye expects it and still bends with the ripples.
+ */
+const SCREEN_REFRACTION_STRETCH = 0.18;
+
+/**
  * Independent ray passes for one world-space brush face. The caller owns the
  * simulation, captured scene and geometry, and must update them before drawing.
  * The mesh using `material` must have the same transform as the mesh passed to
  * `renderRays`; both passes must use the same camera and viewport as the final draw.
  *
- * `screenSpaceReflections` replaces the reflected ray with a sample of `screen`,
- * a picture of the level with this surface hidden. That is one pass fewer and no
- * reflected-ray traversal, which is what a machine short of frames needs; the
- * refraction ray is still traced, so the water is still see-through. The screen
- * holds the previous frame, so callers must draw it every frame and must not
- * include the water surfaces in it — the surface must never reflect itself.
+ * `screenSpaceReflections` replaces *both* rays with samples of `screen`, a picture of the level
+ * with this surface hidden, so the water still shows what is under it and no ray pass is drawn at
+ * all — that is what a machine short of frames needs, and `rayPasses` reports which mode the last
+ * frame used. The screen holds the previous frame, so callers must draw it every frame and must not
+ * include the water surfaces in it: the surface must never reflect itself.
  */
 export function createReferenceWaterPasses(renderer, {
   kind, runtime, scene, frame, sky, shade, near = 0.001, far = 100000,
@@ -77,13 +84,17 @@ export function createReferenceWaterPasses(renderer, {
           : (sample, hit, hitPoint, triangle) => refracted.volume(shade(sample, hit, hitPoint, triangle), hit.x),
       });
     const rayReflection = texture(targets[0].texture, screenUV);
-    // Screen-space reflection: where the reflected ray would land on screen, read the level that
-    // was drawn there. Off screen (or before the first capture) the composite falls back to the sky.
-    const screenReflection = (() => {
-      if (!screen?.isTexture) return null;
-      const distance = max(length(cameraPosition.sub(positionWorld)).mul(0.5), float(1));
+    /**
+     * Where a ray would land on screen, read as the level that was drawn there.
+     *
+     * The ray is sampled at a point `distance` along it rather than at its hit: the picture holds
+     * the level from this camera, so the only pixel that can stand for "what that ray sees" is the
+     * one the ray points at. Off screen (or before the first capture) the sample is transparent and
+     * the composite falls back to the sky, exactly as a ray that hit nothing does.
+     */
+    const screenSample = (ray, distance) => {
       const projected = cameraProjectionMatrix.mul(cameraViewMatrix)
-        .mul(vec4(positionWorld.add(reflected.reflectionRay.mul(distance)), 1));
+        .mul(vec4(positionWorld.add(ray.mul(distance)), 1));
       const uv = projected.xy.div(max(projected.w, float(0.0001))).mul(0.5).add(0.5);
       const visible = and(and(uv.x.greaterThanEqual(0), uv.x.lessThanEqual(1)),
         and(and(uv.y.greaterThanEqual(0), uv.y.lessThanEqual(1)),
@@ -92,16 +103,29 @@ export function createReferenceWaterPasses(renderer, {
       // The composite adds the sky against this alpha, exactly as a traced ray adds it against its
       // remaining transmittance: a sample taken from the screen is a hit, so it leaves nothing over.
       return vec4(select(visible, sampled.rgb, vec3(0)), select(visible, float(0), float(1)));
-    })();
+    };
+    const cameraDistance = max(length(cameraPosition.sub(positionWorld)), float(2));
+    const screenReflection = screen?.isTexture ? screenSample(reflected.reflectionRay, cameraDistance.mul(0.5)) : null;
+    // The refracted ray leaves the surface downwards and the level behind it is drawn where that
+    // short stretch of it points, so the sample is taken much closer in than the reflection's: at
+    // the reflection's distance a bent ray lands past the floor it should be reading, and the water
+    // shows the far wall instead of the tiles under it.
+    const screenRefraction = screen?.isTexture
+      ? screenSample(refracted.refractionRay, cameraDistance.mul(SCREEN_REFRACTION_STRETCH)) : null;
+    const useScreen = ssrEnabled.greaterThan(0.5);
     const inputs = { optical: optics(),
-      reflection: screenReflection ? select(ssrEnabled.greaterThan(0.5), screenReflection, rayReflection) : rayReflection,
-      refraction: texture(targets[1].texture, screenUV), sky };
+      reflection: screenReflection ? select(useScreen, screenReflection, rayReflection) : rayReflection,
+      refraction: screenRefraction ? select(useScreen, screenRefraction, texture(targets[1].texture, screenUV))
+        : texture(targets[1].texture, screenUV), sky };
     material.outputNode = kind === 'still' ? stillWaterSceneComposite(inputs) : clearwaterSceneComposite({ ...inputs, far });
   } catch (error) {
     reflection.dispose(); refraction.dispose(); material.dispose();
     for (const target of targets) target.dispose();
     throw error;
   }
+  // How many ray passes the last frame drew, which is what a report needs to tell a frame that
+  // traced both rays from one that read both from the screen.
+  let lastRayPasses = 0;
   const scratchSize = new THREE.Vector2(), scratchViewport = new THREE.Vector4();
   const scratchScissor = new THREE.Vector4(), scratchColor = new THREE.Color();
   const passScene = new THREE.Scene();
@@ -134,9 +158,14 @@ export function createReferenceWaterPasses(renderer, {
       }
       sunNode.value.copy(value);
     },
+    /** How many ray passes the last `renderRays` drew: 2 traced, 0 from the screen. */
+    get rayPasses() {
+      return lastRayPasses;
+    },
     renderRays(mesh, camera) {
       if (disposed) throw new Error('Water passes have been disposed');
       if (!mesh?.isMesh || !camera?.isCamera || !mesh.geometry) throw new TypeError('Water passes require a mesh and camera');
+      lastRayPasses = 0;
       // These are read and written every frame for every surface; allocating them here was a few
       // hundred short-lived objects a second on a map with a pool in view.
       const size = scratchSize, viewport = scratchViewport, scissor = scratchScissor;
@@ -148,6 +177,10 @@ export function createReferenceWaterPasses(renderer, {
       const autoClear = renderer.autoClear;
       const centerValue = runtime.rippleCenter;
       rippleCenter.value.set(centerValue[0], centerValue[1]);
+      // Both rays come from the screen in this mode, so there is nothing to trace and no pass to
+      // draw: the whole point of the switch is that this frame costs one world pass instead of two
+      // full-screen ray passes.
+      if (ssrEnabled.value > 0.5) return lastRayPasses;
       mesh.updateWorldMatrix(true, false);
       proxy.geometry = mesh.geometry;
       proxy.matrix.copy(mesh.matrixWorld);
@@ -156,8 +189,7 @@ export function createReferenceWaterPasses(renderer, {
         renderer.autoClear = true;
         renderer.setClearColor(0, 0);
         for (const [index, pass] of [reflection, refraction].entries()) {
-          // The reflected ray is the expensive half, and the half screen-space reflections replace.
-          if (index === 0 && ssrEnabled.value > 0.5) continue;
+          lastRayPasses++;
           const target = targets[index];
           if (target.width !== size.x || target.height !== size.y) target.setSize(size.x, size.y);
           target.viewport.copy(viewport).multiplyScalar(pixelRatio);
@@ -172,6 +204,7 @@ export function createReferenceWaterPasses(renderer, {
         renderer.setClearColor(previousColor, previousAlpha);
         renderer.autoClear = autoClear;
       }
+      return lastRayPasses;
     },
     dispose() {
       if (disposed) return;

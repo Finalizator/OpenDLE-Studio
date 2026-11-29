@@ -417,6 +417,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
     // One list of what could touch any surface this frame, and only when some surface asks for it:
     // a map with no native water never pays for walking the physics bodies.
     let contacts = null;
+    let rayPasses = 0;
     for (const entry of referenceWaters) {
       if (!entry.mesh.visible || !entry.mesh.parent) continue;
       const dials = referenceWaterSettings(entry.shaderId);
@@ -457,8 +458,11 @@ export async function createPreview(canvas, project, state, { editor = false, on
         }
       }
       canvas.dataset.referenceWaterPhase = 'rays';
-      entry.passes.renderRays(entry.mesh, camera);
+      rayPasses += entry.passes.renderRays(entry.mesh, camera) || 0;
     }
+    // Two passes per surface when the rays are traced, none when both come from the screen: the
+    // number a report needs to tell the expensive look from the one turned on to save frames.
+    canvas.dataset.referenceWaterRayPasses = String(rayPasses);
     canvas.dataset.referenceWater = String(referenceWaters.size);
     canvas.dataset.referenceWaterKinds = [...new Set([...referenceWaters].map(entry => entry.kind))].join(',');
     // Which half of the work each surface is doing: a report can tell a slow frame with reflection

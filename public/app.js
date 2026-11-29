@@ -1747,7 +1747,7 @@ const SHADER_LOOK_RANGES = {
 };
 /** A dial's name is its uniform, so the window says what the number does instead. */
 const SHADER_LOOK_LABELS = {
-  screenSpaceReflections: 'Screen-space reflections (0 off, 1 on)',
+  screenSpaceReflections: 'Screen-space reflections (0 rays, 1 screen)',
   idleWaves: 'Idle waves', objectWaves: 'Waves from objects and the player',
 };
 function openShaderLook(preferredId = '') {
@@ -1832,7 +1832,12 @@ function openShaderLook(preferredId = '') {
       row.append(make('label', SHADER_LOOK_LABELS[name] || name), slider, readout);
       body.append(row);
     }
-    if (!native) body.append(button('Reset to the shipped water', () => edit(project_ => {
+    if (native) {
+      // The one dial that trades the look for frames, said in words: 0 traces both rays, 1 reads
+      // both from the picture of the level. Nothing else on this panel changes what the frame costs
+      // by an order of magnitude, so it is worth a sentence.
+      body.append(make('p', 'Screen-space reflections 0 traces the reflected and the refracted ray: the reference look. 1 reads both from the level as it was drawn, so no ray pass runs — the fast setting — at the cost of what is off screen and of the caustics the traced refraction carries.', 'muted'));
+    } else body.append(button('Reset to the shipped water', () => edit(project_ => {
       const shader = (project_.shaders || []).find(item => item.id === shaderId);
       if (shader) shader.uniforms = { ...waterDefaults() };
     }, 'Water look reset')));

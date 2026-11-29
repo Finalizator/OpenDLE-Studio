@@ -354,6 +354,28 @@ test('a project saved with the old water effect is brought forward and renamed',
   validateProject(project);
 });
 
+test('a reference water copy installed before the reflection switch existed is given it', () => {
+  // The dial is what makes a ray-traced water look also able to run from the screen. A project saved
+  // before it existed carries the look without the switch, and offering no number is the same as
+  // offering no choice: the owner of that project could never turn the rays off.
+  const project = createProject();
+  project.shaders = [{ id: 'still', name: 'StillWaterPool', language: 'reference-water', water: 'still',
+    library: 'still-water-pool', uniforms: { idleWaves: 0.2 } }];
+  assert.equal(refreshShippedShaders(project), 1);
+  const [shader] = project.shaders;
+  assert.equal(shader.uniforms.screenSpaceReflections, 0, 'it is off, which is the look the project had');
+  assert.equal(shader.uniforms.idleWaves, 0.2, 'and the number the mapper dialled is theirs');
+  assert.ok(Object.hasOwn(shader.uniforms, 'objectWaves'), 'every other dial arrives too');
+  validateProject(project);
+  // Nothing left to do the second time, so opening a project is not a change on every load.
+  assert.equal(refreshShippedShaders(project), 0);
+
+  // A dial the build no longer has is not left behind as a slider that does nothing.
+  project.shaders[0].uniforms.retiredDial = 1;
+  assert.equal(refreshShippedShaders(project), 1);
+  assert.ok(!Object.hasOwn(project.shaders[0].uniforms, 'retiredDial'));
+});
+
 test('the play view and the editor build a brush surface through one function', () => {
   // Two renderers draw brushes — the game's and the editor's 3D view — and a water body that looked
   // like water in one of them only would be a preview that lies. Both go through `brushSurface`,
