@@ -179,6 +179,33 @@ it to the world, to an object, or to any brush — including a water body.
 Nothing about that changes the licence of what you imported: check the shader page before you ship a
 level that uses one.
 
+## The reference water looks
+
+Two looks port the water of the reference demos this engine is measured against, and they are
+ordinary entries in the shader library: **StillWaterPool** (`still-water-pool`) and
+**OceanClearwater** (`ocean-clearwater`). Pick one in the same **Shader** list a GLSL effect comes
+from; it can be given to a water body, to a plain brush, or to one face of either.
+
+They are not GLSL effects, and the editor says so instead of showing a source box: each runs its own
+ripple or FFT simulation, captures the level around it, and traces a reflection and a refraction ray
+per pixel through that captured geometry and the sky. Their dials are in **Water look…**:
+
+| Dial | What it does |
+| --- | --- |
+| `screenSpaceReflections` | 0 traces the reflected ray — the reference look, and the most expensive. 1 samples the level as it was drawn on screen instead, which drops the reflection pass entirely and is the setting to reach for when the frame rate matters. Off-screen reflections fall back to the sky |
+| `idleWaves` | StillWaterPool only. How often the pool receives a small random drop. The reference's own drops fade in seconds, and without this the surface settles into a mirror |
+| `objectWaves` | How strongly the player and the physics objects raise waves where they touch or pass near the surface, with a harder splash when one crosses it |
+
+![A pool drawn with a reference water look, reflecting the level around it](./complex_shaders_raytraced.png)
+
+*A water body running a reference look inside the editor's 3D view: the walls, the sky and the things
+standing on the ledge are what the surface reflects, not a colour.*
+
+What these looks do **not** yet do: a camera below the surface is unsupported (Clearwater), submerged
+caustics are generated but only reach geometry seen through the water, and the material a ray hits is
+lit from its colour rather than its full material. A magenta patch marks a case the shader could not
+resolve, so it can never be mistaken for a correct reflection.
+
 ## Files
 
 `shared/water.js` holds the record, the volumes, the `waterlevel` thresholds, the swim model and the

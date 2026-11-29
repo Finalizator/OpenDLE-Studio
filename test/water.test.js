@@ -361,7 +361,10 @@ test('the play view and the editor build a brush surface through one function', 
   const render = readFileSync(new URL('../public/render.js', import.meta.url), 'utf8');
   assert.match(render, /function brushSurface\(\{ shaderId, base, water \}\)/);
   assert.match(render, /const water = isWaterBrush\(brush\) \? waterSettings\(brush\) : null/);
-  assert.match(render, /const \{ material: surfaceMaterial, waves \} = brushSurface\(\{ shaderId, base: baseMaterial, water \}\)/);
+  // A face drawn with a native reference-water shader keeps the base material — the per-face pass
+  // controller replaces it when the water is registered — and every other face goes through
+  // `brushSurface`, so the editor and the game still shade a brush the same way.
+  assert.match(render, /const \{ material: surfaceMaterial, waves \} = referenceWater \? \{ material: baseMaterial, waves: null \}\n\s+: brushSurface\(\{ shaderId, base: baseMaterial, water \}\)/);
   assert.match(render, /if \(screenMaterials\.has\(surfaceMaterial\)\) screenObjects\.add\(mesh\)/,
     'a shader that reads the screen gets the background pass drawn');
   assert.match(render, /mesh\.onBeforeRender = \(\) => animateWaterSurface\(buffer, engineWaterTime\(\)\)/,
