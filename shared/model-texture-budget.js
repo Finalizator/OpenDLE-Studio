@@ -10,6 +10,20 @@
  */
 export const MODEL_TEXTURE_LIMITS = Object.freeze({ maxSize: 4096, maxPixels: 64 * 1024 * 1024 });
 
+/**
+ * The size a model texture is drawn at: never larger than the per-image limit, and never stretched.
+ *
+ * A model exported at 8192 is refused by nothing else in the pipeline — the drawing code would take
+ * it — but a single 8192 RGBA texture is 256 MB of video memory, and a Blockbench user cannot always
+ * re-export at half the size. Fitting it is kinder than refusing the whole model.
+ */
+export function fittedTextureSize(width, height, maxSize = MODEL_TEXTURE_LIMITS.maxSize) {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) return null;
+  if (width <= maxSize && height <= maxSize) return { width: Math.round(width), height: Math.round(height), scaled: false };
+  const scale = maxSize / Math.max(width, height);
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), scaled: true };
+}
+
 /** Every distinct image a scene's materials sample. */
 export function modelImages(scene) {
   const images = new Set();

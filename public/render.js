@@ -47,7 +47,7 @@ import { WEDGE_INDICES, wedgeCorners } from '/shared/ramp.js';
 import { createWorldNodeObject, createWorldTerminalController, gameplayCrosshairVisible, setWorldNodePose } from './world-media.js';
 import { chunkFoliage, chunkVisible, foliageInstanceCount, foliageOf, instanceTransform, transformQuaternion } from '../shared/foliage.js';
 import { brushFaceRecord } from '/shared/brush-batch.js';
-import { measureModelTextures } from '/shared/model-texture-budget.js';
+import { fittedTextureSize, measureModelTextures } from '/shared/model-texture-budget.js';
 import { PHYSICS_SCALE } from '/shared/physics.js';
 import { contactObjects, contactWaterDrops } from '/shared/reference-water-contact.js';
 import { createReferenceWaterRuntime } from './reference-water-runtime.js';
@@ -737,6 +737,37 @@ export async function createPreview(canvas, project, state, { editor = false, on
       return url;
     });
     const modelLoader = new GLTFLoader(manager);
+    /**
+     * Draws a model texture that is larger than the per-image limit at that limit instead of
+     * refusing the model. A Blockbench export cannot always be re-exported smaller, and the drawing
+     * code is happy with the fitted image.
+     */
+    function fitModelTextures(root) {
+      const images = new Map();
+      root.traverse(node => {
+        const list = node.material ? (Array.isArray(node.material) ? node.material : [node.material]) : [];
+        for (const material of list) {
+          for (const value of Object.values(material || {})) {
+            if (value?.isTexture && value.image) images.set(value.image, value);
+          }
+        }
+      });
+      for (const [image, texture] of images) {
+        const fit = fittedTextureSize(image.width, image.height);
+        if (!fit?.scaled || typeof document === 'undefined') continue;
+        const canvas = document.createElement('canvas');
+        canvas.width = fit.width; canvas.height = fit.height;
+        const context = canvas.getContext('2d');
+        if (!context) continue;
+        context.imageSmoothingQuality = 'high';
+        context.drawImage(image, 0, 0, fit.width, fit.height);
+        texture.image = canvas;
+        texture.needsUpdate = true;
+        canvas.dataset = canvas.dataset || {};
+        canvas.dataset.fittedFrom = `${image.width}x${image.height}`;
+      }
+      return root;
+    }
     const modelAssets = new Map();
     // Model-space bounds per asset, used by the editor to box an object exactly
     // without waiting for a frame to place its instance.
@@ -763,6 +794,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
         }
       });
       if (resourceErrors.size) throw new Error(`Model ${asset.name} has ${resourceErrors.size} unreadable resources; check its exported textures/buffers`);
+      fitModelTextures(loaded.scene);
       Object.assign(modelTextureAccounting, measureModelTextures(loaded.scene, {
         ...modelTextureAccounting, name: asset.name,
       }));

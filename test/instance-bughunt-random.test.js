@@ -12,7 +12,7 @@ import { parseLanguage, resolveString as resolveLanguageString } from '../shared
 import { gameSettings, GAME_SETTINGS_VERSION, migrateGameSettings } from '../shared/game-settings.js';
 import { gameModuleClosure } from '../server/game-build.js';
 import * as THREE from 'three/webgpu';
-import { measureModelTextures } from '../shared/model-texture-budget.js';
+import { fittedTextureSize, measureModelTextures } from '../shared/model-texture-budget.js';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -199,13 +199,17 @@ test('the preview texture budget counts the model, not the level around it', () 
   const again = measureModelTextures(model, accounting);
   assert.equal(again.pixels, 1024 * 1024);
 
-  // A texture past the per-image limit says which model and which size.
+  // A texture past the per-image limit is fitted to it before it is measured, never stretched.
+  assert.deepEqual(fittedTextureSize(8192, 8192), { width: 4096, height: 4096, scaled: true });
+  assert.deepEqual(fittedTextureSize(8192, 2048), { width: 4096, height: 1024, scaled: true });
+  assert.deepEqual(fittedTextureSize(2048, 1024), { width: 2048, height: 1024, scaled: false });
+  assert.equal(fittedTextureSize(0, 10), null);
   const huge = new THREE.Scene();
   const bigMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
   bigMesh.material.map = texture(8192, 8192);
   huge.add(bigMesh);
   assert.throws(() => measureModelTextures(huge, { name: 'huge' }),
-    /Model huge has a 8192x8192 texture/);
+    /Model huge has a 8192x8192 texture/, 'a caller that forgot to fit it still gets a clear refusal');
 
   // And the running total across models is still enforced.
   const many = Array.from({ length: 40 }, () => {

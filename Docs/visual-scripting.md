@@ -704,13 +704,13 @@ use the same visual scripts as sprites:
 | Per-instance state | Object variables (`setObjectVariable`, `addObjectVariable`, `objectVariableCompare`) and `$self` targeting. |
 
 Blockbench tips: export **GLB** (single file) unless you need external
-textures; keep textures at or below 4096x4096 (the renderer caps the size of each
-model texture at 4096x4096 and all of a level's model textures together at 64
-million decoded pixels — a level's own walls and flats are not part of that
-budget); name clips exactly as the scripts reference them (for example `walk`,
-`attack`) so `playAnimation` resolves them. A model past either limit is refused
-with the model's name and the size to shrink, and the editor falls back to the 2D
-view instead of leaving a blank 3D canvas.
+textures. A model texture larger than 4096x4096 is drawn down to that size on
+load rather than refused, and all of a level's model textures together may take
+64 million decoded pixels — a level's own walls and flats are not part of that
+budget. Past that total the import says which model and how big it is, and the
+editor falls back to the 2D view instead of leaving a blank 3D canvas. Name clips
+exactly as the scripts reference them (for example `walk`, `attack`) so
+`playAnimation` resolves them.
 
 Physics scripts only affect objects whose Physics body is `dynamic` or
 `kinematic`; a spawn without a body is visual-only until you add a body in
