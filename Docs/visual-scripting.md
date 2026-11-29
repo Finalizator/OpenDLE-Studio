@@ -712,6 +712,14 @@ editor falls back to the 2D view instead of leaving a blank 3D canvas. Name clip
 exactly as the scripts reference them (for example `walk`, `attack`) so
 `playAnimation` resolves them.
 
+`.bbmodel` files keep their texture layout as two sizes — the image and the UV
+space the faces are laid out in — and the import reads both. A texture resized in
+Blockbench has one scale factor in both axes (16x16 of UV space in a 64x64 image)
+and is drawn whole. An **animated** texture is a strip of frames stacked in one
+axis (128x128 of UV space in a 128x512 image is four frames), and a still model
+samples frame 0; the strip's other frames are not played, so export a separate
+model if you need the animation itself.
+
 Physics scripts only affect objects whose Physics body is `dynamic` or
 `kinematic`; a spawn without a body is visual-only until you add a body in
 Properties.

@@ -412,3 +412,28 @@ test('dropped folders are read recursively with their relative paths', async () 
   assert.equal((await readDroppedFiles({ items: [{ kind: 'file', webkitGetAsEntry: () => tree }], files: [] }, { maxFiles: 5 })).length, 5);
   assert.equal((await readDroppedFiles({ files: [entryFile('a.glb')] })).length, 1);
 });
+
+test('a strip texture samples its first frame, a resized texture its whole image', () => {
+  const uvRange = texture => {
+    const { json, binary } = bbmodelToGltf(bbmodel({ textures: [texture] }));
+    let low = Infinity, high = -Infinity;
+    for (const mesh of json.meshes) for (const primitive of mesh.primitives) {
+      const values = accessorValues(json, binary, primitive.attributes.TEXCOORD_0);
+      for (let index = 1; index < values.length; index += 2) {
+        low = Math.min(low, values[index]);
+        high = Math.max(high, values[index]);
+      }
+    }
+    return [low, high];
+  };
+
+  // An animated texture is a vertical strip of identical frames: 128x128 of UV space in a 128x512
+  // image. Every face must stay inside frame 0, or the alpha mask eats the padding between frames.
+  const strip = uvRange({ name: 'strip.png', width: 16, height: 32, uv_width: 16, uv_height: 16, source: textureDataURI(16, 32) });
+  assert.ok(Math.abs(strip[0]) < 1e-6 && Math.abs(strip[1] - 0.5) < 1e-6, `strip V range ${strip}`);
+
+  // A texture resized in Blockbench keeps the UV space as the visible layout: 16x16 of UV space in a
+  // 32x32 image is the whole picture, not its top quarter.
+  const resized = uvRange({ name: 'atlas.png', width: 32, height: 32, uv_width: 16, uv_height: 16, source: textureDataURI(32, 32) });
+  assert.ok(Math.abs(resized[0]) < 1e-6 && Math.abs(resized[1] - 1) < 1e-6, `resized V range ${resized}`);
+});

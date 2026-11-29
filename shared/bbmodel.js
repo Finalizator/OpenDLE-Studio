@@ -398,10 +398,29 @@ export function bbmodelToGltf(model, { scale = 1 / BBMODEL_UNITS_PER_METRE, samp
     return index;
   }
 
+  /**
+   * The divisor that turns a face rectangle into a texture coordinate.
+   *
+   * Blockbench stores two sizes: the image's own pixels, and the `uv_width`/`uv_height` space the
+   * faces are laid out in. They differ for two different reasons, and telling them apart matters:
+   *
+   * - a texture *resized* in Blockbench has an image that is the UV space times one factor, in both
+   *   axes (a plane's atlas is 16x16 space in a 64x64 image). Dividing by the UV space is right.
+   * - an *animated* texture is a strip of frames: the image is several copies of the UV space stacked
+   *   in one axis (the drone's is 128x128 space in a 128x512 image, four frames). Dividing by the UV
+   *   space alone spread every face across all four frames, so it sampled the padding between them,
+   *   and with the alpha mask on the texture the model drew as scattered slivers. The first frame is
+   *   what a still model shows, so those faces divide by the image size instead.
+   */
   function uvSize(texture) {
-    const width = Number(texture?.uv_width) || Number(texture?.width) || Number(resolution.width) || 16;
-    const height = Number(texture?.uv_height) || Number(texture?.height) || Number(resolution.height) || 16;
-    return [width > 0 ? width : 16, height > 0 ? height : 16];
+    const imageWidth = Number(texture?.width) || Number(resolution.width) || 16;
+    const imageHeight = Number(texture?.height) || Number(resolution.height) || 16;
+    const uvWidth = Number(texture?.uv_width) || imageWidth;
+    const uvHeight = Number(texture?.uv_height) || imageHeight;
+    if (!(uvWidth > 0) || !(uvHeight > 0)) return [imageWidth > 0 ? imageWidth : 16, imageHeight > 0 ? imageHeight : 16];
+    // Same factor in both axes is a resize; anything else is a strip of frames.
+    const uniform = Math.abs(imageWidth / uvWidth - imageHeight / uvHeight) < 1e-6;
+    return uniform ? [uvWidth, uvHeight] : [imageWidth, imageHeight];
   }
 
   function nameOf(entry, index) {
