@@ -727,7 +727,13 @@ async function refreshScene() {
     sceneEditor.select(withSelectionGroup(selection)); sceneEditor.mode($('transform-mode').value); sceneEditor.ceilings($('show-ceilings').checked);
     sceneEditor.areas($('show-areas').checked); sceneEditor.physicsOverlay($('show-physics').checked);
     status('3D scene ready. Right-drag + WASD/QE flies. Select and drag a colored axis to edit.');
-  } catch (error) { status(`3D editor failed: ${error.message}`, true); }
+  } catch (error) {
+    status(`3D editor failed: ${error.message}`, true);
+    // A scene that cannot be built must not leave the editor on a blank 3D canvas that retries and
+    // fails on every later change: the message stays visible in the 2D view, which still works.
+    sceneEditor?.dispose(); sceneEditor = null; sceneProject = null;
+    if (sceneMode === '3d') setSceneMode('2d');
+  }
   finally {
     sceneLoading = false; $('scene-loading').hidden = true;
     if (sceneMode === '3d' && project !== snapshot) refreshScene();

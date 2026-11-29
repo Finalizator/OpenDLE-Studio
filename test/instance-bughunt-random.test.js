@@ -11,6 +11,8 @@ import { compileAcsSource } from '../shared/acs-source.js';
 import { parseLanguage, resolveString as resolveLanguageString } from '../shared/language.js';
 import { gameSettings, GAME_SETTINGS_VERSION, migrateGameSettings } from '../shared/game-settings.js';
 import { gameModuleClosure } from '../server/game-build.js';
+import * as THREE from 'three/webgpu';
+import { measureModelTextures } from '../shared/model-texture-budget.js';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -175,4 +177,45 @@ test('an actor declared on one line does not swallow the actor after it', () => 
   const resolved = resolveActorInheritance(parsed.actors);
   assert.equal(compileActorStates(resolved.actors.get('A')).frames.length, 2);
   assert.equal(resolved.actors.get('B').properties.Health, 20);
+});
+
+test('the preview texture budget counts the model, not the level around it', () => {
+  // A level's own walls, flats and sprites were counted as model textures, so importing an ordinary
+  // model failed once a big map was open: "4096x4096 per model texture, 32 million decoded pixels
+  // total" named a limit the user could not have crossed with the model they imported.
+  const texture = (width, height) => {
+    const value = new THREE.Texture();
+    value.image = { width, height };
+    return value;
+  };
+  const model = new THREE.Scene();
+  const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+  mesh.material.map = texture(1024, 1024);
+  model.add(mesh);
+  const accounting = measureModelTextures(model, { seen: new Set(), pixels: 0, name: 'crate' });
+  assert.equal(accounting.pixels, 1024 * 1024, 'only the model texture is counted');
+
+  // The same model twice does not pay twice for the image it shares.
+  const again = measureModelTextures(model, accounting);
+  assert.equal(again.pixels, 1024 * 1024);
+
+  // A texture past the per-image limit says which model and which size.
+  const huge = new THREE.Scene();
+  const bigMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+  bigMesh.material.map = texture(8192, 8192);
+  huge.add(bigMesh);
+  assert.throws(() => measureModelTextures(huge, { name: 'huge' }),
+    /Model huge has a 8192x8192 texture/);
+
+  // And the running total across models is still enforced.
+  const many = Array.from({ length: 40 }, () => {
+    const scene = new THREE.Scene();
+    const item = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    item.material.map = texture(1024, 1024);
+    scene.add(item);
+    return scene;
+  });
+  let total = { seen: new Set(), pixels: 0 };
+  assert.throws(() => { for (const scene of many) total = measureModelTextures(scene, total, { maxPixels: 4 * 1024 * 1024 }); },
+    /pushes the level's model textures to/);
 });

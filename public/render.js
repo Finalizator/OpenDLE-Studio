@@ -47,6 +47,7 @@ import { WEDGE_INDICES, wedgeCorners } from '/shared/ramp.js';
 import { createWorldNodeObject, createWorldTerminalController, gameplayCrosshairVisible, setWorldNodePose } from './world-media.js';
 import { chunkFoliage, chunkVisible, foliageInstanceCount, foliageOf, instanceTransform, transformQuaternion } from '../shared/foliage.js';
 import { brushFaceRecord } from '/shared/brush-batch.js';
+import { measureModelTextures } from '/shared/model-texture-budget.js';
 import { PHYSICS_SCALE } from '/shared/physics.js';
 import { contactObjects, contactWaterDrops } from '/shared/reference-water-contact.js';
 import { createReferenceWaterRuntime } from './reference-water-runtime.js';
@@ -740,8 +741,8 @@ export async function createPreview(canvas, project, state, { editor = false, on
     // Model-space bounds per asset, used by the editor to box an object exactly
     // without waiting for a frame to place its instance.
     const modelBounds = new Map();
-    const modelImages = new Set();
-    let modelPixels = 0;
+    // Model textures only: a level's own walls and flats are not part of this budget.
+    const modelTextureAccounting = { seen: new Set(), pixels: 0 };
     // Painted foliage can name a model the level places nowhere, so its art has to be loaded too.
     const paintedFoliage = foliageOf(project);
     const foliageModelIds = paintedFoliage.layers
@@ -762,14 +763,9 @@ export async function createPreview(canvas, project, state, { editor = false, on
         }
       });
       if (resourceErrors.size) throw new Error(`Model ${asset.name} has ${resourceErrors.size} unreadable resources; check its exported textures/buffers`);
-      for (const texture of textures.values()) {
-        const image = texture.image;
-        if (!image || modelImages.has(image)) continue;
-        modelImages.add(image); modelPixels += image.width * image.height;
-        if (image.width > 4096 || image.height > 4096 || modelPixels > 32 * 1024 * 1024) {
-          throw new Error('Preview texture budget exceeded: 4096x4096 per model texture, 32 million decoded pixels total');
-        }
-      }
+      Object.assign(modelTextureAccounting, measureModelTextures(loaded.scene, {
+        ...modelTextureAccounting, name: asset.name,
+      }));
       modelAssets.set(id, loaded);
       const local = new THREE.Box3().setFromObject(loaded.scene);
       if (!local.isEmpty()) modelBounds.set(id, local);
