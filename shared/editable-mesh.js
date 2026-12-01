@@ -75,6 +75,82 @@ export function deleteMeshComponents(source, { faces = [], edges = [], vertices 
   return mesh;
 }
 
+/** Create a surface from selected corners, following an existing boundary when possible. */
+export function createMeshFace(source, indexes) {
+  const mesh = copyEditableMesh(source);
+  if (!Array.isArray(indexes) || indexes.length < 3 || new Set(indexes).size !== indexes.length
+    || indexes.some(index => !Number.isInteger(index) || !mesh.vertices[index]))
+    throw new Error('Select at least three distinct corners on the same brush');
+  if (mesh.faces.some(face => face.vertices.length === indexes.length && face.vertices.every(index => indexes.includes(index))))
+    throw new Error('A face already uses those corners');
+  const existing = mesh.faces.findIndex(face => indexes.every(index => face.vertices.includes(index)));
+  if (existing >= 0) {
+    const face = mesh.faces[existing];
+    if (face.vertices.length === 4 && indexes.length === 3) {
+      const missing = face.vertices.findIndex(index => !indexes.includes(index));
+      const result = knifeMeshFace(mesh, existing, face.vertices[(missing + 1) % 4], face.vertices[(missing + 3) % 4]);
+      return { mesh: result.mesh, face: result.faces.find(index =>
+        result.mesh.faces[index].vertices.every(vertex => indexes.includes(vertex))) };
+    }
+    throw new Error('Those corners already lie on a face; use the knife to split it');
+  }
+  const selected = new Set(indexes), boundary = editableMeshEdges(mesh)
+    .filter(edge => edge.faces.length === 1 && edge.vertices.every(index => selected.has(index)));
+  const neighbors = new Map(indexes.map(index => [index, []]));
+  for (const edge of boundary) {
+    const [a, b] = edge.vertices;
+    neighbors.get(a).push(b); neighbors.get(b).push(a);
+  }
+  let ordered = [];
+  if (indexes.every(index => neighbors.get(index).length === 2)) {
+    let previous = null, current = indexes[0];
+    do {
+      ordered.push(current);
+      const next = neighbors.get(current).find(index => index !== previous);
+      previous = current; current = next;
+    } while (current !== indexes[0] && !ordered.includes(current) && ordered.length <= indexes.length);
+    if (current !== indexes[0] || ordered.length !== indexes.length) ordered = [];
+  }
+  const origin = mesh.vertices[indexes[0]], v = mesh.vertices[indexes[1]].map((value, axis) => value - origin[axis]);
+  let normal = null;
+  for (const index of indexes.slice(2)) {
+    const w = mesh.vertices[index].map((value, axis) => value - origin[axis]);
+    const candidate = [v[1] * w[2] - v[2] * w[1], v[2] * w[0] - v[0] * w[2], v[0] * w[1] - v[1] * w[0]];
+    if (Math.hypot(...candidate) > EPS) { normal = candidate; break; }
+  }
+  if (!normal) throw new Error('The selected corners are collinear');
+  const length = Math.hypot(...normal), unit = normal.map(value => value / length);
+  if (indexes.some(index => Math.abs(mesh.vertices[index].reduce((sum, value, axis) =>
+    sum + (value - origin[axis]) * unit[axis], 0)) > 1e-5))
+    throw new Error('The selected corners must be planar');
+  if (!ordered.length) {
+    const drop = normal.map(Math.abs).indexOf(Math.max(...normal.map(Math.abs)));
+    const axes = [0, 1, 2].filter(axis => axis !== drop);
+    const center = axes.map(axis => indexes.reduce((sum, index) => sum + mesh.vertices[index][axis], 0) / indexes.length);
+    ordered = [...indexes].sort((a, b) => Math.atan2(mesh.vertices[a][axes[1]] - center[1], mesh.vertices[a][axes[0]] - center[0])
+      - Math.atan2(mesh.vertices[b][axes[1]] - center[1], mesh.vertices[b][axes[0]] - center[0]));
+  }
+  let orientation = 0, material = null;
+  for (let i = 0; i < ordered.length; i++) {
+    const a = ordered[i], b = ordered[(i + 1) % ordered.length];
+    const edge = boundary.find(item => item.vertices.includes(a) && item.vertices.includes(b));
+    if (!edge) continue;
+    material ||= mesh.faces[edge.faces[0]];
+    orientation += edge.vertices[0] === a ? -1 : 1;
+  }
+  if (orientation < 0) ordered.reverse();
+  mesh.faces.push({ ...(material || mesh.faces[0]), vertices: ordered });
+  return { mesh, face: mesh.faces.length - 1 };
+}
+
+export function invertMeshFaces(source, indexes) {
+  const mesh = copyEditableMesh(source);
+  if (!Array.isArray(indexes) || !indexes.length || new Set(indexes).size !== indexes.length
+    || indexes.some(index => !mesh.faces[index])) throw new Error('Select existing faces to invert');
+  for (const index of indexes) mesh.faces[index].vertices.reverse();
+  return { mesh, faces: [...indexes] };
+}
+
 /** Inset one polygon, retaining its material on the cap and surrounding ring. */
 export function insetMeshFace(source, faceIndex, offset) {
   const mesh = copyEditableMesh(source), face = mesh.faces[faceIndex];

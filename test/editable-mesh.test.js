@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ShapeUtils, Vector2 } from 'three';
-import { deleteMeshComponents, editableMeshEdges, insetMeshFace, knifeMeshFace, knifeMeshEdges, knifeMeshPath, loopCutMesh } from '../shared/editable-mesh.js';
+import { createMeshFace, deleteMeshComponents, editableMeshEdges, insetMeshFace, knifeMeshFace, knifeMeshEdges, knifeMeshPath, loopCutMesh } from '../shared/editable-mesh.js';
 import { brushGeometry, brushPolygonTriangles, brushVertices, brushVolumes, brushSurfaceAt, createBoxBrush, editBrushMesh,
   moveBrush, moveBrushVertices, moveBrushEdges, brushEdgeIndexes, duplicateBrush, setBrushFaceMaterial, clipBrush } from '../shared/brushes.js';
 import { volumeDistance } from '../shared/brush-trace.js';
 import { batchBrushes } from '../shared/brush-batch.js';
 import { collisionMesh } from '../shared/physics.js';
 import { createProject, validateProject } from '../shared/project.js';
+import { brushFaceUv } from '../shared/uv.js';
 
 const cube = () => ({
   vertices: [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0],
@@ -27,6 +28,38 @@ test('mesh face, edge and corner deletion preserve open boundaries', () => {
   assert.equal(removedVertex.faces.length, 6);
   assert.equal(removedVertex.faces.filter(face => face.vertices.length === 3).length, 3);
   assert.deepEqual(mesh, original);
+});
+
+test('a face can be recreated from its open boundary with consistent winding', () => {
+  const mesh = deleteMeshComponents(cube(), { faces: [1] });
+  const result = createMeshFace(mesh, [6, 4, 7, 5]);
+  assert.equal(result.mesh.faces.length, 6);
+  assert.equal(result.mesh.faces[result.face].texture, 'stone');
+  assert.ok(editableMeshEdges(result.mesh).every(edge => edge.faces.length === 2));
+  const face = result.mesh.faces[result.face].vertices;
+  for (let i = 0; i < face.length; i++) {
+    const a = face[i], b = face[(i + 1) % face.length];
+    assert.ok(mesh.faces.some(other => other.vertices.some((index, pos) =>
+      index === b && other.vertices[(pos + 1) % other.vertices.length] === a)));
+  }
+  assert.throws(() => createMeshFace(result.mesh, [4, 5, 6, 7]), /already/);
+  assert.throws(() => createMeshFace(mesh, [0, 1, 2, 4]), /planar/);
+  const split = createMeshFace(cube(), [4, 5, 6]);
+  assert.equal(split.mesh.faces.length, 7);
+  assert.deepEqual(new Set(split.mesh.faces[split.face].vertices), new Set([4, 5, 6]));
+});
+
+test('inverting a face flips its normal without moving its texture', () => {
+  const project = createProject(), brush = createBoxBrush(project, { x: 0, y: 0, z: 0, width: 64, depth: 64, height: 64 });
+  setBrushFaceMaterial(project, brush.id, 0, { offsetX: 12, scaleY: 2, rotation: 30 });
+  const before = brushGeometry(brush).faces[0], point = before.points[0];
+  const uv = brushFaceUv(brush.faces[0], before.plane.normal, point);
+  const result = editBrushMesh(project, brush.id, 'invert', [0]);
+  const after = brushGeometry(brush).faces[result.faces[0]];
+  assert.ok(after.plane.normal.every((value, axis) => Math.abs(value + before.plane.normal[axis]) < 1e-8));
+  assert.ok(brushFaceUv(brush.faces[result.faces[0]], after.plane.normal, point)
+    .every((value, index) => Math.abs(value - uv[index]) < 1e-8));
+  validateProject(project);
 });
 
 test('inset creates a material-preserving inner face and border', () => {

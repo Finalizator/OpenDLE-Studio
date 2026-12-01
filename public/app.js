@@ -1497,6 +1497,15 @@ function restoreBrushEdgeSelection(edges) {
     ...(componentScope ? { componentScope } : {}) };
   lastPrimarySelection = multiSelection[0];
 }
+function restoreBrushFaceSelection(faces) {
+  if (!faces?.length) return;
+  const componentScope = selection?.componentScope;
+  multiSelection = faces.map(face => `${face.brushId}:${face.faceIndex}`);
+  multiSelectionKind = 'brushFace';
+  selection = { kind: 'brushFace', id: faces[0].brushId, face: faces[0].faceIndex,
+    ...(componentScope ? { componentScope } : {}) };
+  lastPrimarySelection = multiSelection[0];
+}
 function restoreBrushVertexSelection(vertices) {
   if (!vertices?.length) return;
   const componentScope = selection?.componentScope;
@@ -2274,6 +2283,7 @@ function renderBrushFaceInspector(parent, brush) {
   }));
   parent.append(button('Extrude selected faces…', extrudeSelectedFaces));
   parent.append(button('Inset selected faces', insetSelectedFaces));
+  parent.append(button('Invert selected faces', invertSelectedFaces));
   parent.append(button('Mesh knife…', startMeshKnife));
   field(parent, 'Shader', select([['', 'Same as the brush'], ...(project.shaders || []).map(shader => [shader.id, shader.name]),
     ...libraryOptions('surface')],
@@ -2621,6 +2631,35 @@ function knifeSelectedCorners() {
   render();
 }
 
+function createFaceFromCorners() {
+  const targets = selectedBrushVertices();
+  if (targets.length < 3 || targets.some(target => target.brushId !== targets[0].brushId))
+    throw new Error('Select at least three corners on the same brush');
+  const brushId = targets[0].brushId;
+  let result;
+  edit(next => { result = editBrushMesh(next, brushId, 'create', targets.map(target => target.vertexIndex)); }, 'Face created');
+  brushMode = 'face';
+  selection = { kind: 'brushFace', id: brushId, face: result.face, componentScope: [brushId] };
+  multiSelection = [`${brushId}:${result.face}`];
+  multiSelectionKind = 'brushFace';
+  lastPrimarySelection = multiSelection[0];
+  render();
+}
+
+function invertSelectedFaces() {
+  const targets = selectedBrushFaces();
+  if (!targets.length) throw new Error('Select at least one face to invert');
+  const ids = [...new Set(targets.map(target => target.brushId))], faces = [];
+  edit(next => {
+    for (const brushId of ids) {
+      const indexes = targets.filter(target => target.brushId === brushId).map(target => target.faceIndex);
+      faces.push(...editBrushMesh(next, brushId, 'invert', indexes).faces.map(faceIndex => ({ brushId, faceIndex })));
+    }
+  }, 'Faces inverted');
+  restoreBrushFaceSelection(faces);
+  render();
+}
+
 function knifeSelectedEdges() {
   const targets = selectedBrushEdges();
   if (targets.length !== 2 || targets[0].brushId !== targets[1].brushId)
@@ -2782,7 +2821,7 @@ function renderInspector() {
         render();
       }));
     }
-    parent.append(button('Knife: split face between corners', knifeSelectedCorners));
+    parent.append(button('Create face', createFaceFromCorners), button('Knife: split face between corners', knifeSelectedCorners));
   } else if (selection.kind === 'sector') {
     const sectorIds = selectedSectorIds();
     if (sectorIds.length > 1) parent.append(make('p', `${sectorIds.length} sectors selected. Heights move together; other properties edit the primary sector.`, 'muted'));
@@ -3637,7 +3676,8 @@ document.addEventListener('keydown', event => {
   if ($('map-panel').hidden || (runtime && $('play-dialog').open)) return;
   if (event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
   const action = event.code === 'KeyI' && selection?.kind === 'brushFace' ? insetSelectedFaces
-    : event.code === 'KeyR' && selection?.kind === 'brushEdge' ? loopCutSelectedEdge : null;
+    : event.code === 'KeyR' && selection?.kind === 'brushEdge' ? loopCutSelectedEdge
+      : event.code === 'KeyF' && selection?.kind === 'brushVertex' ? createFaceFromCorners : null;
   if (!action) return;
   event.preventDefault();
   guard(action)();
@@ -5670,10 +5710,11 @@ function brushMenuItems(brush) {
       run: () => brushMode === 'object' ? selectAllBrushes(true) : selectBrushComponents(true) },
     ...(selection?.kind === 'brushFace' ? [{ label: 'Extrude selected faces…', hint: 'Shift+E',
       run: guard(extrudeSelectedFaces) }, { label: 'Inset selected faces', hint: 'Shift+I', run: guard(insetSelectedFaces) },
-    { label: 'Mesh knife…', run: guard(startMeshKnife) }] : []),
+    { label: 'Invert selected faces', run: guard(invertSelectedFaces) }, { label: 'Mesh knife…', run: guard(startMeshKnife) }] : []),
     ...(selection?.kind === 'brushEdge' ? [{ label: 'Loop cut', hint: 'Shift+R', run: guard(loopCutSelectedEdge) },
       { label: 'Knife: cut between edges', run: guard(knifeSelectedEdges) }] : []),
-    ...(selection?.kind === 'brushVertex' ? [{ label: 'Knife: split face between corners', run: guard(knifeSelectedCorners) }] : []),
+    ...(selection?.kind === 'brushVertex' ? [{ label: 'Create face', hint: 'Shift+F', run: guard(createFaceFromCorners) },
+      { label: 'Knife: split face between corners', run: guard(knifeSelectedCorners) }] : []),
     { separator: true },
     { label: 'Clip\u2026', hint: 'Draw two points in a 2D view; Enter clips, Shift+Enter splits', run: () => startClip(brush.id) },
     { label: 'Knife: split with a line\u2026', hint: 'Draw two points in a 2D view; Enter splits', run: () => startClip(brush.id, true) },

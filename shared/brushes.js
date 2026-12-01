@@ -10,9 +10,10 @@
 // trip and remains editable by any tool.
 
 import { MAX_BRUSHES, newId } from './project.js';
-import { deleteMeshComponents, editableMeshEdges, insetMeshFace, knifeMeshFace, knifeMeshEdges, knifeMeshPath, loopCutMesh,
+import { createMeshFace, deleteMeshComponents, editableMeshEdges, insetMeshFace, invertMeshFaces, knifeMeshFace, knifeMeshEdges, knifeMeshPath, loopCutMesh,
   requireConvexFace } from './editable-mesh.js';
 import { triangulateProfile } from './ramp-profile.js';
+import { brushFaceUv } from './uv.js';
 
 const EPS = 1e-5;
 /** How many brushes a single subtraction may produce before it is refused as absurd. */
@@ -359,12 +360,29 @@ export function editBrushMesh(project, brushId, operation, ...args) {
   if (operation === 'loop') args[0] = mapEdge(args[0]);
   if (operation === 'inset' || operation === 'knife' || operation === 'knifeEdges' || operation === 'knifePath') args[0] = mapFace(args[0]);
   if (operation === 'knifeEdges') { args[1] = mapEdge(args[1]); args[2] = mapEdge(args[2]); }
+  if (operation === 'invert') {
+    if (!Array.isArray(args[0])) throw new Error('Select existing faces to invert');
+    const indexes = args[0].map(mapFace);
+    indexes.forEach((index, i) => {
+      const sourceFace = facesOf(brush)[args[0][i]], normal = facePlane(sourceFace).normal;
+      if (mesh.faces[index].uvBasis) return;
+      const origin = brushFaceUv(sourceFace, normal, [0, 0, 0]);
+      const axes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map(point => brushFaceUv(sourceFace, normal, point));
+      mesh.faces[index].uvBasis = {
+        u: [...axes.map(value => value[0] - origin[0]), origin[0]],
+        v: [...axes.map(value => value[1] - origin[1]), origin[1]],
+      };
+    });
+    args[0] = indexes;
+  }
   if (operation === 'delete' && args[0]?.edges)
     args[0] = { ...args[0], edges: args[0].edges.map(mapEdge) };
   if (operation === 'delete' && args[0]?.faces)
     args[0] = { ...args[0], faces: args[0].faces.map(mapFace) };
   const result = operation === 'delete' ? { mesh: deleteMeshComponents(mesh, ...args) }
-    : operation === 'inset' ? insetMeshFace(mesh, ...args)
+    : operation === 'create' ? createMeshFace(mesh, ...args)
+      : operation === 'invert' ? invertMeshFaces(mesh, ...args)
+      : operation === 'inset' ? insetMeshFace(mesh, ...args)
       : operation === 'loop' ? loopCutMesh(mesh, ...args)
         : operation === 'knife' ? knifeMeshFace(mesh, ...args)
           : operation === 'knifeEdges' ? knifeMeshEdges(mesh, ...args)

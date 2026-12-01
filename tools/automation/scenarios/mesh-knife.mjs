@@ -45,11 +45,43 @@ export async function run({ page }) {
   await page.evaluate('document.getElementById("scene-3d").focus()');
   await page.key('Delete');
   check('deleting the inner face opens the window', await faces() === 13, await faces());
+  await page.evaluate('window.__opendle.view("2d"); window.__opendle.projection("yz"); window.__opendle.brushMode("vertex")');
+  await click(-256, -130, 32);
+  for (const [y, z] of [[-62, 32], [-62, 96], [-130, 96]]) {
+    const point = await screen(-256, y, z);
+    for (const [type, buttons] of [['mousePressed', 1], ['mouseReleased', 0]])
+      await page.send('Input.dispatchMouseEvent', { type, x: point.x, y: point.y,
+        button: 'left', buttons, clickCount: 1, modifiers: 2 });
+  }
+  check('the window boundary corners can be selected', (await selection())?.kind === 'brushVertex'
+    && (await selection())?.count === 4, await selection());
+  await page.evaluate('document.getElementById("map").focus()');
+  for (const type of ['keyDown', 'keyUp'])
+    await page.send('Input.dispatchKeyEvent', { type, code: 'KeyF', key: 'F', windowsVirtualKeyCode: 70,
+      nativeVirtualKeyCode: 70, modifiers: 8 });
+  check('Shift+F closes the window and selects the new surface', await faces() === 14
+    && (await selection())?.kind === 'brushFace', { faces: await faces(), selection: await selection(), status: await status() });
+  const normal = () => page.evaluate(`window.__opendle.brushes()[0].faceList.find(face =>
+    face.index === window.__opendle.selection().face).normal`);
+  const beforeInvert = await normal();
+  await page.evaluate(`window.__opendle.ui.click(window.__opendle.ui.find('Invert selected faces', {within:'#inspector'}))`);
+  const afterInvert = await normal();
+  check('invert flips the created face normal', beforeInvert.every((value, index) => Math.abs(value + afterInvert[index]) < .001),
+    { beforeInvert, afterInvert });
+  await page.evaluate('document.getElementById("undo").click()');
+  check('undo restores the face orientation', JSON.stringify(await normal()) === JSON.stringify(beforeInvert), await normal());
+  await page.evaluate('document.getElementById("undo").click()');
+  check('undo reopens the window and restores its corners', await faces() === 13
+    && (await selection())?.kind === 'brushVertex' && (await selection())?.count === 4, await selection());
   await page.evaluate('document.getElementById("undo").click()');
   check('undo restores the inner face', await faces() === 14, await faces());
   await page.evaluate('document.getElementById("undo").click()');
   check('one undo restores the face and its selection', await faces() === 6 && (await selection())?.kind === 'brushFace',
     { faces: await faces(), selection: await selection() });
+  await page.evaluate('window.__opendle.view("3d")');
+  await page.waitFor('window.__opendle.state().sceneReady', { label: '3D editor after window' });
+  await page.evaluate('window.__opendle.focus({x:-256,y:-96,z:64},{distance:170,angle:0})');
+  await new Promise(resolve => setTimeout(resolve, 300));
   await start();
   await click(-256, -130, 32);
   await click(-256, -62, 32);
