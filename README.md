@@ -73,8 +73,8 @@ assets, so there is no separate build between editing and testing.*
   one undo step. Loop cuts follow triangle and quad strips; inset requires
   planar convex faces. To cut a planar face, select it and choose **Mesh knife**:
   in 3D, click free points or snap to its corners and edges, then press Enter.
-  Open paths must run from boundary to boundary; clicking the first point closes
-  an interior loop, whose new face can be deleted to make a window. Paths can
+  Open paths can end inside the face, triangulating it around the cut. Clicking
+  the first point closes an interior loop, whose new face can be deleted to make a window. Paths can
   cross adjacent faces when a point is placed on each shared edge or corner.
   Shift snaps edge points to quarters or the face center; Ctrl/Cmd snaps free
   points to the assigned texture's pixel grid. Escape cancels, Backspace removes

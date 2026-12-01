@@ -302,7 +302,7 @@ export function knifeMeshEdges(source, faceIndex, firstEdge, secondEdge) {
   return { ...result, vertices: [a, b] };
 }
 
-/** Cut a planar face with a boundary-to-boundary path or an interior closed path. */
+/** Cut a planar face with an open or closed path. */
 export function knifeMeshPath(source, faceIndex, points, triangulateHole) {
   const mesh = copyEditableMesh(source), face = mesh.faces[faceIndex];
   if (!face) throw new Error('That face no longer exists');
@@ -358,9 +358,9 @@ export function knifeMeshPath(source, faceIndex, points, triangulateHole) {
     if (!found && !inside(p)) throw new Error('Knife points must stay inside the selected face');
     boundary.push(found);
   }
-  if (closed ? boundary.some(Boolean) : !boundary[0] || !boundary.at(-1) || boundary.slice(1, -1).some(Boolean))
+  if (closed ? boundary.some(Boolean) : boundary.slice(1, -1).some(Boolean))
     throw new Error(closed ? 'A closed knife path must be inside the face'
-      : 'An open knife path must start and end on the boundary');
+      : 'An open knife path can only touch the boundary at its endpoints');
   const path2 = path.map(uv), segmentCount = closed ? path.length : path.length - 1;
   for (let i = 0; i < segmentCount; i++) {
     const a = path2[i], b = path2[(i + 1) % path.length];
@@ -422,7 +422,7 @@ export function knifeMeshPath(source, faceIndex, points, triangulateHole) {
       return { ...face, vertices: ordered.map(index => all[index]) };
     });
     replacement.push({ ...face, vertices: cap });
-  } else {
+  } else if (boundary[0] && boundary.at(-1)) {
     const ring = face.vertices, start = ring.indexOf(vertices[0]), end = ring.indexOf(vertices.at(-1));
     const around = (from, to) => {
       const result = [];
@@ -436,6 +436,57 @@ export function knifeMeshPath(source, faceIndex, points, triangulateHole) {
       { ...face, vertices: [...around(start, end), ...vertices.slice(1, -1).reverse()] },
       { ...face, vertices: [...around(end, start), ...vertices.slice(1, -1)] },
     ];
+  } else {
+    if (typeof triangulateHole !== 'function') throw new Error('Open interior knife paths need a triangulator');
+    const ring = face.vertices;
+    const cut = boundary.at(-1) ? [...vertices].reverse() : [...vertices];
+    let anchor = boundary[0] || boundary.at(-1) ? ring.indexOf(cut[0]) : -1;
+    if (anchor < 0) {
+      const start = uv(mesh.vertices[cut[0]]);
+      const intersects = (a, b, c, d) => {
+        const p = cross2(a, b, c), q = cross2(a, b, d), r = cross2(c, d, a), s = cross2(c, d, b);
+        const overlap = Math.max(Math.min(a[0], b[0]), Math.min(c[0], d[0])) <= Math.min(Math.max(a[0], b[0]), Math.max(c[0], d[0])) + EPS
+          && Math.max(Math.min(a[1], b[1]), Math.min(c[1], d[1])) <= Math.min(Math.max(a[1], b[1]), Math.max(c[1], d[1])) + EPS;
+        return overlap && p * q <= EPS && r * s <= EPS;
+      };
+      anchor = ring.findIndex((index, i) => {
+        const point = uv(mesh.vertices[index]);
+        if (!inside([(point[0] + start[0]) / 2, (point[1] + start[1]) / 2])) return false;
+        if (ring.some((other, j) => j !== i && (j + 1) % ring.length !== i
+          && intersects(point, start, uv(mesh.vertices[other]), uv(mesh.vertices[ring[(j + 1) % ring.length]])))) return false;
+        return cut.slice(1).every((other, j) => j === 0
+          || !intersects(point, start, uv(mesh.vertices[cut[j]]), uv(mesh.vertices[other])));
+      });
+      if (anchor < 0) throw new Error('Cannot connect the knife path to the face boundary');
+    }
+    const anchored = ring[anchor] === cut[0];
+    const contour = [ring[anchor], ...cut.slice(anchored ? 1 : 0), ...cut.slice(0, -1).reverse(),
+      ...(anchored ? [] : [ring[anchor]]), ...ring.slice(anchor + 1), ...ring.slice(0, anchor)];
+    const projected = contour.map(index => uv(mesh.vertices[index]));
+    const triangles = triangulateHole(projected, []);
+    if (!Array.isArray(triangles)) throw new Error('Cannot triangulate the open knife path');
+    const counts = new Map();
+    let triangleArea = 0;
+    replacement = triangles.map(triangle => {
+      if (triangle.length !== 3 || triangle.some(index => !Number.isInteger(index) || index < 0 || index >= contour.length))
+        throw new Error('Cannot triangulate the open knife path');
+      const signed = cross2(...triangle.map(index => projected[index]));
+      if (Math.abs(signed) < EPS) throw new Error('Cannot triangulate the open knife path');
+      triangleArea += Math.abs(signed);
+      const ordered = signed * sign > 0 ? triangle : [...triangle].reverse();
+      const indexes = ordered.map(index => contour[index]);
+      for (let i = 0; i < 3; i++) {
+        const key = edgeKey(indexes[i], indexes[(i + 1) % 3]);
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+      return { ...face, vertices: indexes };
+    });
+    const border = new Set(ring.map((index, i) => edgeKey(index, ring[(i + 1) % ring.length])));
+    if (Math.abs(triangleArea - Math.abs(area(ring.map(index => uv(mesh.vertices[index]))))) > 1e-5 * Math.abs(area(outer))
+      || [...border].some(key => counts.get(key) !== 1)
+      || cut.slice(1).some((index, i) => counts.get(edgeKey(cut[i], index)) !== 2)
+      || [...counts].some(([key, count]) => count !== (border.has(key) ? 1 : 2)))
+      throw new Error('Cannot triangulate the open knife path');
   }
   mesh.faces.splice(faceIndex, 1, ...replacement);
   return { mesh, vertices };

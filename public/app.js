@@ -2425,7 +2425,7 @@ function finishMeshKnife() {
   try {
     let result;
     const triangulate = (outer, hole) => ShapeUtils.triangulateShape(
-      outer.map(point => new Vector2(...point)), [hole.map(point => new Vector2(...point))]);
+      outer.map(point => new Vector2(...point)), hole.length ? [hole.map(point => new Vector2(...point))] : []);
     const paths = [];
     for (let i = 1; i < draft.points.length; i++) {
       const point = draft.points[i], previous = draft.points[i - 1];

@@ -92,10 +92,9 @@ export async function run({ page }) {
   await click(-256, -130, 32);
   await click(-256, -62, 32);
   await page.key('Enter');
-  check('an incomplete open cut is refused and remains editable', await faces() === 6
-    && /boundary/i.test(await status()) && await page.evaluate('document.getElementById("tool").value') === 'mesh-knife',
-  await status());
-  await page.key('Escape');
+  check('an interior open cut creates editable topology', await faces() === 11
+    && (await selection())?.count === 2, { faces: await faces(), status: await status() });
+  await page.evaluate('document.getElementById("undo").click()');
   await start();
   await click(-256, -160, 64);
   await click(-256, -96, 48);
@@ -107,10 +106,9 @@ export async function run({ page }) {
   check('undo restores the original boundary-to-boundary cut', await faces() === 6, await faces());
   await start();
   await click(-256, -130, 32);
-  await click(-256, -62, 32);
   await page.evaluate('window.__opendle.tool("select")');
   check('switching tools keeps an invalid draft active and reports why',
-    await page.evaluate('document.getElementById("tool").value') === 'mesh-knife' && /boundary/i.test(await status()),
+    await page.evaluate('document.getElementById("tool").value') === 'mesh-knife' && /at least two/i.test(await status()),
     await status());
   await page.key('Escape');
   await start();

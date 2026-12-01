@@ -16,6 +16,8 @@ const cube = () => ({
   faces: [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5],
     [2, 3, 7, 6], [3, 0, 4, 7]].map(vertices => ({ vertices, texture: 'stone' })),
 });
+const triangulate = (outer, hole) => ShapeUtils.triangulateShape(
+  outer.map(p => new Vector2(...p)), hole.length ? [hole.map(p => new Vector2(...p))] : []);
 
 test('mesh face, edge and corner deletion preserve open boundaries', () => {
   const mesh = cube(), original = structuredClone(mesh);
@@ -133,7 +135,30 @@ test('knife cuts a face along a boundary-to-boundary path without cracking its n
   assert.ok(result.vertices.every(index => result.mesh.faces.filter(face => face.vertices.includes(index)).length >= 2));
   assert.ok(editableMeshEdges(result.mesh).every(edge => edge.faces.length === 2));
   assert.deepEqual(mesh, cube());
-  assert.throws(() => knifeMeshPath(mesh, 1, [[.5, .5, 1], [.75, 1, 1]]), /boundary/);
+});
+
+test('open knife paths can end inside a face without cracks', () => {
+  const mesh = cube();
+  for (const points of [
+    [[.2, .2, 1], [.8, .8, 1]],
+    [[.25, 0, 1], [.4, .4, 1], [.8, .8, 1]],
+    [[.8, .8, 1], [.4, .4, 1], [.25, 0, 1]],
+    [[.2, .2, 1], [.8, .2, 1], [.8, .8, 1], [.4, .8, 1]],
+  ]) {
+    const result = knifeMeshPath(mesh, 1, points, triangulate);
+    const edges = editableMeshEdges(result.mesh);
+    assert.ok(edges.every(edge => edge.faces.length === 2));
+    for (let i = 1; i < result.vertices.length; i++)
+      assert.ok(edges.some(edge => edge.vertices.includes(result.vertices[i - 1]) && edge.vertices.includes(result.vertices[i])));
+    assert.ok(result.mesh.faces.every(face => face.texture === 'stone'));
+  }
+  assert.deepEqual(mesh, cube());
+  const project = createProject(), brush = createBoxBrush(project, { x: 0, y: 0, z: 0, width: 64, depth: 64, height: 64 });
+  const face = brushGeometry(brush).faces.find(item => item.plane.normal[2] > .9).index;
+  const persisted = editBrushMesh(project, brush.id, 'knifePath', face, [[16, 16, 64], [48, 48, 64]], triangulate);
+  validateProject(project);
+  assert.ok(editableMeshEdges(persisted.mesh).every(edge => edge.faces.length === 2));
+  assert.throws(() => knifeMeshPath(mesh, 1, [[.2, .2, 1], [.8, .8, 1]], () => []), /triangulate/);
 });
 
 test('closed knife paths produce a removable inner face and a triangulated ring', () => {
@@ -165,6 +190,8 @@ test('knife paths can cut a concave planar face without crossing its boundary', 
     faces: [{ vertices: [0, 1, 2, 3, 4, 5] }] };
   const result = knifeMeshPath(mesh, 0, [[0, 2, 0], [.5, 1.5, 0], [1, 2, 0]]);
   assert.equal(result.mesh.faces.length, 2);
+  const interior = knifeMeshPath(mesh, 0, [[.25, 3, 0], [.5, 1.5, 0], [.5, .5, 0], [2, .5, 0]], triangulate);
+  assert.ok(editableMeshEdges(interior.mesh).every(edge => edge.faces.length <= 2));
   assert.throws(() => knifeMeshPath(mesh, 0, [[4, .5, 0], [2, .5, 0], [.5, 3, 0], [0, 3, 0]]), /inside/);
 });
 
@@ -177,7 +204,8 @@ test('a knife path crosses adjacent faces without cracks and rejects an invalid 
   assert.equal(result.mesh.faces.length, 8);
   assert.equal(result.vertices.length, 5);
   assert.ok(editableMeshEdges(result.mesh).every(edge => edge.faces.length === 2));
-  assert.throws(() => knifeMeshPaths(mesh, [paths[0], { face: 4, points: [[.5, 1, 1], [.5, 1, .5]] }]), /boundary/);
+  const open = knifeMeshPaths(mesh, [paths[0], { face: 4, points: [[.5, 1, 1], [.5, 1, .5]] }], triangulate);
+  assert.ok(editableMeshEdges(open.mesh).every(edge => edge.faces.length === 2));
   assert.throws(() => knifeMeshPaths(mesh, [paths[0], { face: 4, points: [[.4, 1, 1], [.5, 1, 0]] }]), /shared/);
   const disconnected = structuredClone(mesh);
   disconnected.vertices.push(...disconnected.faces[4].vertices.map(index => [...disconnected.vertices[index]]));
@@ -191,7 +219,7 @@ test('a knife path crosses adjacent faces without cracks and rejects an invalid 
   const mapped = paths.map((path, index) => ({ ...path, face: index ? side : top }));
   const before = JSON.stringify(project);
   assert.throws(() => editBrushMesh(project, brush.id, 'knifePaths',
-    [mapped[0], { face: side, points: [[.5, 1, 1], [.5, 1, .5]] }]), /boundary/);
+    [mapped[0], { face: side, points: [[.4, 1, 1], [.5, 1, .5]] }]), /shared/);
   assert.equal(JSON.stringify(project), before);
   editBrushMesh(project, brush.id, 'knifePaths', mapped);
   validateProject(project);
