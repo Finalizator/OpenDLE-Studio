@@ -71,9 +71,13 @@ export async function run({ page }) {
   await click(side);
   await page.evaluate('document.getElementById("map").focus()');
   await page.evaluate('window.__opendle.ui.press("Delete")');
-  check('deleting one edge refuses to delete its whole solid', (await page.evaluate('window.__opendle.state().brushes')) === 1
-    && /individual brush components cannot be deleted/i.test(await page.evaluate('window.__opendle.status().message || document.getElementById("status").textContent')),
-    await page.evaluate('document.getElementById("status").textContent'));
+  check('deleting one edge removes its adjacent faces, not the whole brush',
+    (await page.evaluate('window.__opendle.state().brushes')) === 1
+      && (await page.evaluate('window.__opendle.brushes()[0].faces')) === 4,
+    await page.evaluate('window.__opendle.brushes()'));
+  await page.evaluate('document.getElementById("undo").click()');
+  check('undo restores the deleted edge and its faces', (await selection())?.kind === 'brushEdge'
+    && (await page.evaluate('window.__opendle.brushes()[0].faces')) === 6, await selection());
   await click(await screen(-192, -32), 2);
   check('Ctrl-click adds another edge', (await selection())?.count === 2, await selection());
   await shortcut('KeyI', 'i', 73);

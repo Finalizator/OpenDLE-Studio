@@ -1,5 +1,5 @@
 import { sectorGeometry } from './sectors.js';
-import { brushGeometry } from './brushes.js';
+import { brushGeometry, brushPolygonTriangles } from './brushes.js';
 
 function pushTriangle(out, a, b, c) {
   out.push(a, b, c);
@@ -53,11 +53,13 @@ export function bakeLevelGeometry(project) {
     brushCount++;
     for (const face of geometry.faces) {
       if (face.points.length < 3) continue;
-      for (let index = 1; index < face.points.length - 1; index++) {
-        pushTriangle(triangles,
-          [face.points[0][0], face.points[0][2], face.points[0][1]],
-          [face.points[index][0], face.points[index][2], face.points[index][1]],
-          [face.points[index + 1][0], face.points[index + 1][2], face.points[index + 1][1]]);
+      const indexes = brush.mesh ? brushPolygonTriangles(face.points)
+        : Array.from({ length: face.points.length - 2 }, (_, index) => [0, index + 1, index + 2]);
+      for (const triangle of indexes) {
+        pushTriangle(triangles, ...triangle.map(index => {
+          const point = face.points[index];
+          return [point[0], point[2], point[1]];
+        }));
       }
     }
   }

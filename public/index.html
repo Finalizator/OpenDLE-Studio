@@ -138,12 +138,14 @@
         </div>
         <div id="cut-tools" class="cut-tools" role="toolbar" aria-label="Geometry cutting" hidden></div>
         <div class="canvas-wrap" id="map-wrap"><canvas id="map" aria-label="Visual map editor" tabindex="0"></canvas><canvas id="scene-3d" aria-label="3D scene editor" tabindex="0" hidden></canvas><div id="map-3d-marquee" class="scene-marquee" hidden></div><div id="scene-loading" role="status" hidden></div><div id="scene-hint" class="canvas-hint">Wheel: zoom · Right-drag: pan · Select wall, vertex or object to edit</div>
-          <form id="brush-amend" class="brush-amend" aria-label="Amend extrusion" hidden>
-            <strong>Extrude faces</strong>
-            <label>Extend <input id="brush-amend-distance" type="number" min="0.001" step="any"></label>
-            <label>Direction <select id="brush-amend-direction"><option value="outward">Outwards</option><option value="average">Average</option><option value="+x">+X</option><option value="-x">-X</option><option value="+y">+Y</option><option value="-y">-Y</option><option value="+z">+Z</option><option value="-z">-Z</option></select></label>
-            <label><input id="brush-amend-even" type="checkbox">Even extend</label>
-            <button type="submit" aria-label="Close extrusion controls">×</button>
+          <form id="brush-amend" class="brush-amend" aria-label="Amend geometry" hidden>
+            <strong id="brush-amend-title">Extrude faces</strong>
+            <label id="brush-amend-distance-label">Extend <input id="brush-amend-distance" type="number" min="0.001" step="any"></label>
+            <label id="brush-amend-direction-label">Direction <select id="brush-amend-direction"><option value="outward">Outwards</option><option value="average">Average</option><option value="+x">+X</option><option value="-x">-X</option><option value="+y">+Y</option><option value="-y">-Y</option><option value="+z">+Z</option><option value="-z">-Z</option></select></label>
+            <label id="brush-amend-even-label"><input id="brush-amend-even" type="checkbox">Even extend</label>
+            <label id="brush-amend-percent-label" hidden>Offset % <input id="brush-amend-percent" type="number" min="0.01" max="99.99" step="any"></label>
+            <label id="brush-amend-cuts-label" hidden>Cuts <input id="brush-amend-cuts" type="number" min="1" max="16" step="1"></label>
+            <button type="submit" aria-label="Close geometry controls">×</button>
             <span id="brush-amend-error" role="status"></span>
           </form>
         </div>

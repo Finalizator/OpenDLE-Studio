@@ -120,7 +120,7 @@ import { alignWorldSelection, distributeWorldSelection, flipWorldSelection,
   createWorldLayer, setWorldLayer, assignWorldLayer } from '/shared/world-tools.js';
 import {
   createBoxBrush, createWedgeBrush, brushGeometry, brushPolygons, brushBounds, brushVertices, isWaterBrush, setBrushKind,
-  moveBrush, moveBrushFaces, moveBrushVertices, deleteBrushVertices, moveBrushEdges, brushEdgeIndexes, extrudeBrushFace, clipBrush, clipPlaneFromView, subtractBrush,
+  moveBrush, moveBrushFaces, moveBrushVertices, moveBrushEdges, brushEdgeIndexes, editBrushMesh, extrudeBrushFace, clipBrush, clipPlaneFromView, subtractBrush,
   mergeBrushes, hollowBrush, duplicateBrush, removeBrushes, setBrushFaceMaterial,
   setBrushFacePosition, facePlane, facesOf, brushSurfaceAt, setBrushesVisible, isInvisibleBrush,
 } from '/shared/brushes.js';
@@ -2204,7 +2204,9 @@ function renderBrushInspector(parent, brush) {
     }));
     parent.append(row);
   }
-  parent.append(make('p', 'Brushes are convex plane volumes: every face is a plane, and corners are derived from where three planes meet. Boxes, wedges, clipping, hollowing and CSG all stay exact because of that.', 'muted'));
+  parent.append(make('p', brush.mesh
+    ? 'This brush is an editable surface mesh. Faces may be open or concave; solid clipping, hollowing and CSG require a convex brush.'
+    : 'Brushes are convex plane volumes. Component deletion, inset, loop cut or mesh knife converts them to editable surfaces.', 'muted'));
 }
 
 /** One face: its texture, UV axes and the push along its normal. */
@@ -2238,6 +2240,7 @@ function renderBrushFaceInspector(parent, brush) {
     edit(next => { moveBrushFaces(next, targets, value); }, targets.length > 1 ? 'Faces pushed' : 'Face pushed');
   }));
   parent.append(button('Extrude selected faces…', extrudeSelectedFaces));
+  parent.append(button('Inset selected faces', insetSelectedFaces));
   field(parent, 'Shader', select([['', 'Same as the brush'], ...(project.shaders || []).map(shader => [shader.id, shader.name]),
     ...libraryOptions('surface')],
     face.shaderId || '', id => {
@@ -2248,7 +2251,9 @@ function renderBrushFaceInspector(parent, brush) {
       }, targets.length > 1 ? `${targets.length} face shaders changed` : 'Face shader changed');
     }, 'Face shader'));
   parent.append(button('Back to the brush', () => { selection = { kind: 'brush', id: brush.id }; render(); }));
-  parent.append(make('p', 'A face is a plane and a texture frame. Moving it keeps that frame, so a texture does not slide when a wall is pushed out.', 'muted'));
+  parent.append(make('p', brush.mesh
+    ? 'A surface face shares its corners with adjacent faces; pushing it moves those corners.'
+    : 'A face is a plane and a texture frame. Moving it keeps that frame, so a texture does not slide when a wall is pushed out.', 'muted'));
 }
 
 /**
@@ -2362,6 +2367,15 @@ function closeBrushAmend() {
   $('brush-amend').hidden = true;
   $('brush-amend-error').textContent = '';
 }
+function showBrushAmend(kind) {
+  const mesh = kind !== 'extrude';
+  $('brush-amend-title').textContent = kind === 'inset' ? 'Inset face' : kind === 'loop' ? 'Loop cut' : 'Extrude faces';
+  for (const id of ['brush-amend-distance-label', 'brush-amend-direction-label', 'brush-amend-even-label'])
+    $(id).hidden = mesh;
+  $('brush-amend-percent-label').hidden = !mesh;
+  $('brush-amend-cuts-label').hidden = kind !== 'loop';
+  $('brush-amend').hidden = false;
+}
 function extrusionDirection(source, targets, choice) {
   const axes = { '+x': [1, 0, 0], '-x': [-1, 0, 0], '+y': [0, 1, 0],
     '-y': [0, -1, 0], '+z': [0, 0, 1], '-z': [0, 0, -1] };
@@ -2385,7 +2399,36 @@ function selectExtrusionCaps(created) {
 function amendExtrusion() {
   if (!brushAmend) return;
   const state = brushAmend;
-  if (project !== state.current) { closeBrushAmend(); status('The project changed; extrusion controls were closed', true); return; }
+  if (project !== state.current) { closeBrushAmend(); status('The project changed; geometry controls were closed', true); return; }
+  if (state.operation) {
+    try {
+      const text = $('brush-amend-percent').value.trim(), percent = Number(text);
+      if (!text || !Number.isFinite(percent) || percent <= 0 || percent >= 100)
+        throw new Error('Offset must be between 0 and 100 percent');
+      const next = cloneProjectForEdit(state.baseline, { shareActors: true });
+      const cuts = state.operation === 'loop' ? Number($('brush-amend-cuts').value) : 1;
+      const vertices = state.operation === 'inset'
+        ? insetMeshTargets(next, state.targets, percent / 100)
+        : editBrushMesh(next, state.target.brushId, 'loop', state.index, percent / 100, cuts).vertices
+          .map(vertexIndex => ({ brushId: state.target.brushId, vertexIndex }));
+      syncRampModels(next);
+      validateProject(next, { fast: true });
+      project = next;
+      state.current = next;
+      restoreBrushVertexSelection(vertices);
+      dirty = true;
+      editVersion++;
+      $('brush-amend-error').textContent = '';
+      persistDraft();
+      render();
+      globalThis.__opendleWindows?.commit(project);
+      status('Geometry updated');
+    } catch (error) {
+      $('brush-amend-error').textContent = error.message;
+      status(error.message, true);
+    }
+    return;
+  }
   try {
     const text = $('brush-amend-distance').value.trim(), distance = Number(text);
     if (!text || !Number.isFinite(distance) || distance <= 0) throw new Error('Extrusion distance must be a positive number');
@@ -2445,9 +2488,81 @@ async function extrudeSelectedFaces() {
   $('brush-amend-distance').value = String(distance);
   $('brush-amend-direction').value = 'outward';
   $('brush-amend-even').checked = false;
-  $('brush-amend').hidden = false;
+  showBrushAmend('extrude');
   render();
 }
+
+function insetMeshTargets(next, targets, offset) {
+  const sorted = [...targets].sort((a, b) => a.brushId.localeCompare(b.brushId) || b.faceIndex - a.faceIndex);
+  return sorted.flatMap(target => editBrushMesh(next, target.brushId, 'inset', target.faceIndex, offset).vertices
+    .map(vertexIndex => ({ brushId: target.brushId, vertexIndex })));
+}
+
+function insetSelectedFaces() {
+  const targets = selectedBrushFaces();
+  if (!targets.length) throw new Error('Select at least one face to inset');
+  const baseline = project;
+  let vertices;
+  edit(next => { vertices = insetMeshTargets(next, targets, .5); }, 'Faces inset');
+  brushMode = 'vertex';
+  restoreBrushVertexSelection(vertices);
+  brushAmend = { baseline, targets, operation: 'inset', current: project };
+  $('brush-amend-percent').value = '50';
+  showBrushAmend('inset');
+  render();
+}
+
+function loopCutSelectedEdge() {
+  const targets = selectedBrushEdges();
+  if (targets.length !== 1) throw new Error('Select one edge to start a loop cut');
+  const target = targets[0];
+  const baseline = project;
+  let result;
+  edit(next => { result = editBrushMesh(next, target.brushId, 'loop', target.edgeIndex, .5); }, 'Loop cut created');
+  brushMode = 'vertex';
+  restoreBrushVertexSelection(result.vertices.map(vertexIndex => ({ brushId: target.brushId, vertexIndex })));
+  brushAmend = { baseline, target, operation: 'loop', index: target.edgeIndex, current: project };
+  $('brush-amend-percent').value = '50';
+  $('brush-amend-cuts').value = '1';
+  showBrushAmend('loop');
+  render();
+}
+
+function knifeSelectedCorners() {
+  const targets = selectedBrushVertices();
+  if (targets.length !== 2 || targets[0].brushId !== targets[1].brushId)
+    throw new Error('Select two corners on the same face to cut');
+  const brush = project.map.brushes.find(item => item.id === targets[0].brushId);
+  const geometry = brushGeometry(brush), indexes = targets.map(target => target.vertexIndex);
+  const face = geometry.faces.find(entry => {
+    const corners = entry.points.map(point => geometry.vertices.findIndex(vertex =>
+      Math.hypot(...vertex.map((value, axis) => value - point[axis])) < 1e-4));
+    const a = corners.indexOf(indexes[0]), b = corners.indexOf(indexes[1]);
+    return a >= 0 && b >= 0 && (a + 1) % corners.length !== b && (b + 1) % corners.length !== a;
+  });
+  if (!face) throw new Error('Select two non-adjacent corners on the same face');
+  edit(next => { editBrushMesh(next, brush.id, 'knife', face.index, ...indexes); }, 'Face cut');
+  render();
+}
+
+function knifeSelectedEdges() {
+  const targets = selectedBrushEdges();
+  if (targets.length !== 2 || targets[0].brushId !== targets[1].brushId)
+    throw new Error('Select two edges on the same face to cut');
+  const brush = project.map.brushes.find(item => item.id === targets[0].brushId);
+  const geometry = brushGeometry(brush), edges = brushEdgeIndexes(brush);
+  const face = geometry.faces.find(entry => targets.every(target =>
+    edges[target.edgeIndex].every(vertex => entry.points.some(point =>
+      Math.hypot(...point.map((value, axis) => value - geometry.vertices[vertex][axis])) < 1e-4))));
+  if (!face) throw new Error('Select two edges on the same face to cut');
+  let result;
+  edit(next => { result = editBrushMesh(next, brush.id, 'knifeEdges', face.index,
+    targets[0].edgeIndex, targets[1].edgeIndex); }, 'Face cut');
+  brushMode = 'vertex';
+  restoreBrushVertexSelection(result.vertices.map(vertexIndex => ({ brushId: brush.id, vertexIndex })));
+  render();
+}
+
 function mergeSelectedBrushes() {
   const ids = selectedBrushIds();
   try {
@@ -2572,6 +2687,7 @@ function renderInspector() {
         restoreBrushEdgeSelection(remapped); render();
       }));
     }
+    parent.append(button('Loop cut', loopCutSelectedEdge), button('Knife: cut between edges', knifeSelectedEdges));
   } else if (selection.kind === 'brushVertex') {
     const brush = project.map.brushes.find(entry => entry.id === item.id);
     const vertex = brush && brushVertices(brush)[selection.index];
@@ -2590,6 +2706,7 @@ function renderInspector() {
         render();
       }));
     }
+    parent.append(button('Knife: split face between corners', knifeSelectedCorners));
   } else if (selection.kind === 'sector') {
     const sectorIds = selectedSectorIds();
     if (sectorIds.length > 1) parent.append(make('p', `${sectorIds.length} sectors selected. Heights move together; other properties edit the primary sector.`, 'muted'));
@@ -3438,6 +3555,16 @@ document.addEventListener('keydown', event => {
   if (event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
   event.preventDefault();
   void guard(extrudeSelectedFaces)();
+});
+document.addEventListener('keydown', event => {
+  if (!event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+  if ($('map-panel').hidden || (runtime && $('play-dialog').open)) return;
+  if (event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+  const action = event.code === 'KeyI' && selection?.kind === 'brushFace' ? insetSelectedFaces
+    : event.code === 'KeyR' && selection?.kind === 'brushEdge' ? loopCutSelectedEdge : null;
+  if (!action) return;
+  event.preventDefault();
+  guard(action)();
 });
 // Delete removes whatever is selected, as it does in the 3D view. Walls, sectors and vertices
 // have no safe removal yet, so they are left alone rather than half-deleted.
@@ -5466,7 +5593,10 @@ function brushMenuItems(brush) {
     { label: brushMode === 'face' ? 'Invert face selection' : brushMode === 'vertex' ? 'Invert corner selection' : brushMode === 'edge' ? 'Invert edge selection' : 'Invert brush selection', hint: 'Ctrl+I',
       run: () => brushMode === 'object' ? selectAllBrushes(true) : selectBrushComponents(true) },
     ...(selection?.kind === 'brushFace' ? [{ label: 'Extrude selected faces…', hint: 'Shift+E',
-      run: guard(extrudeSelectedFaces) }] : []),
+      run: guard(extrudeSelectedFaces) }, { label: 'Inset selected faces', hint: 'Shift+I', run: guard(insetSelectedFaces) }] : []),
+    ...(selection?.kind === 'brushEdge' ? [{ label: 'Loop cut', hint: 'Shift+R', run: guard(loopCutSelectedEdge) },
+      { label: 'Knife: cut between edges', run: guard(knifeSelectedEdges) }] : []),
+    ...(selection?.kind === 'brushVertex' ? [{ label: 'Knife: split face between corners', run: guard(knifeSelectedCorners) }] : []),
     { separator: true },
     { label: 'Clip\u2026', hint: 'Draw two points in a 2D view; Enter clips, Shift+Enter splits', run: () => startClip(brush.id) },
     { label: 'Knife: split with a line\u2026', hint: 'Draw two points in a 2D view; Enter splits', run: () => startClip(brush.id, true) },
@@ -9191,29 +9321,22 @@ function deleteSelectionObject(value) {
   if (value?.kind?.startsWith('brush')) {
     const ids = selectedBrushIds();
     const targets = ids.length ? ids : [value.id];
-    if (value.kind === 'brushVertex') {
+    if (['brushFace', 'brushVertex', 'brushEdge'].includes(value.kind)) {
+      const selected = value.kind === 'brushFace' ? selectedBrushFaces().map(item => ({ id: item.brushId, index: item.faceIndex }))
+        : value.kind === 'brushEdge' ? selectedBrushEdges().map(item => ({ id: item.brushId, index: item.edgeIndex }))
+          : selectedBrushVertices().map(item => ({ id: item.brushId, index: item.vertexIndex }));
+      const key = value.kind === 'brushFace' ? 'faces' : value.kind === 'brushEdge' ? 'edges' : 'vertices';
       let remaining;
-      edit(next => { remaining = deleteBrushVertices(next, selectedBrushVertices()); }, 'Brush corners deleted');
+      edit(next => {
+        for (const id of targets) editBrushMesh(next, id, 'delete', { [key]: selected.filter(item => item.id === id).map(item => item.index) });
+        remaining = targets.filter(id => next.map.brushes.some(brush => brush.id === id));
+      }, 'Mesh components deleted');
       selection = remaining.length ? { kind: 'brush', id: remaining[0] } : null;
       multiSelection = remaining;
       multiSelectionKind = remaining.length ? 'brush' : null;
       lastPrimarySelection = remaining[0] || null;
       render();
       return;
-    }
-    if (value.kind === 'brushFace' || value.kind === 'brushEdge') {
-      const selected = new Set(value.kind === 'brushFace'
-        ? selectedBrushFaces().map(face => `${face.brushId}:${face.faceIndex}`)
-        : selectedBrushEdges().map(edge => `${edge.brushId}:${edge.edgeIndex}`));
-      const complete = targets.every(id => {
-        const brush = (project.map.brushes || []).find(item => item.id === id);
-        if (!brush) throw new Error('A selected brush no longer exists');
-        const indexes = value.kind === 'brushFace'
-          ? brushPolygons(brush).flatMap((polygon, index) => polygon.length >= 3 ? [index] : [])
-          : brushEdgeIndexes(brush).map((_, index) => index);
-        return indexes.length && indexes.every(index => selected.has(`${id}:${index}`));
-      });
-      if (!complete) throw new Error('Individual brush components cannot be deleted from a closed solid. Select all components or switch to Object mode to delete the brush.');
     }
     edit(next => { removeBrushes(next, targets); },
       targets.length > 1 ? `${targets.length} brushes deleted` : 'Brush deleted');

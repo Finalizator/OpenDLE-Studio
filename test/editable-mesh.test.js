@@ -1,0 +1,156 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { deleteMeshComponents, editableMeshEdges, insetMeshFace, knifeMeshFace, knifeMeshEdges, loopCutMesh } from '../shared/editable-mesh.js';
+import { brushGeometry, brushPolygonTriangles, brushVertices, brushVolumes, brushSurfaceAt, createBoxBrush, editBrushMesh,
+  moveBrush, moveBrushVertices, moveBrushEdges, brushEdgeIndexes, duplicateBrush, setBrushFaceMaterial, clipBrush } from '../shared/brushes.js';
+import { volumeDistance } from '../shared/brush-trace.js';
+import { batchBrushes } from '../shared/brush-batch.js';
+import { collisionMesh } from '../shared/physics.js';
+import { createProject, validateProject } from '../shared/project.js';
+
+const cube = () => ({
+  vertices: [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0],
+    [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]],
+  faces: [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5],
+    [2, 3, 7, 6], [3, 0, 4, 7]].map(vertices => ({ vertices, texture: 'stone' })),
+});
+
+test('mesh face, edge and corner deletion preserve open boundaries', () => {
+  const mesh = cube(), original = structuredClone(mesh);
+  const removedFace = deleteMeshComponents(mesh, { faces: [1] });
+  assert.equal(removedFace.faces.length, 5);
+  assert.equal(editableMeshEdges(removedFace).filter(edge => edge.faces.length === 1).length, 4);
+  const edge = editableMeshEdges(mesh).findIndex(item => item.vertices.includes(0) && item.vertices.includes(1));
+  assert.equal(deleteMeshComponents(mesh, { edges: [edge] }).faces.length, 4);
+  const removedVertex = deleteMeshComponents(mesh, { vertices: [0] });
+  assert.equal(removedVertex.faces.length, 6);
+  assert.equal(removedVertex.faces.filter(face => face.vertices.length === 3).length, 3);
+  assert.deepEqual(mesh, original);
+});
+
+test('inset creates a material-preserving inner face and border', () => {
+  const result = insetMeshFace(cube(), 1, .5);
+  assert.equal(result.mesh.faces.length, 10);
+  assert.deepEqual(result.mesh.vertices[result.vertices[0]], [.25, .25, 1]);
+  assert.ok(result.mesh.faces.every(face => face.texture === 'stone'));
+  assert.throws(() => insetMeshFace(cube(), 1, 1), /offset/);
+});
+
+test('loop cut walks a closed quad strip and shares new corners', () => {
+  const mesh = cube();
+  const edges = editableMeshEdges(mesh);
+  const edge = edges.findIndex(item => item.vertices.includes(0) && item.vertices.includes(1));
+  const [a, b] = edges[edge].vertices;
+  const expectedX = mesh.vertices[a][0] * .75 + mesh.vertices[b][0] * .25;
+  const result = loopCutMesh(mesh, edge, .25);
+  assert.equal(result.vertices.length, 4);
+  assert.equal(result.mesh.faces.length, 10);
+  assert.equal(editableMeshEdges(result.mesh).filter(item => item.faces.length !== 2).length, 0);
+  assert.ok(result.vertices.every(index => Math.abs(result.mesh.vertices[index][0] - expectedX) < 1e-8));
+  assert.throws(() => loopCutMesh(mesh, edge, 0), /inside/);
+  const multiple = loopCutMesh(mesh, edge, .5, 3);
+  assert.equal(multiple.vertices.length, 12);
+  assert.equal(multiple.mesh.faces.length, 18);
+  assert.ok(editableMeshEdges(multiple.mesh).every(item => item.faces.length === 2));
+  assert.throws(() => loopCutMesh(mesh, edge, .5, 17), /count/);
+});
+
+test('loop cut crosses a triangle and ends cleanly at a border', () => {
+  const mesh = { vertices: [[0, 0, 0], [4, 0, 0], [0, 4, 0]], faces: [{ vertices: [0, 1, 2] }] };
+  const result = loopCutMesh(mesh, 0, .5);
+  assert.equal(result.mesh.faces.length, 2);
+  assert.deepEqual(result.mesh.faces.map(face => face.vertices.length), [3, 4]);
+  assert.equal(result.vertices.length, 2);
+});
+
+test('knife splits a face between non-adjacent boundary corners', () => {
+  const mesh = cube(), result = knifeMeshFace(mesh, 1, 4, 6);
+  assert.equal(result.mesh.faces.length, 7);
+  assert.deepEqual(result.mesh.faces[1].vertices, [4, 5, 6]);
+  assert.deepEqual(result.mesh.faces[2].vertices, [6, 7, 4]);
+  assert.throws(() => knifeMeshFace(mesh, 1, 4, 5), /non-adjacent/);
+  const concave = { vertices: [[0, 0, 0], [4, 0, 0], [4, 1, 0], [1, 1, 0], [1, 4, 0], [0, 4, 0]],
+    faces: [{ vertices: [0, 1, 2, 3, 4, 5] }] };
+  assert.throws(() => knifeMeshFace(concave, 0, 2, 4), /inside/);
+  assert.equal(knifeMeshFace(concave, 0, 0, 3).mesh.faces.length, 2);
+});
+
+test('knife splits shared edges without cracking neighboring faces', () => {
+  const mesh = cube(), edges = editableMeshEdges(mesh);
+  const first = edges.findIndex(edge => edge.vertices.includes(4) && edge.vertices.includes(5));
+  const second = edges.findIndex(edge => edge.vertices.includes(6) && edge.vertices.includes(7));
+  const result = knifeMeshEdges(mesh, 1, first, second);
+  assert.equal(result.mesh.faces.length, 7);
+  assert.equal(result.vertices.length, 2);
+  assert.ok(result.vertices.every(index => result.mesh.faces.filter(face => face.vertices.includes(index)).length === 3));
+  assert.ok(editableMeshEdges(result.mesh).every(edge => edge.faces.length === 2));
+  const project = createProject(), brush = createBoxBrush(project, { x: 0, y: 0, z: 0, width: 64, depth: 64, height: 64 });
+  const face = brushGeometry(brush).faces[1], edgesOfBrush = brushEdgeIndexes(brush);
+  const endpoints = face.points.map(point => brushVertices(brush).findIndex(vertex => vertex.every((value, i) => value === point[i])));
+  const edgeIndex = (a, b) => edgesOfBrush.findIndex(edge => edge.includes(a) && edge.includes(b));
+  editBrushMesh(project, brush.id, 'knifeEdges', 1, edgeIndex(endpoints[0], endpoints[1]), edgeIndex(endpoints[2], endpoints[3]));
+  validateProject(project);
+  assert.equal(brush.faces.length, 7);
+});
+
+test('a brush converts to a persisted open mesh with boundary edges', () => {
+  const project = createProject();
+  const brush = createBoxBrush(project, { x: 0, y: 0, z: 0, width: 64, depth: 64, height: 64 });
+  const originalCollisionCount = collisionMesh(project, () => []).indices.length;
+  editBrushMesh(project, brush.id, 'delete', { faces: [0] });
+  assert.equal(brush.faces.length, 5);
+  assert.equal(brushVertices(brush).length, 8);
+  assert.equal(brushGeometry(brush).edges.length, 12);
+  validateProject(project);
+  const restored = JSON.parse(JSON.stringify(project));
+  validateProject(restored);
+  assert.equal(JSON.stringify(brushGeometry(restored.map.brushes[0])), JSON.stringify(brushGeometry(brush)));
+  assert.equal(batchBrushes([brush]).faces, 5);
+  const collision = collisionMesh(project, () => []);
+  assert.equal(collision.indices.length, originalCollisionCount - 12);
+  const trace = brushVolumes([brush])[0];
+  assert.equal(volumeDistance(trace, { x: -16, y: 32, z: 32 }, { x: 1, y: 0, z: 0 }, 200), 80);
+  assert.equal(brushSurfaceAt([brush], 32, 32), 64);
+});
+
+test('mesh triangulation rejects self-crossing faces', () => {
+  assert.throws(() => brushPolygonTriangles([[0, 0, 0], [4, 3, 0], [0, 4, 0], [3, 0, 0]]), /cross or touch/);
+  assert.equal(brushPolygonTriangles([[0, 0, 0], [4, 0, 0], [4, 1, 0], [1, 1, 0], [1, 4, 0], [0, 4, 0]]).length, 4);
+});
+
+test('open meshes remain editable and cannot be clipped as convex volumes', () => {
+  const project = createProject(), brush = createBoxBrush(project, { x: 0, y: 0, z: 0, width: 64, depth: 64, height: 64 });
+  editBrushMesh(project, brush.id, 'delete', { faces: [0] });
+  const initial = brushVertices(brush);
+  moveBrush(project, brush.id, { x: 16 });
+  assert.equal(brushVertices(brush)[0][0], initial[0][0] + 16);
+  const before = brushVertices(brush);
+  moveBrushVertices(project, [{ brushId: brush.id, vertexIndex: 0 }], [0, 0, 8]);
+  assert.equal(brushVertices(brush)[0][2], before[0][2] + 8);
+  const edge = brushEdgeIndexes(brush)[0];
+  const points = brushVertices(brush);
+  const moved = moveBrushEdges(project, [{ brushId: brush.id, edgeIndex: 0 }], [0, 0, 8]);
+  const after = brushVertices(brush), mapped = brushEdgeIndexes(brush)[moved[0].edgeIndex];
+  assert.ok(edge.every(index => mapped.some(next => after[next].every((value, axis) =>
+    Math.abs(value - points[index][axis] - (axis === 2 ? 8 : 0)) < 1e-6))));
+  setBrushFaceMaterial(project, brush.id, 0, { offsetX: 24 });
+  assert.equal(brush.faces[0].offsetX, 24);
+  const copy = duplicateBrush(project, brush.id, { x: 128 });
+  assert.equal(brushVertices(copy)[0][0], brushVertices(brush)[0][0] + 128);
+  assert.throws(() => clipBrush(project, brush.id, { normal: [1, 0, 0], distance: 32 }), /surface meshes/);
+  validateProject(project);
+});
+
+test('concave open surfaces render and collide only within their polygon', () => {
+  const project = createProject(), brush = createBoxBrush(project, { x: 0, y: 0, z: 0, width: 4, depth: 4, height: 4 });
+  const vertices = [[0, 0, 0], [4, 0, 0], [4, 1, 0], [1, 1, 0], [1, 4, 0], [0, 4, 0]];
+  brush.mesh = { vertices, polygons: [[0, 1, 2, 3, 4, 5]] };
+  brush.faces = [{ ...brush.faces[0], points: [vertices[0], vertices[1], vertices[2]] }];
+  validateProject(project);
+  assert.equal(batchBrushes([brush]).faces, 1);
+  const trace = brushVolumes([brush])[0], down = { x: 0, y: 0, z: -1 };
+  assert.equal(volumeDistance(trace, { x: .5, y: 3, z: 5 }, down, 20), 5);
+  assert.equal(volumeDistance(trace, { x: 3, y: 3, z: 5 }, down, 20), Infinity);
+  assert.equal(brushSurfaceAt([brush], .5, 3), 0);
+  assert.equal(brushSurfaceAt([brush], 3, 3), null);
+});

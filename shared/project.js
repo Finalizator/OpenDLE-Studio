@@ -1018,8 +1018,28 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
     const faces = brush.faces || [];
     if (brush.planes !== undefined) array(brush.planes, 'Brush planes', 64);
     else {
-      array(faces, 'Brush faces', 64);
-      if (faces.length < 4) assert(false, 'A brush needs at least four faces');
+      array(faces, 'Brush faces', brush.mesh ? 4096 : 64);
+      if (faces.length < (brush.mesh ? 1 : 4)) assert(false, brush.mesh ? 'A mesh needs at least one face' : 'A brush needs at least four faces');
+    }
+    if (brush.mesh !== undefined) {
+      object(brush.mesh, 'Brush mesh');
+      assert(brush.planes === undefined && brush.kind !== 'water', 'A surface mesh cannot be a plane or water brush');
+      array(brush.mesh.vertices, 'Mesh vertices', 4096);
+      assert(brush.mesh.vertices.every(point => Array.isArray(point) && point.length === 3 && point.every(Number.isFinite)),
+        'Mesh vertices need three finite coordinates');
+      array(brush.mesh.polygons, 'Mesh polygons', 4096);
+      assert(brush.mesh.polygons.length === faces.length, 'Mesh polygons must match the faces');
+      for (const [faceIndex, polygon] of brush.mesh.polygons.entries()) {
+        array(polygon, 'Mesh polygon', 4096);
+        assert(polygon.length >= 3 && new Set(polygon).size === polygon.length
+          && polygon.every(index => Number.isInteger(index) && index >= 0 && index < brush.mesh.vertices.length),
+        'A mesh polygon needs distinct valid corner indexes');
+        const facePoints = faces[faceIndex]?.points;
+        assert(Array.isArray(facePoints) && facePoints.length === 3 && facePoints.every(point =>
+          Array.isArray(point) && point.length === 3 && polygon.some(index =>
+            brush.mesh.vertices[index].every((value, axis) => value === point[axis]))),
+        'Mesh face points must belong to their polygon');
+      }
     }
     for (const face of faces) {
       object(face, 'Brush face');

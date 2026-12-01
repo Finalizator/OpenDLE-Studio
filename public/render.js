@@ -8,7 +8,7 @@ import { LUT_SIZE, lutTableBytes, postFxParamDefault, postFxSignature } from '/s
 import { validateShaders } from '/shared/shaders.js';
 import { sectorGeometry, createSectorIndex, entitySector, sectorShapes, sectorSurfaces, surfaceMaterials } from '/shared/sectors.js';
 import { wallQuadUv, flatUv, brushFaceUv } from '/shared/uv.js';
-import { brushGeometry, isWaterBrush } from '/shared/brushes.js';
+import { brushGeometry, brushPolygonTriangles, isWaterBrush } from '/shared/brushes.js';
 import { waterFaceDrawn, waterSettings } from '/shared/water.js';
 import { WAVE_DEFAULTS, animateWaterSurface, buildWaterSurface, waterSurfaceData } from '/shared/water-surface.js';
 import { wallScroll, TICRATE } from '/shared/scrollers.js';
@@ -1419,9 +1419,11 @@ export async function createPreview(canvas, project, state, { editor = false, on
               positions.push(point[0], point[2], point[1]);
               uvs.push(...brushFaceUv(face, entry.plane.normal, point));
             };
-            for (let at = 1; at < entry.points.length - 1; at++) {
+            const triangles = brush.mesh ? brushPolygonTriangles(entry.points)
+              : Array.from({ length: entry.points.length - 2 }, (_, index) => [0, index + 1, index + 2]);
+            for (const triangle of triangles) {
               const base = positions.length / 3;
-              push(entry.points[0]); push(entry.points[at]); push(entry.points[at + 1]);
+              for (const index of triangle) push(entry.points[index]);
               index.push(base, base + 1, base + 2);
             }
             return { positions, uvs, index };

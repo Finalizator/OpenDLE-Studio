@@ -64,18 +64,25 @@ assets, so there is no separate build between editing and testing.*
   specified distance as new convex brushes; their caps remain selected. The
   extrusion controls amend distance, direction and even extend live as one
   undo step. Directions must point outward from every selected face. Undo
-  restores the geometry and selection together. Brushes remain convex solids:
-  deleting corners closes the convex hull of those remaining, and deleting all
-  corners removes the brush. Individual face or edge deletion would open a
-  solid and is not supported; deleting all faces or edges removes the brush.
-  Partial edge and corner edits are limited to 40 corners per brush and are
-  refused if they would merge corners, put one inside the solid, remove a
-  selected edge, or exceed 64 faces.
+  restores the geometry and selection together. Brushes start as convex solids.
+  Deleting faces, edges or corners converts them to editable surface meshes:
+  deleting an edge removes its adjacent faces, and deleting a corner removes
+  it from each face. Open boundaries remain open in rendering and collision.
+  Face mode offers **Inset selected faces** (Shift+I); Edge mode offers
+  **Loop cut** (Shift+R). The inset and loop offset controls update live in
+  one undo step. Loop cuts follow triangle and quad strips; inset requires
+  planar convex faces. A mesh knife can split a face between two selected
+  non-adjacent corners or between the midpoints of two selected edges; free
+  points and multi-segment mesh knife paths are not yet supported.
+  Surface meshes can be concave and edited in 2D and 3D, but solid clipping,
+  hollowing, CSG and water volumes still require convex brushes.
+  Before conversion, partial edge and corner edits are limited to 40 corners
+  per brush and are refused if they would merge corners, put one inside the
+  solid, remove a selected edge, or exceed 64 faces.
   The brush inspector and context menu offer **Knife: split with a line**:
   click two points in a 2D view, then press Enter to split the solid into two
   brushes, or Escape to cancel. Points follow the grid (Alt bypasses snapping).
-  This is a solid-plane cut, not the reference's arbitrary mesh knife; open
-  meshes, face/edge removal, inset and loop cuts are not yet supported.
+  This solid-plane knife is separate from the selected-component mesh knife.
   Ctrl/Cmd-click or Shift-click sector surfaces to select several; their floor
   or ceiling heights move together in 3D and in the inspector, retaining their
   relative heights. Other sector properties edit only the primary sector.

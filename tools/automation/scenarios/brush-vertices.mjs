@@ -178,9 +178,9 @@ export async function run({ page }) {
     && (await selection())?.index === 0, await selection());
   await page.evaluate('document.getElementById("map").focus()');
   await page.evaluate('window.__opendle.ui.press("Delete")');
-  check('deleting one corner closes the remaining solid',
+  check('deleting one corner keeps the remaining faces',
     (await page.evaluate('window.__opendle.state().brushes')) === 1
-      && (await page.evaluate('window.__opendle.brushes()[0].faces')) === 7,
+      && (await page.evaluate('window.__opendle.brushes()[0].faces')) === 6,
     await page.evaluate('window.__opendle.brushes()'));
   await page.evaluate('document.getElementById("undo").click()');
   check('undo restores the deleted corner and its selection',

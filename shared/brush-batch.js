@@ -9,7 +9,7 @@
 // The merging lives here rather than in the view so it can be tested without a GPU: what matters is
 // that every face's triangles are in the buffer and that each of them still names its brush and face.
 
-import { brushGeometry, isWaterBrush } from './brushes.js';
+import { brushGeometry, brushPolygonTriangles, isWaterBrush } from './brushes.js';
 import { WATER_DEFAULTS, waterFaceDrawn, waterSettings } from './water.js';
 import { buildWaterSurface } from './water-surface.js';
 import { brushFaceUv } from './uv.js';
@@ -49,9 +49,11 @@ export function brushFaceRecord(brush, entry, { referenceWater = null } = {}) {
     positions.push(point[0], point[2], point[1]);
     uvs.push(...brushFaceUv(face, plane.normal, point));
   };
-  for (let index = 1; index < polygon.length - 1; index++) {
+  const triangles = brush.mesh ? brushPolygonTriangles(polygon)
+    : Array.from({ length: polygon.length - 2 }, (_, index) => [0, index + 1, index + 2]);
+  for (const triangle of triangles) {
     const base = positions.length / 3;
-    push(polygon[0]); push(polygon[index]); push(polygon[index + 1]);
+    for (const index of triangle) push(polygon[index]);
     indices.push(base, base + 1, base + 2);
   }
   if (!indices.length) return null;

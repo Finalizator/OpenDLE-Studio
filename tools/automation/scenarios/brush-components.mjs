@@ -77,6 +77,13 @@ export async function run({ page }) {
   await page.evaluate('window.__opendle.brushMode("face")');
   check('edges on both brushes convert back to the fully selected faces', (await selection())?.kind === 'brushFace'
     && (await selection())?.count === 2, await selection());
+  await page.evaluate(`window.__opendle.ui.click(window.__opendle.ui.find('Inset selected faces', { within: '#inspector' }))`);
+  check('inset operates on selected faces across brushes', (await selection())?.kind === 'brushVertex'
+    && (await selection())?.count === 8 && (await page.evaluate('window.__opendle.brushes().every(brush => brush.faces === 10)')),
+  await selection());
+  await page.evaluate('document.getElementById("undo").click()');
+  check('undo restores the multi-face selection after inset', (await selection())?.kind === 'brushFace'
+    && (await selection())?.count === 2, await selection());
   for (const [type, point, buttons] of [['mousePressed', insideStart, 1], ['mouseMoved', insideEnd, 1], ['mouseReleased', insideEnd, 0]])
     await page.send('Input.dispatchMouseEvent', { type, x: Math.round(point.x), y: Math.round(point.y),
       button: 'left', buttons, clickCount: 1, modifiers: 2 });
@@ -296,11 +303,14 @@ export async function run({ page }) {
     && (await selection())?.count === 1, await selection());
   await page.evaluate('document.getElementById("scene-3d").focus()');
   await page.evaluate('window.__opendle.ui.press("Delete")');
-  check('deleting one 3D face refuses instead of deleting its brush',
+  check('deleting one 3D face opens the brush',
     (await page.evaluate('window.__opendle.state().brushes')) === 2
-      && /individual brush components cannot be deleted/i.test(await page.evaluate('document.getElementById("status").textContent')),
-    await page.evaluate('document.getElementById("status").textContent'));
+      && (await page.evaluate(`window.__opendle.brushes().find(brush => brush.id === ${JSON.stringify(scope)}).faces`)) === 5,
+    await page.evaluate('window.__opendle.brushes()'));
+  await page.evaluate('document.getElementById("undo").click()');
+  check('undo restores the deleted face and selection', (await selection())?.kind === 'brushFace'
+    && (await selection())?.id === scope, await selection());
   const errors = await page.evaluate('window.__opendle.errors()');
   check('no page errors', errors.length === 0, errors);
-  return { checks: 54 };
+  return { checks: 57 };
 }

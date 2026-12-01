@@ -8,7 +8,7 @@ import { tiltQuaternion } from './source-motion.js';
 import { wedgeCorners } from './ramp.js';
 import { SV_STEPSIZE, categorizePosition, playerMove } from './try-player-move.js';
 import { modelAssetTriangles } from './model-geometry.js';
-import { brushPolygons, isWaterBrush } from './brushes.js';
+import { brushPolygons, brushPolygonTriangles, isWaterBrush } from './brushes.js';
 import { buoyancyFraction, currentAt, swimLevel, swimTarget, waterAt, waterVolumes } from './water.js';
 
 export const PHYSICS_SCALE = 64;
@@ -181,8 +181,10 @@ export function collisionMesh(project, triangulate, { sectors: liveSectors, movi
       if (brush.passable || isWaterBrush(brush)) continue;
       for (const polygon of brushPolygons(brush)) {
         // A brush's face is convex and its outline is already ordered, so a fan is its triangulation.
-        for (let index = 1; index < polygon.length - 1; index++) {
-          triangle(upright(polygon[0]), upright(polygon[index]), upright(polygon[index + 1]));
+        const triangles = brush.mesh ? brushPolygonTriangles(polygon)
+          : Array.from({ length: polygon.length - 2 }, (_, index) => [0, index + 1, index + 2]);
+        for (const indexes of triangles) {
+          triangle(...indexes.map(index => upright(polygon[index])));
         }
       }
     }

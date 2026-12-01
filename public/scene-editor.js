@@ -24,7 +24,7 @@ import {
 import { buildBrushFaceArrows, buildFaceArrows, buildGizmo, disposeHandles, handleKey, paintHandles } from './gizmo.js';
 import { waterSurfaceData } from '/shared/water-surface.js';
 import { geometryEdges, geometrySurfaceEdges, MAX_CUT_POINTS } from '/shared/geometry-cut.js';
-import { brushGeometry, brushPolygons, brushBounds, brushVertices, brushDragSelection, facePlane, facesOf } from '/shared/brushes.js';
+import { brushGeometry, brushPolygons, brushPolygonTriangles, brushBounds, brushVertices, brushDragSelection, facePlane, facesOf } from '/shared/brushes.js';
 
 const SELECT_COLOR = '#ffd34d', DROP_COLOR = '#7fe6ff';
 /**
@@ -644,6 +644,14 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
         feedText(face.texture || '');
         for (const key of ['offsetX', 'offsetY', 'scaleX', 'scaleY', 'rotation']) feedNumber(face[key] === undefined ? (key.startsWith('scale') ? 1 : 0) : face[key]);
         for (const point of face.points || []) for (const value of point) feedNumber(value);
+      }
+      if (brush.mesh) {
+        feed(brush.mesh.vertices.length);
+        for (const point of brush.mesh.vertices) for (const value of point) feedNumber(value);
+        for (const polygon of brush.mesh.polygons) {
+          feed(polygon.length);
+          for (const index of polygon) feed(index);
+        }
       }
     }
     return hash;
@@ -1406,9 +1414,9 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       const points = polygons.get(brush.id)[target.faceIndex];
       if (!points || points.length < 3) continue;
       count++;
-      for (let index = 1; index < points.length - 1; index++) {
-        push(positions, points[0]); push(positions, points[index]); push(positions, points[index + 1]);
-      }
+      const triangles = brush.mesh ? brushPolygonTriangles(points)
+        : Array.from({ length: points.length - 2 }, (_, index) => [0, index + 1, index + 2]);
+      for (const triangle of triangles) for (const index of triangle) push(positions, points[index]);
       for (let index = 0; index < points.length; index++) {
         push(edges, points[index]); push(edges, points[(index + 1) % points.length]);
       }

@@ -17,6 +17,7 @@
  * it, and answering zero would freeze it there.
  */
 export function volumeDistance(volume, origin, direction, limit) {
+  if (volume.triangles) return surfaceDistance(volume.triangles, origin, direction, limit);
   const { planes } = volume;
   // A caller that only knows the horizontal direction (the monster step search builds its eight
   // from cos/sin alone) leaves `z` undefined, and a plane with a vertical normal would then make
@@ -33,10 +34,32 @@ export function volumeDistance(volume, origin, direction, limit) {
       if (offset < 0) return Infinity;
       continue;
     }
+
     const crossing = offset / denominator;
     if (denominator < 0) { if (crossing > enter) enter = crossing; }
     else if (crossing < exit) exit = crossing;
     if (enter > exit) return Infinity;
   }
   return enter > 1e-5 && enter < exit ? enter : Infinity;
+}
+
+function surfaceDistance(triangles, origin, direction, limit) {
+  const d = [direction.x, direction.y, direction.z || 0], o = [origin.x, origin.y, origin.z];
+  let nearest = limit;
+  for (const t of triangles) {
+    const e1 = [t[3] - t[0], t[4] - t[1], t[5] - t[2]];
+    const e2 = [t[6] - t[0], t[7] - t[1], t[8] - t[2]];
+    const p = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]];
+    const determinant = e1[0] * p[0] + e1[1] * p[1] + e1[2] * p[2];
+    if (Math.abs(determinant) < 1e-9) continue;
+    const inverse = 1 / determinant, s = [o[0] - t[0], o[1] - t[1], o[2] - t[2]];
+    const u = (s[0] * p[0] + s[1] * p[1] + s[2] * p[2]) * inverse;
+    if (u < -1e-8 || u > 1 + 1e-8) continue;
+    const q = [s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]];
+    const v = (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]) * inverse;
+    if (v < -1e-8 || u + v > 1 + 1e-8) continue;
+    const distance = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) * inverse;
+    if (distance > 1e-5 && distance < nearest) nearest = distance;
+  }
+  return nearest < limit ? nearest : Infinity;
 }
