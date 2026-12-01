@@ -172,9 +172,10 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     const hit = worldHit();
     const source = hit?.object.userData.selectionRanges
       ? selectionAtTriangle(hit.object.userData.selectionRanges, hit.faceIndex) : parentSelection(hit?.object);
-    const faceIndex = hit?.object.userData.brushFace ?? source?.face;
+    const faceIndex = source?.id === state.brushId ? hit?.object.userData.brushFace ?? source?.face : state.face;
     const brush = project.map.brushes.find(item => item.id === state.brushId);
-    const face = brush && brushGeometry(brush).faces.find(item => item.index === state.face);
+    const geometry = brush && brushGeometry(brush);
+    const face = geometry?.faces.find(item => item.index === faceIndex);
     if (!face) return null;
     const rect = canvas.getBoundingClientRect();
     const screenDistance = point => {
@@ -188,17 +189,29 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       return depth >= 0 && (!hit || depth <= hit.distance + Math.max(4, hit.distance * .015));
     };
     const convert = point => ({ x: point.x, y: point.z, z: point.y });
+    const indexesOf = item => brush.mesh ? brush.mesh.polygons[item.index] : item.points.map(point =>
+      geometry.vertices.findIndex(vertex => vertex.every((value, axis) => Math.abs(value - point[axis]) < 1e-4)));
+    const faceIndexes = indexesOf(face);
+    const incidentVertex = vertex => geometry.faces.filter(item => indexesOf(item).includes(vertex)).map(item => item.index);
+    const incidentEdge = (a, b) => geometry.faces.filter(item => {
+      const indexes = indexesOf(item);
+      return indexes.some((vertex, index) => {
+        const next = indexes[(index + 1) % indexes.length];
+        return vertex === a && next === b || vertex === b && next === a;
+      });
+    }).map(item => item.index);
     const first = state.points[0];
     if (first && state.points.length >= 3) {
       const point = new THREE.Vector3(first.x, first.z, first.y);
       if (visible(point) && screenDistance(point) <= 12) return { ...first, kind: 'close' };
     }
     let nearest = null;
-    for (const point of face.points) {
+    for (const [index, point] of face.points.entries()) {
       const candidate = new THREE.Vector3(point[0], point[2], point[1]), distance = screenDistance(candidate);
-      if (visible(candidate) && distance <= 12 && (!nearest || distance < nearest.distance)) nearest = { point: candidate, distance };
+      if (visible(candidate) && distance <= 12 && (!nearest || distance < nearest.distance))
+        nearest = { point: candidate, distance, faces: incidentVertex(faceIndexes[index]) };
     }
-    if (nearest) return { ...convert(nearest.point), kind: 'vertex' };
+    if (nearest) return { ...convert(nearest.point), kind: 'vertex', face: faceIndex, faces: nearest.faces };
     for (let i = 0; i < face.points.length; i++) {
       const a = face.points[i], b = face.points[(i + 1) % face.points.length];
       const start = new THREE.Vector3(a[0], a[2], a[1]), end = new THREE.Vector3(b[0], b[2], b[1]);
@@ -209,17 +222,18 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
         onEdge.lerpVectors(start, end, fraction);
       }
       const distance = screenDistance(onEdge);
-      if (visible(onEdge) && distance <= 12 && (!nearest || distance < nearest.distance)) nearest = { point: onEdge, distance };
+      if (visible(onEdge) && distance <= 12 && (!nearest || distance < nearest.distance))
+        nearest = { point: onEdge, distance, faces: incidentEdge(faceIndexes[i], faceIndexes[(i + 1) % faceIndexes.length]) };
     }
-    if (nearest) return { ...convert(nearest.point), kind: 'edge' };
-    if (source?.id !== state.brushId || faceIndex !== state.face) return null;
+    if (nearest) return { ...convert(nearest.point), kind: 'edge', face: faceIndex, faces: nearest.faces };
+    if (source?.id !== state.brushId) return null;
     if (event.shiftKey) {
       const center = new THREE.Vector3();
       for (const point of face.points) center.add(new THREE.Vector3(point[0], point[2], point[1]));
       center.multiplyScalar(1 / face.points.length);
-      if (screenDistance(center) <= 12) return { ...convert(center), kind: 'center' };
+      if (screenDistance(center) <= 12) return { ...convert(center), kind: 'center', face: faceIndex, faces: [faceIndex] };
     }
-    return { ...convert(hit.point), kind: 'free' };
+    return { ...convert(hit.point), kind: 'free', face: faceIndex, faces: [faceIndex] };
   }
   function updateCutPreview() {
     const preview = callbacks.tool() === 'cut' ? callbacks.cut?.preview()

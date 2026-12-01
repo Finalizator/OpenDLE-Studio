@@ -74,11 +74,12 @@ assets, so there is no separate build between editing and testing.*
   planar convex faces. To cut a planar face, select it and choose **Mesh knife**:
   in 3D, click free points or snap to its corners and edges, then press Enter.
   Open paths must run from boundary to boundary; clicking the first point closes
-  an interior loop, whose new face can be deleted to make a window. Shift snaps
-  edge points to quarters or the face center. Escape cancels, Backspace removes
-  the last point, and switching tools applies a valid path. Each cut is one
-  undo step. Mesh knife paths are limited to one face at a time; UV-pixel
-  snapping and paths spanning adjacent faces are not yet supported. Alternatively,
+  an interior loop, whose new face can be deleted to make a window. Paths can
+  cross adjacent faces when a point is placed on each shared edge or corner.
+  Shift snaps edge points to quarters or the face center. Escape cancels,
+  Backspace removes the last point, and switching tools applies a valid path.
+  Each cut is one undo step. Paths must visit each planar face at most once;
+  UV-pixel snapping is not yet supported. Alternatively,
   split a face between two selected non-adjacent corners or edge midpoints.
   Select at least three planar corners and use **Create face** (Shift+F) to
   close a boundary; three corners of an existing quad split it instead.

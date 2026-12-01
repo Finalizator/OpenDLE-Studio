@@ -440,3 +440,38 @@ export function knifeMeshPath(source, faceIndex, points, triangulateHole) {
   mesh.faces.splice(faceIndex, 1, ...replacement);
   return { mesh, vertices };
 }
+
+/** Apply connected per-face paths in descending face order so original indexes remain stable. */
+export function knifeMeshPaths(source, paths, triangulateHole) {
+  if (!Array.isArray(paths) || !paths.length || paths.some(path => !Number.isInteger(path.face))
+    || new Set(paths.map(path => path.face)).size !== paths.length)
+    throw new Error('A knife path may visit each face only once');
+  const edges = editableMeshEdges(source);
+  for (let i = 1; i < paths.length; i++) {
+    const previous = paths[i - 1], current = paths[i];
+    const a = previous.points?.at(-1), b = current.points?.[0];
+    const same = (p, q) => Array.isArray(p) && Array.isArray(q) && p.length === 3 && q.length === 3
+      && Math.hypot(...p.map((value, axis) => value - q[axis])) < 1e-5;
+    if (!same(a, b) || !source.faces[previous.face] || !source.faces[current.face])
+      throw new Error('Knife face segments must meet at a shared edge or corner');
+    const sharedVertex = source.faces[previous.face].vertices.some(index =>
+      source.faces[current.face].vertices.includes(index) && same(a, source.vertices[index]));
+    const sharedEdge = edges.some(edge => {
+      if (!edge.faces.includes(previous.face) || !edge.faces.includes(current.face)) return false;
+      const start = source.vertices[edge.vertices[0]], end = source.vertices[edge.vertices[1]];
+      const delta = end.map((value, axis) => value - start[axis]);
+      const length = delta.reduce((sum, value) => sum + value * value, 0);
+      const t = a.reduce((sum, value, axis) => sum + (value - start[axis]) * delta[axis], 0) / length;
+      return t >= 0 && t <= 1 && same(a, start.map((value, axis) => value + t * delta[axis]));
+    });
+    if (!sharedVertex && !sharedEdge) throw new Error('Knife face segments must meet at a shared edge or corner');
+  }
+  let mesh = copyEditableMesh(source);
+  const vertices = [];
+  for (const path of [...paths].sort((a, b) => b.face - a.face)) {
+    const result = knifeMeshPath(mesh, path.face, path.points, triangulateHole);
+    mesh = result.mesh;
+    vertices.push(...result.vertices);
+  }
+  return { mesh, vertices: [...new Set(vertices)] };
+}

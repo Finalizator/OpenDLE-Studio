@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ShapeUtils, Vector2 } from 'three';
-import { createMeshFace, deleteMeshComponents, editableMeshEdges, insetMeshFace, knifeMeshFace, knifeMeshEdges, knifeMeshPath, loopCutMesh } from '../shared/editable-mesh.js';
+import { createMeshFace, deleteMeshComponents, editableMeshEdges, insetMeshFace, knifeMeshFace, knifeMeshEdges, knifeMeshPath, knifeMeshPaths, loopCutMesh } from '../shared/editable-mesh.js';
 import { brushGeometry, brushPolygonTriangles, brushVertices, brushVolumes, brushSurfaceAt, createBoxBrush, editBrushMesh,
   moveBrush, moveBrushVertices, moveBrushEdges, brushEdgeIndexes, duplicateBrush, setBrushFaceMaterial, clipBrush } from '../shared/brushes.js';
 import { volumeDistance } from '../shared/brush-trace.js';
@@ -166,6 +166,36 @@ test('knife paths can cut a concave planar face without crossing its boundary', 
   const result = knifeMeshPath(mesh, 0, [[0, 2, 0], [.5, 1.5, 0], [1, 2, 0]]);
   assert.equal(result.mesh.faces.length, 2);
   assert.throws(() => knifeMeshPath(mesh, 0, [[4, .5, 0], [2, .5, 0], [.5, 3, 0], [0, 3, 0]]), /inside/);
+});
+
+test('a knife path crosses adjacent faces without cracks and rejects an invalid path atomically', () => {
+  const mesh = cube(), paths = [
+    { face: 1, points: [[.5, 0, 1], [.5, .5, 1], [.5, 1, 1]] },
+    { face: 4, points: [[.5, 1, 1], [.5, 1, .5], [.5, 1, 0]] },
+  ];
+  const result = knifeMeshPaths(mesh, paths);
+  assert.equal(result.mesh.faces.length, 8);
+  assert.equal(result.vertices.length, 5);
+  assert.ok(editableMeshEdges(result.mesh).every(edge => edge.faces.length === 2));
+  assert.throws(() => knifeMeshPaths(mesh, [paths[0], { face: 4, points: [[.5, 1, 1], [.5, 1, .5]] }]), /boundary/);
+  assert.throws(() => knifeMeshPaths(mesh, [paths[0], { face: 4, points: [[.4, 1, 1], [.5, 1, 0]] }]), /shared/);
+  const disconnected = structuredClone(mesh);
+  disconnected.vertices.push(...disconnected.faces[4].vertices.map(index => [...disconnected.vertices[index]]));
+  disconnected.faces[4].vertices = [8, 9, 10, 11];
+  assert.throws(() => knifeMeshPaths(disconnected, paths), /shared/);
+  assert.deepEqual(mesh, cube());
+  const project = createProject(), brush = createBoxBrush(project, { x: 0, y: 0, z: 0, width: 1, depth: 1, height: 1 });
+  const geometry = brushGeometry(brush);
+  const top = geometry.faces.find(face => face.plane.normal[2] > .9).index;
+  const side = geometry.faces.find(face => face.plane.normal[1] > .9).index;
+  const mapped = paths.map((path, index) => ({ ...path, face: index ? side : top }));
+  const before = JSON.stringify(project);
+  assert.throws(() => editBrushMesh(project, brush.id, 'knifePaths',
+    [mapped[0], { face: side, points: [[.5, 1, 1], [.5, 1, .5]] }]), /boundary/);
+  assert.equal(JSON.stringify(project), before);
+  editBrushMesh(project, brush.id, 'knifePaths', mapped);
+  validateProject(project);
+  assert.equal(brush.faces.length, 8);
 });
 
 test('a brush converts to a persisted open mesh with boundary edges', () => {

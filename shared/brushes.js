@@ -10,7 +10,7 @@
 // trip and remains editable by any tool.
 
 import { MAX_BRUSHES, newId } from './project.js';
-import { createMeshFace, deleteMeshComponents, editableMeshEdges, insetMeshFace, invertMeshFaces, knifeMeshFace, knifeMeshEdges, knifeMeshPath, loopCutMesh,
+import { createMeshFace, deleteMeshComponents, editableMeshEdges, insetMeshFace, invertMeshFaces, knifeMeshFace, knifeMeshEdges, knifeMeshPath, knifeMeshPaths, loopCutMesh,
   requireConvexFace } from './editable-mesh.js';
 import { triangulateProfile } from './ramp-profile.js';
 import { brushFaceUv } from './uv.js';
@@ -359,6 +359,10 @@ export function editBrushMesh(project, brushId, operation, ...args) {
   };
   if (operation === 'loop') args[0] = mapEdge(args[0]);
   if (operation === 'inset' || operation === 'knife' || operation === 'knifeEdges' || operation === 'knifePath') args[0] = mapFace(args[0]);
+  if (operation === 'knifePaths') {
+    if (!Array.isArray(args[0])) throw new Error('A knife path needs face segments');
+    args[0] = args[0].map(path => ({ ...path, face: mapFace(path.face) }));
+  }
   if (operation === 'knifeEdges') { args[1] = mapEdge(args[1]); args[2] = mapEdge(args[2]); }
   if (operation === 'invert') {
     if (!Array.isArray(args[0])) throw new Error('Select existing faces to invert');
@@ -386,7 +390,8 @@ export function editBrushMesh(project, brushId, operation, ...args) {
       : operation === 'loop' ? loopCutMesh(mesh, ...args)
         : operation === 'knife' ? knifeMeshFace(mesh, ...args)
           : operation === 'knifeEdges' ? knifeMeshEdges(mesh, ...args)
-            : operation === 'knifePath' ? knifeMeshPath(mesh, ...args) : null;
+            : operation === 'knifePath' ? knifeMeshPath(mesh, ...args)
+              : operation === 'knifePaths' ? knifeMeshPaths(mesh, ...args) : null;
   if (!result) throw new Error('Unknown mesh operation');
   if (!result.mesh.faces.length) { removeBrushes(project, [brushId]); return result; }
   putEditableBrushMesh(project, brush, result.mesh);

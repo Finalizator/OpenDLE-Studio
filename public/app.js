@@ -709,8 +709,19 @@ async function refreshScene() {
         hover: point => { if (meshKnifeDraft) meshKnifeDraft.hover = point; },
         click: point => {
           if (!meshKnifeDraft) return;
-          if (!point) { status('Aim at the selected face', true); return; }
+          if (!point) { status('Aim at the selected brush', true); return; }
           if (meshKnifeDraft.points.length >= 64) { status('A knife path can have at most 64 points', true); return; }
+          const previous = meshKnifeDraft.points.at(-1);
+          if (previous) {
+            const common = previous.faces.filter(face => point.faces.includes(face));
+            if (!common.length) {
+              status('Cannot cut between different faces. Include the shared edge or corner.', true);
+              return;
+            }
+            const preferred = previous.segmentFace ?? meshKnifeDraft.face;
+            point = { ...point, segmentFace: common.includes(preferred) ? preferred
+              : common.includes(point.face) ? point.face : common[0] };
+          }
           meshKnifeDraft.points.push(point);
           status('Knife: add points, Enter applies, Escape cancels. Click the first point to close a loop.');
         },
@@ -2397,7 +2408,7 @@ function startMeshKnife() {
   meshKnifeDraft = { brushId: targets[0].brushId, face: targets[0].faceIndex, points: [], hover: null };
   $('tool').value = 'mesh-knife';
   if (sceneMode !== '3d') setSceneMode('3d');
-  status('Mesh knife: click points on the selected face. Enter applies, Escape cancels.');
+  status('Mesh knife: click points on the selected brush, including shared edges. Enter applies, Escape cancels.');
 }
 function cancelMeshKnife() {
   if (!meshKnifeDraft) return;
@@ -2414,8 +2425,16 @@ function finishMeshKnife() {
     let result;
     const triangulate = (outer, hole) => ShapeUtils.triangulateShape(
       outer.map(point => new Vector2(...point)), [hole.map(point => new Vector2(...point))]);
-    edit(next => { result = editBrushMesh(next, draft.brushId, 'knifePath', draft.face,
-      draft.points.map(point => [point.x, point.y, point.z]), triangulate); }, 'Mesh knife cut');
+    const paths = [];
+    for (let i = 1; i < draft.points.length; i++) {
+      const point = draft.points[i], previous = draft.points[i - 1];
+      const toArray = value => [value.x, value.y, value.z];
+      const last = paths.at(-1);
+      if (last?.face === point.segmentFace) last.points.push(toArray(point));
+      else paths.push({ face: point.segmentFace, points: [toArray(previous), toArray(point)] });
+    }
+    if (!paths.length) throw new Error('A knife path needs at least two points');
+    edit(next => { result = editBrushMesh(next, draft.brushId, 'knifePaths', paths, triangulate); }, 'Mesh knife cut');
     if ($('tool').value === 'mesh-knife') $('tool').value = 'select';
     brushMode = 'vertex';
     restoreBrushVertexSelection(result.vertices.map(vertexIndex => ({ brushId: draft.brushId, vertexIndex })));

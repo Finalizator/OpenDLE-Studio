@@ -120,6 +120,30 @@ export async function run({ page }) {
   await page.evaluate('window.__opendle.tool("select")');
   check('switching tools applies a valid knife path', await faces() === 7
     && await page.evaluate('document.getElementById("tool").value') === 'select', await status());
+  await page.evaluate('document.getElementById("undo").click()');
+  await start();
+  await click(-256, -32, 64);
+  await click(-256, -100, 64);
+  await page.evaluate('window.__opendle.focus({x:-192,y:-160,z:64},{distance:80,angle:Math.PI/2})');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  await click(-192, -160, 64);
+  check('a jump across faces is rejected without discarding the path', /shared edge or corner/i.test(await status()),
+    { status: await status(), point: await screen(-192, -160, 64), selection: await selection() });
+  await page.evaluate('window.__opendle.focus({x:-256,y:-96,z:64},{distance:170,angle:0})');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  await click(-256, -160, 64);
+  await page.evaluate('window.__opendle.focus({x:-192,y:-160,z:64},{distance:80,angle:Math.PI/2})');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  await click(-192, -160, 64);
+  await page.evaluate('window.__opendle.focus({x:-144,y:-160,z:64},{distance:80,angle:Math.PI/2})');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  await click(-128, -160, 64);
+  await page.key('Enter');
+  check('a path crossing a shared edge cuts both faces', await faces() === 8 && (await selection())?.count === 5,
+    { faces: await faces(), selection: await selection(), status: await status() });
+  await page.evaluate('document.getElementById("undo").click()');
+  check('one undo restores both faces after a multi-face cut', await faces() === 6 && (await selection())?.kind === 'brushFace',
+    { faces: await faces(), selection: await selection() });
   const errors = await page.evaluate('window.__opendle.errors()');
   check('no page errors', errors.length === 0, errors);
   return { checks };
