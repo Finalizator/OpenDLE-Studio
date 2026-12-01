@@ -3,6 +3,7 @@ import { createPreview } from './render.js';
 import { selectionAtTriangle } from '/shared/surface-batch.js';
 import { batchBrushes } from '/shared/brush-batch.js';
 import { materialDisplay, materialScale } from '/shared/materials.js';
+import { snapBrushFaceUv } from '/shared/uv.js';
 import { createRuntime, runtimeEntities } from '/shared/runtime.js';
 import { newId } from '/shared/project.js';
 import { containsPoint, sectorAt, sectorGeometry } from '/shared/sectors.js';
@@ -233,6 +234,21 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       center.multiplyScalar(1 / face.points.length);
       if (screenDistance(center) <= 12) return { ...convert(center), kind: 'center', face: faceIndex, faces: [faceIndex] };
     }
+    if (event.ctrlKey || event.metaKey) {
+      const sourceFace = facesOf(brush)[faceIndex];
+      const material = (project.materials || []).find(item => item.id === sourceFace.material);
+      const texture = material ? materialDisplay(material, { editor: true }).baseColor : sourceFace.texture;
+      const asset = (project.assets || []).find(item => item.id === texture);
+      const point = [hit.point.x, hit.point.z, hit.point.y];
+      try {
+        if (!asset?.width || !asset?.height) throw new Error('Pixel snapping needs a texture with known dimensions');
+        const snapped = snapBrushFaceUv(sourceFace, face.plane.normal, point, asset.width, asset.height,
+          material ? materialScale(material) : { u: 1, v: 1 });
+        return { x: snapped[0], y: snapped[1], z: snapped[2], kind: 'pixel', face: faceIndex, faces: [faceIndex] };
+      } catch (error) {
+        return { ...convert(hit.point), kind: 'invalid', face: faceIndex, faces: [faceIndex], error: error.message };
+      }
+    }
     return { ...convert(hit.point), kind: 'free', face: faceIndex, faces: [faceIndex] };
   }
   function updateCutPreview() {
@@ -258,7 +274,8 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       cutMarker.position.set(preview.point.x, preview.point.z || 0, preview.point.y);
       cutMarker.scale.setScalar(Math.max(.5, camera.position.distanceTo(cutMarker.position) / Math.max(1, canvas.clientHeight)));
       cutMarker.material.color.set(callbacks.tool() === 'mesh-knife'
-        ? ['vertex', 'edge', 'close'].includes(preview.point.kind) ? '#65ee86' : '#78aaff'
+        ? preview.point.kind === 'invalid' ? '#ff655b'
+          : ['vertex', 'edge', 'close', 'pixel'].includes(preview.point.kind) ? '#65ee86' : '#78aaff'
         : ['vertex', 'close'].includes(preview.point.kind) ? '#78e8f4' : preview.point.kind === 'edge' ? '#ffd34d' : '#ffffff');
     }
     canvas.dataset.cutSnap = preview?.point?.kind || '';

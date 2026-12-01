@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { brushUvAxes, brushFaceUv, BRUSH_TEXTURE_SIZE } from '../shared/uv.js';
+import { brushUvAxes, brushFaceUv, snapBrushFaceUv, BRUSH_TEXTURE_SIZE } from '../shared/uv.js';
 import { createBoxBrush, brushGeometry, moveBrush, duplicateBrush, splitBrush, setBrushFaceMaterial } from '../shared/brushes.js';
 import { createProject } from '../shared/project.js';
 
@@ -72,6 +72,22 @@ test('a face that carries a basis projects from the basis alone', () => {
   // A fourth component shifts the axis, in texture repeats.
   const shifted = { uvBasis: { u: [0, 0.5, 0, 3], v: [-0.25, 0, 0] } };
   assert.deepEqual(brushFaceUv(shifted, normal, point), [5, -2]);
+});
+
+test('pixel snapping respects rotated, mirrored and imported face UVs', () => {
+  const normal = normalize([1, 1, 1]), point = [10.7, 16.3, 5.2], scale = { u: 2, v: .5 };
+  for (const face of [
+    { rotation: 37, scaleX: -2, scaleY: .5, offsetX: 9, offsetY: 3 },
+    { uvBasis: { u: [0, .02, -.01, .1], v: [-.03, .01, 0, -.2] } },
+  ]) {
+    const snapped = snapBrushFaceUv(face, normal, point, 64, 32, scale);
+    const uv = brushFaceUv(face, normal, snapped);
+    assert.ok(Math.abs(uv[0] * 64 * scale.u - Math.round(uv[0] * 64 * scale.u)) < 1e-8);
+    assert.ok(Math.abs(uv[1] * 32 * scale.v - Math.round(uv[1] * 32 * scale.v)) < 1e-8);
+    assert.ok(Math.abs(dot(normal, snapped) - dot(normal, point)) < 1e-8);
+  }
+  assert.throws(() => snapBrushFaceUv({}, normal, point, 0, 32), /dimensions/);
+  assert.throws(() => snapBrushFaceUv({ uvBasis: { u: [1, 0, 0], v: [1, 0, 0] } }, normal, point, 32, 32), /non-degenerate/);
 });
 
 test('editing an offset or scale replaces the basis, editing only the texture does not', () => {

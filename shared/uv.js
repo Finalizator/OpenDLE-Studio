@@ -78,3 +78,20 @@ export function brushFaceUv(face, normal, point) {
     su * sinTurn + sv * cosTurn + (Number(face?.offsetY) || 0) / BRUSH_TEXTURE_SIZE,
   ];
 }
+
+/** Project a face point to the nearest pixel-grid intersection in its texture frame. */
+export function snapBrushFaceUv(face, normal, point, width, height, scale = { u: 1, v: 1 }) {
+  if (![width, height, scale.u, scale.v].every(value => Number.isFinite(value) && value > 0))
+    throw new Error('Texture pixel snapping requires valid image dimensions and scale');
+  const { u, v } = brushUvAxes(normal);
+  const at = brushFaceUv(face, normal, point);
+  const sample = axis => brushFaceUv(face, normal, point.map((value, i) => value + axis[i]));
+  const alongU = sample(u), alongV = sample(v);
+  const a = alongU[0] - at[0], b = alongV[0] - at[0], c = alongU[1] - at[1], d = alongV[1] - at[1];
+  const determinant = a * d - b * c;
+  if (Math.abs(determinant) < 1e-12) throw new Error('Texture pixel snapping needs a non-degenerate face UV basis');
+  const du = Math.round(at[0] * width * scale.u) / (width * scale.u) - at[0];
+  const dv = Math.round(at[1] * height * scale.v) / (height * scale.v) - at[1];
+  const x = (du * d - b * dv) / determinant, y = (a * dv - du * c) / determinant;
+  return point.map((value, axis) => value + x * u[axis] + y * v[axis]);
+}

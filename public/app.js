@@ -710,6 +710,7 @@ async function refreshScene() {
         click: point => {
           if (!meshKnifeDraft) return;
           if (!point) { status('Aim at the selected brush', true); return; }
+          if (point.error) { status(point.error, true); return; }
           if (meshKnifeDraft.points.length >= 64) { status('A knife path can have at most 64 points', true); return; }
           const previous = meshKnifeDraft.points.at(-1);
           if (previous) {

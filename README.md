@@ -76,10 +76,10 @@ assets, so there is no separate build between editing and testing.*
   Open paths must run from boundary to boundary; clicking the first point closes
   an interior loop, whose new face can be deleted to make a window. Paths can
   cross adjacent faces when a point is placed on each shared edge or corner.
-  Shift snaps edge points to quarters or the face center. Escape cancels,
-  Backspace removes the last point, and switching tools applies a valid path.
-  Each cut is one undo step. Paths must visit each planar face at most once;
-  UV-pixel snapping is not yet supported. Alternatively,
+  Shift snaps edge points to quarters or the face center; Ctrl/Cmd snaps free
+  points to the assigned texture's pixel grid. Escape cancels, Backspace removes
+  the last point, and switching tools applies a valid path. Each cut is one undo
+  step. Paths must visit each planar face at most once. Alternatively,
   split a face between two selected non-adjacent corners or edge midpoints.
   Select at least three planar corners and use **Create face** (Shift+F) to
   close a boundary; three corners of an existing quad split it instead.

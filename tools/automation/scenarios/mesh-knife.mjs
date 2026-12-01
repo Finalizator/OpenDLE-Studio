@@ -144,6 +144,44 @@ export async function run({ page }) {
   await page.evaluate('document.getElementById("undo").click()');
   check('one undo restores both faces after a multi-face cut', await faces() === 6 && (await selection())?.kind === 'brushFace',
     { faces: await faces(), selection: await selection() });
+  await page.evaluate('window.__opendle.focus({x:-256,y:-96,z:64},{distance:170,angle:0})');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  await start();
+  const pixelPoint = await screen(-256, -101, 44);
+  const controlClick = async point => {
+    for (const [type, buttons] of [['mouseMoved', 0], ['mousePressed', 1], ['mouseReleased', 0]])
+      await page.send('Input.dispatchMouseEvent', { type, x: point.x, y: point.y,
+        button: type === 'mouseMoved' ? 'none' : 'left', buttons, clickCount: 1, modifiers: 2 });
+  };
+  await controlClick(pixelPoint);
+  check('pixel snapping explains when no texture is assigned', /texture with known dimensions/i.test(await status()), await status());
+  await page.key('Escape');
+  await page.evaluate(`(async () => {
+    const canvas = document.createElement('canvas'); canvas.width = canvas.height = 8;
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    const data = new DataTransfer(); data.items.add(new File([blob], 'pixel-test.png', {type:'image/png'}));
+    const kind = document.getElementById('image-kind'); kind.value = 'texture';
+    const input = document.getElementById('image-file'); input.files = data.files;
+    input.dispatchEvent(new Event('change', {bubbles:true}));
+  })()`);
+  await page.waitFor(`Array.from(document.querySelectorAll('#inspector select option')).some(option => option.textContent === 'pixel-test.png')`,
+    { label: 'imported pixel texture' });
+  await page.evaluate(`(() => {
+    const label = [...document.querySelectorAll('#inspector label')].find(item => item.firstChild?.textContent === 'Texture');
+    const select = label.querySelector('select');
+    select.value = [...select.options].find(option => option.textContent === 'pixel-test.png').value;
+    select.dispatchEvent(new Event('change', {bubbles:true}));
+  })()`);
+  await start();
+  await controlClick(pixelPoint);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const snap = await page.evaluate(`({ kind: document.getElementById('scene-3d').dataset.cutSnap,
+    point: document.getElementById('scene-3d').dataset.cutSnapAt })`);
+  const snapped = snap.point.split(',').map(Number);
+  check('Ctrl snaps a free point to the assigned texture pixels', snap.kind === 'pixel'
+    && Math.abs(snapped[1] / 8 - Math.round(snapped[1] / 8)) < 1e-6
+    && Math.abs(snapped[2] / 8 - Math.round(snapped[2] / 8)) < 1e-6, snap);
+  await page.key('Escape');
   const errors = await page.evaluate('window.__opendle.errors()');
   check('no page errors', errors.length === 0, errors);
   return { checks };
