@@ -10,7 +10,7 @@
 // trip and remains editable by any tool.
 
 import { MAX_BRUSHES, newId } from './project.js';
-import { deleteMeshComponents, editableMeshEdges, insetMeshFace, knifeMeshFace, knifeMeshEdges, loopCutMesh,
+import { deleteMeshComponents, editableMeshEdges, insetMeshFace, knifeMeshFace, knifeMeshEdges, knifeMeshPath, loopCutMesh,
   requireConvexFace } from './editable-mesh.js';
 import { triangulateProfile } from './ramp-profile.js';
 
@@ -357,7 +357,7 @@ export function editBrushMesh(project, brushId, operation, ...args) {
     return mapped;
   };
   if (operation === 'loop') args[0] = mapEdge(args[0]);
-  if (operation === 'inset' || operation === 'knife' || operation === 'knifeEdges') args[0] = mapFace(args[0]);
+  if (operation === 'inset' || operation === 'knife' || operation === 'knifeEdges' || operation === 'knifePath') args[0] = mapFace(args[0]);
   if (operation === 'knifeEdges') { args[1] = mapEdge(args[1]); args[2] = mapEdge(args[2]); }
   if (operation === 'delete' && args[0]?.edges)
     args[0] = { ...args[0], edges: args[0].edges.map(mapEdge) };
@@ -367,7 +367,8 @@ export function editBrushMesh(project, brushId, operation, ...args) {
     : operation === 'inset' ? insetMeshFace(mesh, ...args)
       : operation === 'loop' ? loopCutMesh(mesh, ...args)
         : operation === 'knife' ? knifeMeshFace(mesh, ...args)
-          : operation === 'knifeEdges' ? knifeMeshEdges(mesh, ...args) : null;
+          : operation === 'knifeEdges' ? knifeMeshEdges(mesh, ...args)
+            : operation === 'knifePath' ? knifeMeshPath(mesh, ...args) : null;
   if (!result) throw new Error('Unknown mesh operation');
   if (!result.mesh.faces.length) { removeBrushes(project, [brushId]); return result; }
   putEditableBrushMesh(project, brush, result.mesh);

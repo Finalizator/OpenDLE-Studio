@@ -225,3 +225,142 @@ export function knifeMeshEdges(source, faceIndex, firstEdge, secondEdge) {
   const result = knifeMeshFace(mesh, faceIndex, a, b);
   return { ...result, vertices: [a, b] };
 }
+
+/** Cut a planar face with a boundary-to-boundary path or an interior closed path. */
+export function knifeMeshPath(source, faceIndex, points, triangulateHole) {
+  const mesh = copyEditableMesh(source), face = mesh.faces[faceIndex];
+  if (!face) throw new Error('That face no longer exists');
+  if (!Array.isArray(points) || points.length < 2 || points.length > 64
+    || points.some(point => !Array.isArray(point) || point.length !== 3 || !point.every(Number.isFinite)))
+    throw new Error('A knife path needs 2 to 64 valid points');
+  const originalIndexes = [...face.vertices], original = originalIndexes.map(index => mesh.vertices[index]);
+  const normal = original.reduce((sum, point, index) => {
+    const next = original[(index + 1) % original.length];
+    return [sum[0] + (point[1] - next[1]) * (point[2] + next[2]),
+      sum[1] + (point[2] - next[2]) * (point[0] + next[0]),
+      sum[2] + (point[0] - next[0]) * (point[1] + next[1])];
+  }, [0, 0, 0]);
+  const length = Math.hypot(...normal);
+  if (length < EPS) throw new Error('The face is degenerate');
+  const unit = normal.map(value => value / length);
+  if (original.some(point => Math.abs(point.reduce((sum, value, axis) =>
+    sum + (value - original[0][axis]) * unit[axis], 0)) > 1e-5))
+    throw new Error('The knife needs a planar face');
+  const drop = normal.map(Math.abs).indexOf(Math.max(...normal.map(Math.abs)));
+  const axes = [0, 1, 2].filter(axis => axis !== drop);
+  const uv = point => axes.map(axis => point[axis]);
+  const cross2 = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  const area = ring => ring.reduce((sum, p, i) => sum + p[0] * ring[(i + 1) % ring.length][1]
+    - p[1] * ring[(i + 1) % ring.length][0], 0);
+  const outer = original.map(uv), sign = Math.sign(area(outer));
+  const close = (a, b) => Math.hypot(...a.map((value, i) => value - b[i])) < 1e-5;
+  const inside = point => {
+    let result = false;
+    for (let i = 0, j = outer.length - 1; i < outer.length; j = i++) {
+      const a = outer[i], b = outer[j];
+      if ((a[1] > point[1]) !== (b[1] > point[1])
+        && point[0] < (b[0] - a[0]) * (point[1] - a[1]) / (b[1] - a[1]) + a[0]) result = !result;
+    }
+    return result;
+  };
+  const closed = points.length >= 4 && close(points[0], points.at(-1));
+  const path = (closed ? points.slice(0, -1) : points).map(point => [...point]);
+  if (closed && path.length < 3) throw new Error('A closed knife path needs three points');
+  const boundary = [];
+  for (const point of path) {
+    if (Math.abs(point.reduce((sum, value, axis) => sum + (value - original[0][axis]) * unit[axis], 0)) > 1e-4)
+      throw new Error('Knife points must lie on the selected face');
+    const p = uv(point);
+    let found = null;
+    for (let i = 0; i < original.length; i++) {
+      const a = original[i], b = original[(i + 1) % original.length];
+      const edge = b.map((value, axis) => value - a[axis]), len2 = edge.reduce((sum, value) => sum + value * value, 0);
+      const t = point.reduce((sum, value, axis) => sum + (value - a[axis]) * edge[axis], 0) / len2;
+      const nearest = a.map((value, axis) => value + Math.max(0, Math.min(1, t)) * edge[axis]);
+      if (close(point, nearest)) found = { edge: i, t: Math.max(0, Math.min(1, t)) };
+    }
+    if (!found && !inside(p)) throw new Error('Knife points must stay inside the selected face');
+    boundary.push(found);
+  }
+  if (closed ? boundary.some(Boolean) : !boundary[0] || !boundary.at(-1) || boundary.slice(1, -1).some(Boolean))
+    throw new Error(closed ? 'A closed knife path must be inside the face'
+      : 'An open knife path must start and end on the boundary');
+  const path2 = path.map(uv), segmentCount = closed ? path.length : path.length - 1;
+  for (let i = 0; i < segmentCount; i++) {
+    const a = path2[i], b = path2[(i + 1) % path.length];
+    if (close(path[i], path[(i + 1) % path.length])) throw new Error('Knife points must be distinct');
+    if (!inside([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]))
+      throw new Error('Knife segments must stay inside the selected face');
+    for (let edge = 0; edge < outer.length; edge++) {
+      const c = outer[edge], d = outer[(edge + 1) % outer.length];
+      const p = cross2(a, b, c), q = cross2(a, b, d), r = cross2(c, d, a), s = cross2(c, d, b);
+      if (p * q < -EPS && r * s < -EPS) throw new Error('Knife segments must stay inside the selected face');
+      const onSegment = point => point[0] >= Math.min(a[0], b[0]) - EPS && point[0] <= Math.max(a[0], b[0]) + EPS
+        && point[1] >= Math.min(a[1], b[1]) - EPS && point[1] <= Math.max(a[1], b[1]) + EPS
+        && !close(point, a) && !close(point, b);
+      if (Math.abs(p) < EPS && onSegment(c) || Math.abs(q) < EPS && onSegment(d))
+        throw new Error('Knife segments cannot touch another boundary corner');
+    }
+    for (let j = i + 1; j < segmentCount; j++) {
+      if (j === i + 1 || closed && i === 0 && j === segmentCount - 1) continue;
+      const c = path2[j], d = path2[(j + 1) % path.length];
+      const p = cross2(a, b, c), q = cross2(a, b, d), r = cross2(c, d, a), s = cross2(c, d, b);
+      const overlap = Math.max(Math.min(a[0], b[0]), Math.min(c[0], d[0])) <= Math.min(Math.max(a[0], b[0]), Math.max(c[0], d[0])) + EPS
+        && Math.max(Math.min(a[1], b[1]), Math.min(c[1], d[1])) <= Math.min(Math.max(a[1], b[1]), Math.max(c[1], d[1])) + EPS;
+      if (overlap && p * q <= EPS && r * s <= EPS) throw new Error('The knife path cannot cross itself');
+    }
+  }
+  const vertices = path.map((point, index) => {
+    const endpoint = boundary[index];
+    if (endpoint && endpoint.t < 1e-5) return face.vertices[endpoint.edge];
+    if (endpoint && endpoint.t > 1 - 1e-5) return face.vertices[(endpoint.edge + 1) % face.vertices.length];
+    mesh.vertices.push(point);
+    return mesh.vertices.length - 1;
+  });
+  if (new Set(vertices).size !== vertices.length) throw new Error('Knife points must be distinct');
+  for (let edge = 0; edge < original.length; edge++) {
+    const additions = boundary.map((entry, index) => entry?.edge === edge && entry.t > 1e-5 && entry.t < 1 - 1e-5
+      ? { index: vertices[index], t: entry.t } : null).filter(Boolean).sort((a, b) => a.t - b.t);
+    if (!additions.length) continue;
+    const a = originalIndexes[edge], b = originalIndexes[(edge + 1) % originalIndexes.length];
+    for (const other of mesh.faces) {
+      const at = other.vertices.findIndex((value, index) => value === a && other.vertices[(index + 1) % other.vertices.length] === b
+        || value === b && other.vertices[(index + 1) % other.vertices.length] === a);
+      if (at < 0) continue;
+      const ordered = other.vertices[at] === a ? additions : [...additions].reverse();
+      other.vertices.splice(at + 1, 0, ...ordered.map(item => item.index));
+    }
+  }
+  let replacement;
+  if (closed) {
+    if (typeof triangulateHole !== 'function') throw new Error('Closed knife paths need a hole triangulator');
+    const ring = face.vertices, all = [...ring, ...vertices], projected = all.map(index => uv(mesh.vertices[index]));
+    const triangles = triangulateHole(projected.slice(0, ring.length), projected.slice(ring.length));
+    if (!Array.isArray(triangles) || triangles.length !== ring.length + vertices.length)
+      throw new Error('Cannot triangulate the closed knife path');
+    const cap = area(path2) * sign > 0 ? vertices : [...vertices].reverse();
+    replacement = triangles.map(triangle => {
+      if (triangle.length !== 3 || triangle.some(index => !Number.isInteger(index) || !all[index] && all[index] !== 0))
+        throw new Error('Cannot triangulate the closed knife path');
+      const ordered = cross2(...triangle.map(index => projected[index])) * sign > 0 ? triangle : [...triangle].reverse();
+      return { ...face, vertices: ordered.map(index => all[index]) };
+    });
+    replacement.push({ ...face, vertices: cap });
+  } else {
+    const ring = face.vertices, start = ring.indexOf(vertices[0]), end = ring.indexOf(vertices.at(-1));
+    const around = (from, to) => {
+      const result = [];
+      for (let i = from; ; i = (i + 1) % ring.length) {
+        result.push(ring[i]);
+        if (i === to) return result;
+      }
+    };
+    if (start === end) throw new Error('Knife endpoints must be different');
+    replacement = [
+      { ...face, vertices: [...around(start, end), ...vertices.slice(1, -1).reverse()] },
+      { ...face, vertices: [...around(end, start), ...vertices.slice(1, -1)] },
+    ];
+  }
+  mesh.faces.splice(faceIndex, 1, ...replacement);
+  return { mesh, vertices };
+}

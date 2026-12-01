@@ -1,0 +1,94 @@
+export async function run({ page }) {
+  let checks = 0;
+  const check = (name, condition, detail) => {
+    checks++;
+    if (!condition) throw new Error(`${name}: ${JSON.stringify(detail)}`);
+  };
+  const screen = (x, y, z) => page.evaluate(`window.__opendle.worldToScreen(${x},${y},${z})`);
+  const click = async (x, y, z) => {
+    const point = await screen(x, y, z);
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+    await page.press(point.x, point.y);
+    await page.release(point.x, point.y);
+  };
+  const selection = () => page.evaluate('window.__opendle.selection()');
+  const faces = () => page.evaluate('window.__opendle.brushes()[0].faces');
+  const status = () => page.evaluate('document.getElementById("status").textContent');
+  const start = () => page.evaluate(`window.__opendle.ui.click(window.__opendle.ui.find('Mesh knife', {within:'#inspector'}))`);
+
+  await page.evaluate('window.__opendle.newDocument()');
+  await page.evaluate('window.__opendle.tool("room")');
+  await page.drag(await screen(-256, -160, 0), await screen(-128, -32, 0));
+  await page.evaluate('window.__opendle.tool("select")');
+  await page.evaluate('window.__opendle.view("3d")');
+  await page.waitFor('window.__opendle.state().sceneReady', { label: '3D editor' });
+  await page.evaluate('window.__opendle.focus({x:-256,y:-96,z:64},{distance:170,angle:0})');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  await page.evaluate('window.__opendle.brushMode("face")');
+  await click(-256, -72, 48);
+  check('a visible face is selected', (await selection())?.kind === 'brushFace', await selection());
+  await start();
+  check('mesh knife activates', await page.evaluate('document.getElementById("tool").value') === 'mesh-knife', await status());
+  await click(-256, -130, 32);
+  await click(-256, -62, 32);
+  await click(-256, -62, 96);
+  await click(-256, -130, 96);
+  await click(-256, -130, 32);
+  await page.key('Enter');
+  check('closed free-point path creates an inner face and ring', await faces() === 14,
+    { faces: await faces(), status: await status(), selection: await selection() });
+  check('knife selects its new points', (await selection())?.kind === 'brushVertex' && (await selection())?.count === 4,
+    await selection());
+  await page.evaluate('window.__opendle.brushMode("face")');
+  check('the inner face is selected from its corners', (await selection())?.kind === 'brushFace'
+    && (await selection())?.count === 1, await selection());
+  await page.evaluate('document.getElementById("scene-3d").focus()');
+  await page.key('Delete');
+  check('deleting the inner face opens the window', await faces() === 13, await faces());
+  await page.evaluate('document.getElementById("undo").click()');
+  check('undo restores the inner face', await faces() === 14, await faces());
+  await page.evaluate('document.getElementById("undo").click()');
+  check('one undo restores the face and its selection', await faces() === 6 && (await selection())?.kind === 'brushFace',
+    { faces: await faces(), selection: await selection() });
+  await start();
+  await click(-256, -130, 32);
+  await click(-256, -62, 32);
+  await page.key('Escape');
+  check('Escape cancels the draft without changing geometry', await faces() === 6
+    && await page.evaluate('document.getElementById("tool").value') === 'select', await status());
+  await start();
+  await click(-256, -130, 32);
+  await click(-256, -62, 32);
+  await page.key('Enter');
+  check('an incomplete open cut is refused and remains editable', await faces() === 6
+    && /boundary/i.test(await status()) && await page.evaluate('document.getElementById("tool").value') === 'mesh-knife',
+  await status());
+  await page.key('Escape');
+  await start();
+  await click(-256, -160, 64);
+  await click(-256, -96, 48);
+  await click(-256, -32, 64);
+  await page.key('Enter');
+  check('an open path cuts between boundary edges through a free point', await faces() === 7
+    && (await selection())?.count === 3, { faces: await faces(), status: await status(), selection: await selection() });
+  await page.evaluate('document.getElementById("undo").click()');
+  check('undo restores the original boundary-to-boundary cut', await faces() === 6, await faces());
+  await start();
+  await click(-256, -130, 32);
+  await click(-256, -62, 32);
+  await page.evaluate('window.__opendle.tool("select")');
+  check('switching tools keeps an invalid draft active and reports why',
+    await page.evaluate('document.getElementById("tool").value') === 'mesh-knife' && /boundary/i.test(await status()),
+    await status());
+  await page.key('Escape');
+  await start();
+  await click(-256, -160, 64);
+  await click(-256, -96, 48);
+  await click(-256, -32, 64);
+  await page.evaluate('window.__opendle.tool("select")');
+  check('switching tools applies a valid knife path', await faces() === 7
+    && await page.evaluate('document.getElementById("tool").value') === 'select', await status());
+  const errors = await page.evaluate('window.__opendle.errors()');
+  check('no page errors', errors.length === 0, errors);
+  return { checks };
+}

@@ -22,6 +22,7 @@ const scenarios = {
   'brush-edges': () => import('./scenarios/brush-edges.mjs'),
   'brush-knife': () => import('./scenarios/brush-knife.mjs'),
   'brush-mesh': () => import('./scenarios/brush-mesh.mjs'),
+  'mesh-knife': () => import('./scenarios/mesh-knife.mjs'),
   'brush-vertices': () => import('./scenarios/brush-vertices.mjs'),
   'node-transform': () => import('./scenarios/node-transform.mjs'),
   'sector-selection': () => import('./scenarios/sector-selection.mjs'),

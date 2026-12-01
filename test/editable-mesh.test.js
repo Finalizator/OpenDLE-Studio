@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { deleteMeshComponents, editableMeshEdges, insetMeshFace, knifeMeshFace, knifeMeshEdges, loopCutMesh } from '../shared/editable-mesh.js';
+import { ShapeUtils, Vector2 } from 'three';
+import { deleteMeshComponents, editableMeshEdges, insetMeshFace, knifeMeshFace, knifeMeshEdges, knifeMeshPath, loopCutMesh } from '../shared/editable-mesh.js';
 import { brushGeometry, brushPolygonTriangles, brushVertices, brushVolumes, brushSurfaceAt, createBoxBrush, editBrushMesh,
   moveBrush, moveBrushVertices, moveBrushEdges, brushEdgeIndexes, duplicateBrush, setBrushFaceMaterial, clipBrush } from '../shared/brushes.js';
 import { volumeDistance } from '../shared/brush-trace.js';
@@ -91,6 +92,47 @@ test('knife splits shared edges without cracking neighboring faces', () => {
   editBrushMesh(project, brush.id, 'knifeEdges', 1, edgeIndex(endpoints[0], endpoints[1]), edgeIndex(endpoints[2], endpoints[3]));
   validateProject(project);
   assert.equal(brush.faces.length, 7);
+});
+
+test('knife cuts a face along a boundary-to-boundary path without cracking its neighbors', () => {
+  const mesh = cube(), result = knifeMeshPath(mesh, 1, [[.25, 0, 1], [.4, .4, 1], [.75, 1, 1]]);
+  assert.equal(result.mesh.faces.length, 7);
+  assert.ok(result.vertices.every(index => result.mesh.faces.filter(face => face.vertices.includes(index)).length >= 2));
+  assert.ok(editableMeshEdges(result.mesh).every(edge => edge.faces.length === 2));
+  assert.deepEqual(mesh, cube());
+  assert.throws(() => knifeMeshPath(mesh, 1, [[.5, .5, 1], [.75, 1, 1]]), /boundary/);
+});
+
+test('closed knife paths produce a removable inner face and a triangulated ring', () => {
+  const mesh = cube(), point = [.2, .2, 1];
+  const triangulate = (outer, hole) => ShapeUtils.triangulateShape(outer.map(p => new Vector2(...p)), [hole.map(p => new Vector2(...p))]);
+  const result = knifeMeshPath(mesh, 1, [point, [.8, .2, 1], [.8, .8, 1], [.2, .8, 1], point], triangulate);
+  assert.equal(result.mesh.faces.length, 14);
+  assert.ok(editableMeshEdges(result.mesh).every(edge => edge.faces.length === 2));
+  assert.equal(deleteMeshComponents(result.mesh, { faces: [9] }).faces.length, 13);
+  assert.throws(() => knifeMeshPath(mesh, 1, [point, [.8, .8, 1], [.8, .2, 1], [.2, .8, 1], point], triangulate), /cross/);
+});
+
+test('a closed knife cut leaves a real window when its cap is deleted', () => {
+  const project = createProject(), brush = createBoxBrush(project, { x: 0, y: 0, z: 0, width: 64, depth: 64, height: 64 });
+  const face = brushGeometry(brush).faces.find(item => item.plane.normal[2] > .9).index;
+  const triangulate = (outer, hole) => ShapeUtils.triangulateShape(outer.map(p => new Vector2(...p)), [hole.map(p => new Vector2(...p))]);
+  const first = [16, 16, 64];
+  editBrushMesh(project, brush.id, 'knifePath', face, [first, [48, 16, 64], [48, 48, 64], [16, 48, 64], first], triangulate);
+  validateProject(project);
+  const ray = { x: 32, y: 32, z: 69 }, down = { x: 0, y: 0, z: -1 };
+  assert.equal(volumeDistance(brushVolumes([brush])[0], ray, down, 100), 5);
+  editBrushMesh(project, brush.id, 'delete', { faces: [face + 8] });
+  validateProject(project);
+  assert.equal(volumeDistance(brushVolumes([brush])[0], ray, down, 100), 69);
+});
+
+test('knife paths can cut a concave planar face without crossing its boundary', () => {
+  const mesh = { vertices: [[0, 0, 0], [4, 0, 0], [4, 1, 0], [1, 1, 0], [1, 4, 0], [0, 4, 0]],
+    faces: [{ vertices: [0, 1, 2, 3, 4, 5] }] };
+  const result = knifeMeshPath(mesh, 0, [[0, 2, 0], [.5, 1.5, 0], [1, 2, 0]]);
+  assert.equal(result.mesh.faces.length, 2);
+  assert.throws(() => knifeMeshPath(mesh, 0, [[4, .5, 0], [2, .5, 0], [.5, 3, 0], [0, 3, 0]]), /inside/);
 });
 
 test('a brush converts to a persisted open mesh with boundary edges', () => {

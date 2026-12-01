@@ -71,9 +71,15 @@ assets, so there is no separate build between editing and testing.*
   Face mode offers **Inset selected faces** (Shift+I); Edge mode offers
   **Loop cut** (Shift+R). The inset and loop offset controls update live in
   one undo step. Loop cuts follow triangle and quad strips; inset requires
-  planar convex faces. A mesh knife can split a face between two selected
-  non-adjacent corners or between the midpoints of two selected edges; free
-  points and multi-segment mesh knife paths are not yet supported.
+  planar convex faces. To cut a planar face, select it and choose **Mesh knife**:
+  in 3D, click free points or snap to its corners and edges, then press Enter.
+  Open paths must run from boundary to boundary; clicking the first point closes
+  an interior loop, whose new face can be deleted to make a window. Shift snaps
+  edge points to quarters or the face center. Escape cancels, Backspace removes
+  the last point, and switching tools applies a valid path. Each cut is one
+  undo step. Mesh knife paths are limited to one face at a time; UV-pixel
+  snapping and paths spanning adjacent faces are not yet supported. Alternatively,
+  split a face between two selected non-adjacent corners or edge midpoints.
   Surface meshes can be concave and edited in 2D and 3D, but solid clipping,
   hollowing, CSG and water volumes still require convex brushes.
   Before conversion, partial edge and corner edits are limited to 40 corners

@@ -24,6 +24,7 @@ import { nodeIcon } from './node-icons.js';
 import { groupDroppedFiles, readDroppedFiles, IMAGE_KINDS } from './asset-drop.js';
 import { skyImageFormat, decodeSkyImage, SKY_IMAGE_ACCEPT } from './sky-textures.js';
 import { createSceneEditor } from './scene-editor.js';
+import { ShapeUtils, Vector2 } from '/vendor/three/three.module.js';
 import { createMaterialPanel } from './material-panel.js';
 import { createSkyboxPanel } from './skybox-panel.js';
 import { createTerrainPanel } from './terrain-panel.js';
@@ -306,6 +307,7 @@ let brushMode = 'object';
 let pendingBrushKind = null;
 /** A clip in progress: the brush, and the line drawn so far in the 2D view. */
 let clipDraft = null;
+let meshKnifeDraft = null;
 const keys = new Set(), pressed = new Set();
 const canvas = $('map'), ctx = canvas.getContext('2d');
 let drag = null, mapNeedsDraw = true;
@@ -702,6 +704,27 @@ async function refreshScene() {
       cut: { click: point => cutTool.click(point), hover: point => cutTool.hover(point),
         preview: () => cutTool.preview(), state: () => cutTool.state, finish: () => cutTool.finish(),
         cancel: () => cutTool.cancel(), back: () => cutTool.back() },
+      meshKnife: {
+        state: () => meshKnifeDraft,
+        hover: point => { if (meshKnifeDraft) meshKnifeDraft.hover = point; },
+        click: point => {
+          if (!meshKnifeDraft) return;
+          if (!point) { status('Aim at the selected face', true); return; }
+          if (meshKnifeDraft.points.length >= 64) { status('A knife path can have at most 64 points', true); return; }
+          meshKnifeDraft.points.push(point);
+          status('Knife: add points, Enter applies, Escape cancels. Click the first point to close a loop.');
+        },
+        preview: () => {
+          if (!meshKnifeDraft) return null;
+          const points = meshKnifeDraft.points, hover = meshKnifeDraft.hover;
+          const segments = points.slice(1).map((point, index) => [points[index], point]);
+          if (hover && points.length) segments.push([points.at(-1), hover]);
+          return { points, point: hover, segments };
+        },
+        finish: finishMeshKnife,
+        cancel: cancelMeshKnife,
+        back: () => { if (meshKnifeDraft) meshKnifeDraft.points.pop(); },
+      },
       surface: () => $('sector-surface').value,
       brushMode: () => brushMode,
       script: openScript,
@@ -769,6 +792,7 @@ async function refreshScene() {
   }
 }
 function setSceneMode(mode) {
+  if (mode === '2d' && meshKnifeDraft && !finishMeshKnife()) return;
   sceneMode = mode;
   $('map').hidden = mode !== '2d'; $('scene-3d').hidden = mode !== '3d';
   $('map-projection-field').hidden = mode !== '2d';
@@ -787,6 +811,14 @@ function setSceneMode(mode) {
 $('view-2d').addEventListener('click', () => setSceneMode('2d'));
 $('view-3d').addEventListener('click', () => setSceneMode('3d'));
 $('tool').addEventListener('change', () => {
+  if (meshKnifeDraft && $('tool').value !== 'mesh-knife' && !finishMeshKnife()) {
+    $('tool').value = 'mesh-knife';
+    return;
+  }
+  if ($('tool').value === 'mesh-knife' && !meshKnifeDraft) {
+    try { startMeshKnife(); }
+    catch (error) { $('tool').value = 'select'; status(error.message, true); }
+  }
   cutTool?.cancel();
   if (toolMode() !== 'path') finishPath({ select: false });
   if (toolMode() === 'path') status('Draw path: click to place waypoints. Each one bends as the segment at its end allows; curve 0 is a corner.');
@@ -807,7 +839,7 @@ $('tool').addEventListener('change', () => {
  * object is how a tool ends up silently doing nothing.
  */
 /** The tools that are always there, in the order a mapper reaches for them. */
-const BASE_TOOLS = [['select', 'Select / move'], ['room', 'Draw box brush'], ['wedge', 'Draw wedge brush'], ['cut', 'Cut / stairs / tunnel'], ['entity', 'Place entity'], ['path', 'Draw path']];
+const BASE_TOOLS = [['select', 'Select / move'], ['room', 'Draw box brush'], ['wedge', 'Draw wedge brush'], ['cut', 'Cut / stairs / tunnel'], ['mesh-knife', 'Mesh knife'], ['entity', 'Place entity'], ['path', 'Draw path']];
 let toolListSignature = '';
 function syncTransformModes() {
   const mode = $('transform-mode');
@@ -993,6 +1025,7 @@ function renderLive(message) {
 }
 function commit(next, message = 'Project updated', limit = historyLimit(next), newDocument = false) {
   closeBrushAmend();
+  if (meshKnifeDraft) cancelMeshKnife();
   // A ramp's mesh is generated from its numbers, so any edit may have changed what it should be.
   syncRampModels(next);
   validateProject(next, { fast: true });
@@ -2241,6 +2274,7 @@ function renderBrushFaceInspector(parent, brush) {
   }));
   parent.append(button('Extrude selected faces…', extrudeSelectedFaces));
   parent.append(button('Inset selected faces', insetSelectedFaces));
+  parent.append(button('Mesh knife…', startMeshKnife));
   field(parent, 'Shader', select([['', 'Same as the brush'], ...(project.shaders || []).map(shader => [shader.id, shader.name]),
     ...libraryOptions('surface')],
     face.shaderId || '', id => {
@@ -2264,6 +2298,7 @@ function renderBrushFaceInspector(parent, brush) {
  * decides what a click means in both views.
  */
 function setBrushMode(mode) {
+  if (meshKnifeDraft && !finishMeshKnife()) return;
   closeBrushAmend();
   const ids = selection?.kind?.startsWith('brush')
     ? [...new Set([...(selection.componentScope || []), ...selectedBrushIds()])] : [];
@@ -2333,6 +2368,7 @@ function setBrushMode(mode) {
   render();
 }
 function startClip(brushId, knife = false) {
+  if (meshKnifeDraft && !finishMeshKnife()) return;
   selection = { kind: 'brush', id: brushId };
   clipDraft = { brushId, points: [], hover: null, knife };
   $('tool').value = 'select';
@@ -2340,6 +2376,46 @@ function startClip(brushId, knife = false) {
     ? 'Knife: click two points in a 2D view to place the cutting plane. Enter splits the brush, Escape cancels.'
     : 'Clip: click two points in a 2D view to place the cutting plane. Enter clips, Shift+Enter keeps both halves, Escape cancels.');
   mapNeedsDraw = true;
+}
+function startMeshKnife() {
+  if (meshKnifeDraft) { status('Mesh knife is already active'); return; }
+  const targets = selectedBrushFaces();
+  if (targets.length !== 1) throw new Error('Select one face for the mesh knife');
+  if (isWaterBrush(project.map.brushes.find(brush => brush.id === targets[0].brushId)))
+    throw new Error('Water volumes cannot be edited as surface meshes');
+  clipDraft = null;
+  meshKnifeDraft = { brushId: targets[0].brushId, face: targets[0].faceIndex, points: [], hover: null };
+  $('tool').value = 'mesh-knife';
+  if (sceneMode !== '3d') setSceneMode('3d');
+  status('Mesh knife: click points on the selected face. Enter applies, Escape cancels.');
+}
+function cancelMeshKnife() {
+  if (!meshKnifeDraft) return;
+  meshKnifeDraft = null;
+  if ($('tool').value === 'mesh-knife') $('tool').value = 'select';
+  status('Mesh knife cancelled');
+}
+function finishMeshKnife() {
+  if (!meshKnifeDraft) return true;
+  const draft = meshKnifeDraft;
+  if (!draft.points.length) { cancelMeshKnife(); return true; }
+  meshKnifeDraft = null;
+  try {
+    let result;
+    const triangulate = (outer, hole) => ShapeUtils.triangulateShape(
+      outer.map(point => new Vector2(...point)), [hole.map(point => new Vector2(...point))]);
+    edit(next => { result = editBrushMesh(next, draft.brushId, 'knifePath', draft.face,
+      draft.points.map(point => [point.x, point.y, point.z]), triangulate); }, 'Mesh knife cut');
+    if ($('tool').value === 'mesh-knife') $('tool').value = 'select';
+    brushMode = 'vertex';
+    restoreBrushVertexSelection(result.vertices.map(vertexIndex => ({ brushId: draft.brushId, vertexIndex })));
+    render();
+    return true;
+  } catch (error) {
+    meshKnifeDraft = draft;
+    status(error.message, true);
+    return false;
+  }
 }
 function applyClip(keepBoth) {
   if (!clipDraft?.points?.length) return;
@@ -5593,7 +5669,8 @@ function brushMenuItems(brush) {
     { label: brushMode === 'face' ? 'Invert face selection' : brushMode === 'vertex' ? 'Invert corner selection' : brushMode === 'edge' ? 'Invert edge selection' : 'Invert brush selection', hint: 'Ctrl+I',
       run: () => brushMode === 'object' ? selectAllBrushes(true) : selectBrushComponents(true) },
     ...(selection?.kind === 'brushFace' ? [{ label: 'Extrude selected faces…', hint: 'Shift+E',
-      run: guard(extrudeSelectedFaces) }, { label: 'Inset selected faces', hint: 'Shift+I', run: guard(insetSelectedFaces) }] : []),
+      run: guard(extrudeSelectedFaces) }, { label: 'Inset selected faces', hint: 'Shift+I', run: guard(insetSelectedFaces) },
+    { label: 'Mesh knife…', run: guard(startMeshKnife) }] : []),
     ...(selection?.kind === 'brushEdge' ? [{ label: 'Loop cut', hint: 'Shift+R', run: guard(loopCutSelectedEdge) },
       { label: 'Knife: cut between edges', run: guard(knifeSelectedEdges) }] : []),
     ...(selection?.kind === 'brushVertex' ? [{ label: 'Knife: split face between corners', run: guard(knifeSelectedCorners) }] : []),
@@ -7724,6 +7801,7 @@ function refreshTerrainPanel() {
 }
 $('undo').addEventListener('click', () => {
   closeBrushAmend();
+  if (meshKnifeDraft) cancelMeshKnife();
   if (!history.length) return;
   // Projects are never mutated in place (see cloneProjectForEdit), so the current
   // value is already a safe snapshot and needs no copy.
@@ -7734,6 +7812,7 @@ $('undo').addEventListener('click', () => {
 });
 $('redo').addEventListener('click', () => {
   closeBrushAmend();
+  if (meshKnifeDraft) cancelMeshKnife();
   if (!future.length) return;
   history.push(historySnapshot()); restoreHistory(future.pop()); dirty = true; editVersion++; clearDraft();
   persistDraft(); render(); refreshTerrainPanel(); status('Redone');

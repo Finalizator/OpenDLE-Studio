@@ -166,8 +166,64 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     if (plane && !containsPoint(sectorById.get(plane.sectorId).rings, x, y)) return null;
     return { x, y, z: point.y, kind: 'grid', ...(plane ? { sectorId: plane.sectorId, surface: plane.surface } : {}) };
   }
+  function meshKnifePoint(event) {
+    const state = callbacks.meshKnife?.state();
+    if (!state) return null;
+    const hit = worldHit();
+    const source = hit?.object.userData.selectionRanges
+      ? selectionAtTriangle(hit.object.userData.selectionRanges, hit.faceIndex) : parentSelection(hit?.object);
+    const faceIndex = hit?.object.userData.brushFace ?? source?.face;
+    const brush = project.map.brushes.find(item => item.id === state.brushId);
+    const face = brush && brushGeometry(brush).faces.find(item => item.index === state.face);
+    if (!face) return null;
+    const rect = canvas.getBoundingClientRect();
+    const screenDistance = point => {
+      const screen = point.clone().project(camera);
+      if (screen.z < -1 || screen.z > 1) return Infinity;
+      return Math.hypot(rect.left + (screen.x + 1) * rect.width / 2 - event.clientX,
+        rect.top + (1 - screen.y) * rect.height / 2 - event.clientY);
+    };
+    const visible = point => {
+      const depth = point.clone().sub(camera.position).dot(ray.ray.direction);
+      return depth >= 0 && (!hit || depth <= hit.distance + Math.max(4, hit.distance * .015));
+    };
+    const convert = point => ({ x: point.x, y: point.z, z: point.y });
+    const first = state.points[0];
+    if (first && state.points.length >= 3) {
+      const point = new THREE.Vector3(first.x, first.z, first.y);
+      if (visible(point) && screenDistance(point) <= 12) return { ...first, kind: 'close' };
+    }
+    let nearest = null;
+    for (const point of face.points) {
+      const candidate = new THREE.Vector3(point[0], point[2], point[1]), distance = screenDistance(candidate);
+      if (visible(candidate) && distance <= 12 && (!nearest || distance < nearest.distance)) nearest = { point: candidate, distance };
+    }
+    if (nearest) return { ...convert(nearest.point), kind: 'vertex' };
+    for (let i = 0; i < face.points.length; i++) {
+      const a = face.points[i], b = face.points[(i + 1) % face.points.length];
+      const start = new THREE.Vector3(a[0], a[2], a[1]), end = new THREE.Vector3(b[0], b[2], b[1]);
+      const onRay = new THREE.Vector3(), onEdge = new THREE.Vector3();
+      ray.ray.distanceSqToSegment(start, end, onRay, onEdge);
+      if (event.shiftKey) {
+        const fraction = Math.round(start.distanceTo(onEdge) / start.distanceTo(end) * 4) / 4;
+        onEdge.lerpVectors(start, end, fraction);
+      }
+      const distance = screenDistance(onEdge);
+      if (visible(onEdge) && distance <= 12 && (!nearest || distance < nearest.distance)) nearest = { point: onEdge, distance };
+    }
+    if (nearest) return { ...convert(nearest.point), kind: 'edge' };
+    if (source?.id !== state.brushId || faceIndex !== state.face) return null;
+    if (event.shiftKey) {
+      const center = new THREE.Vector3();
+      for (const point of face.points) center.add(new THREE.Vector3(point[0], point[2], point[1]));
+      center.multiplyScalar(1 / face.points.length);
+      if (screenDistance(center) <= 12) return { ...convert(center), kind: 'center' };
+    }
+    return { ...convert(hit.point), kind: 'free' };
+  }
   function updateCutPreview() {
-    const preview = callbacks.tool() === 'cut' ? callbacks.cut?.preview() : null;
+    const preview = callbacks.tool() === 'cut' ? callbacks.cut?.preview()
+      : callbacks.tool() === 'mesh-knife' ? callbacks.meshKnife?.preview() : null;
     cutLines.visible = Boolean(preview?.segments.length); cutMarker.visible = Boolean(preview?.point);
     const signature = JSON.stringify(preview);
     if (signature !== cutSignature) {
@@ -187,7 +243,9 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     if (preview?.point) {
       cutMarker.position.set(preview.point.x, preview.point.z || 0, preview.point.y);
       cutMarker.scale.setScalar(Math.max(.5, camera.position.distanceTo(cutMarker.position) / Math.max(1, canvas.clientHeight)));
-      cutMarker.material.color.set(['vertex', 'close'].includes(preview.point.kind) ? '#78e8f4' : preview.point.kind === 'edge' ? '#ffd34d' : '#ffffff');
+      cutMarker.material.color.set(callbacks.tool() === 'mesh-knife'
+        ? ['vertex', 'edge', 'close'].includes(preview.point.kind) ? '#65ee86' : '#78aaff'
+        : ['vertex', 'close'].includes(preview.point.kind) ? '#78e8f4' : preview.point.kind === 'edge' ? '#ffd34d' : '#ffffff');
     }
     canvas.dataset.cutSnap = preview?.point?.kind || '';
     canvas.dataset.cutSnapAt = preview?.point ? `${preview.point.x},${preview.point.y},${preview.point.z}` : '';
@@ -1877,6 +1935,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       if (!point) { callbacks.cut?.click(null); return; }
       callbacks.cut?.click(point); return;
     }
+    if (tool === 'mesh-knife') { callbacks.meshKnife?.click(meshKnifePoint(event)); return; }
     if (tool !== 'select') {
       const hit = worldHit(), point = hit?.point || planePoint(0);
       if (!point) { callbacks.error('Aim at a floor or the ground plane to place geometry'); return; }
@@ -2067,6 +2126,10 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     if (!action && callbacks.tool() === 'cut') {
       collectSceneHandles(); cast(event);
       callbacks.cut?.hover(cutPoint(event)); return;
+    }
+    if (!action && callbacks.tool() === 'mesh-knife') {
+      collectSceneHandles(); cast(event);
+      callbacks.meshKnife?.hover(meshKnifePoint(event)); return;
     }
     if (!action) { if (selected) updateHover(event); return; }
     if (action.kind === 'pendingMarquee' || action.kind === 'marquee') {
@@ -2302,6 +2365,13 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     if (callbacks.tool() === 'cut' && ['Enter', 'Escape', 'Backspace', 'Delete'].includes(event.code)) {
       event.preventDefault(); event.stopPropagation();
       if (event.code === 'Enter') callbacks.cut?.finish(); else if (event.code === 'Escape') cancel(); else callbacks.cut?.back();
+      return;
+    }
+    if (callbacks.tool() === 'mesh-knife' && ['Enter', 'Escape', 'Backspace', 'Delete'].includes(event.code)) {
+      event.preventDefault(); event.stopPropagation();
+      if (event.code === 'Enter') callbacks.meshKnife?.finish();
+      else if (event.code === 'Escape') callbacks.meshKnife?.cancel();
+      else callbacks.meshKnife?.back();
       return;
     }
     if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ShiftLeft', 'ShiftRight'].includes(event.code)
