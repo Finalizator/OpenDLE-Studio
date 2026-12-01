@@ -169,20 +169,75 @@ export async function run({ page }) {
   check('dragging the brush in 3D moved it',
     !near(moved3d.x, box.x, 2) || !near(moved3d.y, box.y, 2) || !near(moved3d.z, box.z, 2),
     { before: box, after: moved3d });
+  check('3D body dragging stays on the horizontal map plane', near(moved3d.z, box.z, 1),
+    { before: box, after: moved3d });
 
-  const faceNormalPoint = await screen(front.centroid[0] + front.normal[0] * 32,
-    front.centroid[1] + front.normal[1] * 32, front.centroid[2] + front.normal[2] * 32);
-  const dx = faceNormalPoint.x - facePoint.x, dy = faceNormalPoint.y - facePoint.y;
+  const movedFront = (await brushes())[0].faceList.find(face => face.normal[0] < -0.9);
+  const movedFacePoint = await screen(...movedFront.centroid);
+  const faceNormalPoint = await screen(movedFront.centroid[0] + movedFront.normal[0] * 32,
+    movedFront.centroid[1] + movedFront.normal[1] * 32, movedFront.centroid[2] + movedFront.normal[2] * 32);
+  const dx = faceNormalPoint.x - movedFacePoint.x, dy = faceNormalPoint.y - movedFacePoint.y;
   const length = Math.hypot(dx, dy);
   check('the chosen face is visible in 3D', length > 2, { dx, dy });
   await page.evaluate('window.__opendle.brushMode("face")');
-  await page.drag(facePoint, { x: facePoint.x + (dx / length) * 32, y: facePoint.y + (dy / length) * 32 }, { steps: 10 });
+  await page.drag(movedFacePoint, { x: movedFacePoint.x + (dx / length) * 32, y: movedFacePoint.y + (dy / length) * 32 }, { steps: 10 });
   await wait(420);
   const pushed = (await brushes())[0];
   check('the face drag changed the brush', !near(pushed.bounds.width, moved3d.width, 1)
     || !near(pushed.bounds.depth, moved3d.depth, 1) || !near(pushed.bounds.height, moved3d.height, 1),
     { before: moved3d, after: pushed.bounds });
   check('the brush is still a closed convex volume', pushed.faces === 6, pushed.faces);
+
+  const frontAfter = pushed.faceList.find(face => face.normal[0] < -0.9);
+  const facePick = await screen(frontAfter.centroid[0], frontAfter.centroid[1] + pushed.bounds.depth * 0.2,
+    frontAfter.centroid[2] + pushed.bounds.height * 0.2);
+  await page.press(facePick.x, facePick.y);
+  await page.release(facePick.x, facePick.y);
+  await wait(200);
+  const faceBeforeToggle = await page.evaluate('window.__opendle.selection()');
+  check('a 3D face can be selected', faceBeforeToggle?.kind === 'brushFace', faceBeforeToggle);
+  await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: Math.round(facePick.x), y: Math.round(facePick.y),
+    button: 'left', buttons: 1, clickCount: 1, modifiers: 8 });
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: Math.round(facePick.x), y: Math.round(facePick.y),
+    button: 'left', buttons: 0, clickCount: 1, modifiers: 8 });
+  await wait(200);
+  const faceAfterToggle = await page.evaluate('window.__opendle.selection()');
+  check('Shift+click toggles a 3D face without dragging it', faceAfterToggle === null, faceAfterToggle);
+  await page.press(facePick.x, facePick.y);
+  await page.release(facePick.x, facePick.y);
+  await wait(200);
+  const ctrlA = async () => {
+    for (const type of ['keyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent', {
+      type, code: 'KeyA', key: 'a', windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65, modifiers: 2,
+    });
+  };
+  await ctrlA();
+  check('Ctrl+A selects all faces in the 3D view', (await page.evaluate('window.__opendle.selection()'))?.count === 6,
+    await page.evaluate('window.__opendle.selection()'));
+  check('all selected 3D faces are highlighted',
+    await page.evaluate('document.querySelector("#scene-3d").dataset.brushSelectedFaces') === '6',
+    await page.evaluate('document.querySelector("#scene-3d").dataset.brushSelectedFaces'));
+  await page.drag(facePick, { x: facePick.x + (dx / length) * 32, y: facePick.y + (dy / length) * 32 }, { steps: 10 });
+  await wait(420);
+  const groupPushed = (await brushes())[0].bounds;
+  check('dragging a selected 3D face moves all selected planes',
+    !near(groupPushed.width, pushed.bounds.width, 1)
+      && !near(groupPushed.depth, pushed.bounds.depth, 1)
+      && !near(groupPushed.height, pushed.bounds.height, 1), { before: pushed.bounds, after: groupPushed });
+  await page.evaluate('document.getElementById("undo").click()');
+  await wait(300);
+  check('undo restores the 3D face set', (await page.evaluate('window.__opendle.selection()'))?.count === 6,
+    await page.evaluate('window.__opendle.selection()'));
+  await ctrlA();
+  check('Ctrl+A clears 3D face selection without deselecting the brush',
+    (await page.evaluate('window.__opendle.selection()'))?.kind === 'brush',
+    await page.evaluate('window.__opendle.selection()'));
+  check('cleared 3D faces are no longer highlighted',
+    await page.evaluate('document.querySelector("#scene-3d").dataset.brushSelectedFaces') === '0',
+    await page.evaluate('document.querySelector("#scene-3d").dataset.brushSelectedFaces'));
+  await page.press(facePick.x, facePick.y);
+  await page.release(facePick.x, facePick.y);
+  await wait(200);
 
   // ---------- Face mode shows an arrow on every face, and an arrow drags the face it stands on.
   //
@@ -192,8 +247,8 @@ export async function run({ page }) {
   check('face mode puts an arrow on every face', arrows === '6', arrows);
   const arrowBefore = (await brushes())[0].bounds;
   // The arrow on the face that points at the camera: its shaft starts where the face does.
-  const arrowPick = await screen(front.centroid[0] + front.normal[0] * 40,
-    front.centroid[1] + front.normal[1] * 40, front.centroid[2] + front.normal[2] * 40);
+  const arrowPick = await screen(frontAfter.centroid[0] + frontAfter.normal[0] * 40,
+    frontAfter.centroid[1] + frontAfter.normal[1] * 40, frontAfter.centroid[2] + frontAfter.normal[2] * 40);
   await page.drag(arrowPick, { x: arrowPick.x + (dx / length) * 48, y: arrowPick.y + (dy / length) * 48 }, { steps: 10 });
   await wait(420);
   const arrowAfter = (await brushes())[0];
@@ -285,6 +340,25 @@ export async function run({ page }) {
   const firstOnCanvas = await onCanvas(centre(first)), secondOnCanvas = await onCanvas(centre(second));
   check('both brushes are on screen where the scenario clicks', firstOnCanvas.inside && secondOnCanvas.inside,
     { canvasRect, firstOnCanvas, secondOnCanvas, view: (await state()).view });
+  const beforeCancel = await brushes();
+  await page.press(firstOnCanvas.x, firstOnCanvas.y);
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: Math.round(firstOnCanvas.x + 64),
+    y: Math.round(firstOnCanvas.y), button: 'left', buttons: 1 });
+  await page.key('Escape');
+  await page.release(firstOnCanvas.x + 64, firstOnCanvas.y);
+  await wait(180);
+  check('Escape cancels a 2D brush move', JSON.stringify(await brushes()) === JSON.stringify(beforeCancel));
+
+  await page.evaluate('window.__opendle.tool("room")');
+  const cancelStart = await screen(180, 80), cancelEnd = await screen(260, 160);
+  await page.press(cancelStart.x, cancelStart.y);
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: Math.round(cancelEnd.x),
+    y: Math.round(cancelEnd.y), button: 'left', buttons: 1 });
+  await page.key('Escape');
+  await page.release(cancelEnd.x, cancelEnd.y);
+  await wait(180);
+  check('Escape cancels drawing a brush', (await state()).brushes === 3);
+  await page.evaluate('window.__opendle.tool("select")');
   // The brush drawn last is still selected, so the set is cleared first: an empty click starts a
   // marquee over nothing, which is how a mapper deselects.
   await page.press(canvasRect.x + 24, canvasRect.y + canvasRect.h - 24);
@@ -304,6 +378,26 @@ export async function run({ page }) {
   await ctrlClick(secondOnCanvas);
   set = await selectionOf();
   check('and it can be added back', set?.count === 2, set);
+
+  // Shift-click toggles components, and a Shift-marquee extends the existing brush set.
+  await ctrlClick(secondOnCanvas);
+  const shiftClick = async point => {
+    const x = Math.round(point.x), y = Math.round(point.y), modifiers = 8;
+    await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1, modifiers });
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1, modifiers });
+  };
+  await shiftClick(secondOnCanvas);
+  check('Shift+click adds a brush', (await selectionOf())?.count === 2, await selectionOf());
+  await shiftClick(secondOnCanvas);
+  const boxStart = await screen(-240, -180), boxEnd = await screen(-112, -48);
+  const boxEvent = (type, point, buttons) => page.send('Input.dispatchMouseEvent', {
+    type, x: Math.round(point.x), y: Math.round(point.y), button: 'left', buttons, clickCount: 1, modifiers: 8,
+  });
+  await boxEvent('mousePressed', boxStart, 1);
+  await boxEvent('mouseMoved', boxEnd, 1);
+  await boxEvent('mouseReleased', boxEnd, 0);
+  await wait(180);
+  check('Shift+marquee extends the brush selection', (await selectionOf())?.count === 2, await selectionOf());
 
   // The menu offers the merge for the set it can see, and merging leaves one brush.
   const firstScreen = await screen(centre(first).x, centre(first).y);
@@ -400,6 +494,26 @@ export async function run({ page }) {
   await wait(300);
   set = await selectionOf();
   check('a marquee selects both brushes', set?.kind === 'brush' && set.count === 2, set);
+
+  const boxedBrushes = await brushes();
+  await ctrlClick(await screen(centre(boxedBrushes[0]).x, centre(boxedBrushes[0]).y));
+  await ctrlClick(await screen(centre(boxedBrushes[1]).x, centre(boxedBrushes[1]).y));
+  check('the selection is clear before the Front-view marquee', (await selectionOf()) === null, await selectionOf());
+  await page.evaluate('window.__opendle.projection("xz")');
+  await wait(150);
+  const frontBoxStart = await screen(-352, 0, -32), frontBoxEnd = await screen(-192, 0, 160);
+  await boxEvent('mousePressed', frontBoxStart, 1);
+  await boxEvent('mouseMoved', frontBoxEnd, 1);
+  await boxEvent('mouseReleased', frontBoxEnd, 0);
+  await wait(180);
+  check('a Front-view marquee selects the brush in its projected bounds',
+    (await selectionOf())?.count === 1, await selectionOf());
+  const frontAddStart = await screen(-32, 0, -32), frontAddEnd = await screen(128, 0, 160);
+  await boxEvent('mousePressed', frontAddStart, 1);
+  await boxEvent('mouseMoved', frontAddEnd, 1);
+  await boxEvent('mouseReleased', frontAddEnd, 0);
+  await wait(180);
+  check('Shift+marquee extends the selection in Front view', (await selectionOf())?.count === 2, await selectionOf());
 
   // Delete means the set, not the one brush whose arrows are showing.
   await page.evaluate('window.__opendle.ui.press("Delete")');

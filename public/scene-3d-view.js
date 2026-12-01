@@ -178,7 +178,7 @@ export async function createScene3dView(canvas) {
   // Joint links: a dashed line through the anchor plus a marker where it pivots.
   const joints = new THREE.Group();
   world.add(joints);
-  let assetsById = new Map(), entities = [], selectionId = null, disposed = false;
+  let assetsById = new Map(), entities = [], selectionId = null, selectedIds = new Set(), disposed = false;
   // The actor table decides how a class is drawn, not its artwork: a Spectre uses the Demon's
   // frames and is still a ghost.
   let actorLookup = null;
@@ -345,7 +345,7 @@ export async function createScene3dView(canvas) {
             // Emissive is the selection tint, so remember what to restore it to.
             if (material.emissive) {
               material.userData.baseEmissive = material.emissive.getHex();
-              material.emissive.setHex(entity.id === selectionId ? 0x4a4230 : 0);
+              material.emissive.setHex(selectedIds.has(entity.id) ? 0x4a4230 : 0);
             }
             return withShader(material, entity);
           });
@@ -464,12 +464,35 @@ export async function createScene3dView(canvas) {
     for (let node = object; node; node = node.parent) if (node.userData.entityId) return node.userData.entityId;
     return null;
   }
+  function nodeScreenBounds() {
+    const rect = canvas.getBoundingClientRect();
+    camera.updateMatrixWorld();
+    scene.updateMatrixWorld();
+    const result = [];
+    for (const [id, group] of groups) {
+      const box = new THREE.Box3().setFromObject(group);
+      if (box.isEmpty()) continue;
+      const points = [];
+      for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y])
+        for (const z of [box.min.z, box.max.z]) {
+          const point = new THREE.Vector3(x, y, z).project(camera);
+          if (point.z < -1 || point.z > 1) continue;
+          points.push({ x: (point.x + 1) * rect.width / 2, y: (1 - point.y) * rect.height / 2 });
+        }
+      if (!points.length) continue;
+      result.push({ id, left: Math.min(...points.map(point => point.x)), right: Math.max(...points.map(point => point.x)),
+        top: Math.min(...points.map(point => point.y)), bottom: Math.max(...points.map(point => point.y)) });
+    }
+    return result;
+  }
 
   /** Frames the selected node, padded so the box does not sit inside its faces. */
   function outlineSelection() {
-    const group = selectionId ? groups.get(selectionId) : null;
-    if (!group) { selectionOutline.visible = false; return; }
-    const box = new THREE.Box3().setFromObject(group);
+    const box = new THREE.Box3();
+    for (const id of selectedIds) {
+      const group = groups.get(id);
+      if (group) box.union(new THREE.Box3().setFromObject(group));
+    }
     if (box.isEmpty()) { selectionOutline.visible = false; return; }
     const padding = Math.max(2, Math.min(24, box.getSize(new THREE.Vector3()).length() * 0.02));
     selectionOutline.box.copy(box.expandByScalar(padding));
@@ -479,7 +502,7 @@ export async function createScene3dView(canvas) {
   function highlight() {
     outlineSelection();
     for (const [id, group] of groups) {
-      const selected = id === selectionId;
+      const selected = selectedIds.has(id);
       group.traverse(node => {
         const list = node.material ? (Array.isArray(node.material) ? node.material : [node.material]) : [];
         for (const material of list) {
@@ -694,6 +717,7 @@ export async function createScene3dView(canvas) {
     canvas.dataset.placeholders = String(boxes);
     canvas.dataset.failed = String(failed);
     canvas.dataset.selection = selectionId || '';
+    canvas.dataset.selectionCount = String(selectedIds.size);
   }
 
   function pointerRay(clientX, clientY) {
@@ -771,9 +795,11 @@ export async function createScene3dView(canvas) {
     if (group) group.position.set(x, y, group.position.z);
   }
 
-  function select(id) {
-    if (id === selectionId) return;
+  function select(id, ids = id ? [id] : []) {
+    const next = new Set(ids);
+    if (id === selectionId && next.size === selectedIds.size && [...next].every(value => selectedIds.has(value))) return;
     selectionId = id;
+    selectedIds = next;
     highlight();
     updateGizmo();
     report();
@@ -799,6 +825,6 @@ export async function createScene3dView(canvas) {
     renderer.dispose();
   }
 
-  return { scene, camera, renderer, setScene, render, resize, pickNode, groundPoint, aimCamera, setNodePosition, select, dispose,
+  return { scene, camera, renderer, setScene, render, resize, pickNode, nodeScreenBounds, groundPoint, aimCamera, setNodePosition, select, dispose,
     setTool(value) { tool = value; updateGizmo(); }, hitHandle, beginTransform, transformDelta, setActive };
 }

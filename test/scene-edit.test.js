@@ -101,6 +101,27 @@ test('live drags measure sector and object changes from the drag baseline', () =
   validateProject(project);
 });
 
+test('sector groups move by the primary surface offset without drifting or snapping relative heights', () => {
+  const project = createProject();
+  addRoom(project, { x: 512, y: -128, width: 256, depth: 256 });
+  const [first, second] = project.map.sectors;
+  second.floorHeight = 7;
+  const baseline = structuredClone(project);
+  const selection = { kind: 'sector', id: first.id, surface: 'floorHeight', group: [first.id, second.id] };
+  for (const z of [20, 35, 35]) {
+    dragSelection(project, baseline, selection, 'move', delta({ z }), 16);
+    const shift = Math.round(z / 16) * 16;
+    assert.deepEqual([first.floorHeight, second.floorHeight], [shift, 7 + shift]);
+  }
+  const before = project.map.sectors.map(sector => sector.floorHeight);
+  assert.throws(() => dragSelection(project, baseline, { ...selection, group: [second.id, 'missing'] },
+    'move', delta({ z: 16 }), 16), /selected sector/);
+  assert.deepEqual(project.map.sectors.map(sector => sector.floorHeight), before);
+  transformSelection(project, { ...selection, surface: 'ceilingHeight' }, 'move', delta({ z: 16 }), 16);
+  assert.deepEqual(project.map.sectors.map(sector => sector.ceilingHeight), [144, 144]);
+  validateProject(project);
+});
+
 test('live drags refuse to invent selections that the baseline never had', () => {
   const project = createProject(), baseline = structuredClone(project);
   assert.throws(() => dragSelection(project, baseline, { kind: 'vertex', id: 'v_missing' }, 'move', { x: 16, y: 0, z: 0 }, 16),

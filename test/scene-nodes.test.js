@@ -15,7 +15,8 @@ test('node-editor pointer previews honor Alt movement precision and absolute 45-
   const baseline = newScene('Precision'), root = createSceneNode(baseline, 'box', { x: 3, y: 5, angle: 17 });
   let delta = { x: .125, y: 0 };
   const context = {
-    structuredClone, transformSceneNodes, rotationDetent, GRID: 32, previewScene: null,
+    structuredClone, transformSceneNodes, sceneNodeDimensions, rotationDetent, GRID: 32, previewScene: null,
+    dom: { transformReadout: { hidden: true, textContent: '' } },
     state: { snap: true, view3d: true }, view3d: { transformDelta: () => ({ ...delta }) },
     sync3d() {}, draw() {}, cancelTransform() { throw new Error('Unexpected transform cancellation'); },
     callbacks: { status(message) { throw new Error(message); } },
@@ -25,6 +26,8 @@ test('node-editor pointer previews honor Alt movement precision and absolute 45-
   const preview = () => runInNewContext(`${source.slice(start, end)}\npreviewTransform(event, drag);`, context);
   preview();
   assert.equal(context.previewScene.entities[0].x, 3.125);
+  assert.equal(context.dom.transformReadout.hidden, false);
+  assert.equal(context.dom.transformReadout.textContent, 'Position 3.13, 5, 0');
   context.event.altKey = false; preview();
   assert.equal(context.previewScene.entities[0].x, 0, 'releasing Alt immediately restores grid snapping');
   context.drag.mode = 'rotate'; delta = { axis: 'z', angle: 26 }; preview();
@@ -94,6 +97,20 @@ test('node translation snaps changed axes only and previews never accumulate', (
   assert.deepEqual([root.x, root.y, root.elevation], [64, 25, 64]);
   assert.deepEqual(other, baseline.entities[2]);
   assert.equal(baseline.entities[0].x, 17);
+});
+
+test('multi-node transforms include selected branches only once and share the primary pivot', () => {
+  const { scene, root, child, other, baseline } = branch();
+  const selected = [root.id, child.id, other.id];
+  transformSceneNodes(scene, baseline, root.id, 'move', { x: 16 }, 0, selected);
+  assert.equal(root.x, baseline.entities[0].x + 16);
+  assert.equal(child.x, baseline.entities[1].x + 16);
+  assert.equal(other.x, baseline.entities[2].x + 16);
+  transformSceneNodes(scene, baseline, root.id, 'scale', { scale: 2 }, 0, selected);
+  assert.equal(child.x, root.x + (baseline.entities[1].x - root.x) * 2);
+  assert.equal(other.x, root.x + (baseline.entities[2].x - root.x) * 2);
+  assert.throws(() => transformSceneNodes(scene, baseline, root.id, 'form', { axis: 'x', amount: 8 }, 0, selected),
+    /one node/);
 });
 
 test('scene yaw and uniform scale carry child positions and visual dimensions', () => {

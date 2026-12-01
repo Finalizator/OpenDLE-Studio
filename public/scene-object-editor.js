@@ -39,6 +39,7 @@ export function createSceneObjectEditor({ callbacks }) {
   const state = {
     sceneId: null,
     selection: null,
+    selectedIds: new Set(),
     filter: '',
     propertyFilter: '',
     collapsed: new Set(),
@@ -113,22 +114,47 @@ export function createSceneObjectEditor({ callbacks }) {
    * in place keeps the highlight instant and the drag alive, and the rest of the editor (inspector,
    * 3D view, canvas) still follows.
    */
-  function select(id, { rebuildTree = true } = {}) {
+  function select(id, { rebuildTree = true, additive = false, keepSet = false } = {}) {
     if (state.drag?.kind === 'transform') cancelTransform();
-    state.selection = id;
-    if (id && id !== state.sceneId) revealInTree(id);
+    if (additive && id && id !== state.sceneId) {
+      if (state.selectedIds.has(id)) state.selectedIds.delete(id); else state.selectedIds.add(id);
+      state.selection = state.selectedIds.has(id) ? id : [...state.selectedIds].at(-1) || state.sceneId;
+    } else {
+      state.selection = id;
+      if (!keepSet || !state.selectedIds.has(id)) state.selectedIds = new Set(id && id !== state.sceneId ? [id] : []);
+    }
+    if (state.selection && state.selection !== state.sceneId) revealInTree(state.selection);
     if (rebuildTree) renderTree();
     else markSelectedRows();
     renderInspector();
     syncNodeFileButtons();
-    view3d?.select(id);
+    view3d?.select(state.selection, [...state.selectedIds]);
     draw();
+  }
+  function setNodeSelection(ids, primary = null) {
+    const current = scene();
+    state.selectedIds = new Set(ids);
+    state.selection = primary && state.selectedIds.has(primary) ? primary : ids[0] || current?.id || null;
+    renderTree();
+    renderInspector();
+    syncNodeFileButtons();
+    view3d?.select(state.selection, [...state.selectedIds]);
+    draw();
+  }
+  function selectNodeSet(invert = false) {
+    const current = scene();
+    if (!current) return;
+    const all = current.entities.map(entity => entity.id);
+    const selected = state.selectedIds;
+    const ids = invert ? all.filter(id => !selected.has(id))
+      : all.every(id => selected.has(id)) ? [] : all;
+    setNodeSelection(ids, state.selection);
   }
 
   /** The selection classes of the rows already on screen, without replacing them. */
   function markSelectedRows() {
     for (const row of dom.tree?.querySelectorAll('.node-row') || []) {
-      const on = row.dataset.nodeId === state.selection;
+      const on = row.dataset.nodeId === state.selection || state.selectedIds.has(row.dataset.nodeId);
       row.classList.toggle('selected', on);
       row.setAttribute('aria-selected', String(on));
     }
@@ -137,7 +163,7 @@ export function createSceneObjectEditor({ callbacks }) {
   /** Saving a `.node` file needs a node; importing only needs an open scene. */
   function syncNodeFileButtons() {
     const current = scene();
-    const hasNode = Boolean(current && state.selection);
+    const hasNode = Boolean(current && state.selection && state.selectedIds.size <= 1);
     if (dom.saveNode) { dom.saveNode.disabled = !hasNode; dom.saveNode.title = hasNode
       ? state.selection === current.id
         ? 'Save the whole scene, wrapped in one group, as a .node file you can import elsewhere'
@@ -268,9 +294,9 @@ export function createSceneObjectEditor({ callbacks }) {
         row.dataset.depth = String(depth);
         row.setAttribute('role', 'treeitem');
         row.setAttribute('aria-level', String(depth + 2));
-        row.setAttribute('aria-selected', String(state.selection === entity.id));
+        row.setAttribute('aria-selected', String(state.selectedIds.has(entity.id)));
         row.setAttribute('aria-expanded', String(!collapsed));
-        row.classList.toggle('selected', state.selection === entity.id);
+        row.classList.toggle('selected', state.selectedIds.has(entity.id));
         row.classList.toggle('dimmed', Boolean(state.filter) && !matchesFilter(entity));
         row.classList.add(`node-depth-${Math.min(depth, 8)}`);
         row.tabIndex = -1;
@@ -298,9 +324,14 @@ export function createSceneObjectEditor({ callbacks }) {
         row.addEventListener('mousedown', event => {
           if (event.button !== 0) return;
           event.stopPropagation();
-          select(entity.id, { rebuildTree: false });
+          select(entity.id, { rebuildTree: false, additive: event.ctrlKey || event.metaKey || event.shiftKey });
         });
         row.addEventListener('dragstart', dragEvent => {
+          if (state.selectedIds.size > 1) {
+            dragEvent.preventDefault();
+            callbacks.status('Select one node to reparent or reorder it', true);
+            return;
+          }
           state.treeDrag = entity.id;
           dragEvent.dataTransfer?.setData('text/plain', entity.id);
           if (dragEvent.dataTransfer) dragEvent.dataTransfer.effectAllowed = 'move';
@@ -537,6 +568,10 @@ export function createSceneObjectEditor({ callbacks }) {
     if (!current) return;
     const id = state.selection;
     const isRoot = !id || id === current.id;
+    if (state.selectedIds.size > 1 && ['add', 'save-node', 'duplicate', 'up', 'down', 'rename', 'delete'].includes(tool)) {
+      callbacks.status('Select one node for this action', true);
+      return;
+    }
     const title = name => (name || '').trim() || 'Node';
     try {
       switch (tool) {
@@ -763,6 +798,8 @@ export function createSceneObjectEditor({ callbacks }) {
       name.setAttribute('aria-label', 'Node name');
       dom.head.append(name);
       dom.head.append(el('span', isRoot ? 'Scene' : sceneNodeLabel(target), 'scene-inspector-type'));
+      if (state.selectedIds.size > 1) dom.head.append(el('p',
+        `${state.selectedIds.size} nodes selected. Transforms affect the set; other properties edit the primary node.`, 'muted'));
       const events = isRoot ? (current.events || []).length
         : (current.events || []).filter(event => event.ownerId === target.id).length;
       const link = el('button', `${events} event${events === 1 ? '' : 's'}`, 'scene-inspector-events');
@@ -793,7 +830,7 @@ export function createSceneObjectEditor({ callbacks }) {
     const positionX = isRoot ? current.origin?.x ?? 0 : target.x;
     const positionY = isRoot ? current.origin?.y ?? 0 : target.y;
     const transform = (mode, delta) => {
-      try { editScene(next => transformSceneNodes(next, current, target.id, mode, delta), 'Node transform updated'); }
+      try { editScene(next => transformSceneNodes(next, current, target.id, mode, delta, 0, [...state.selectedIds]), 'Node transform updated'); }
       catch (error) { callbacks.status(error.message, true); }
     };
     const setPosition = (axis, value) => isRoot
@@ -1528,7 +1565,7 @@ export function createSceneObjectEditor({ callbacks }) {
     view3dSignature = signature;
     view3d.setScene(current.entities, callbacks.assets() || [], current.joints || [],
       callbacks.shaders?.() || [], callbacks.actors?.() || []);
-    view3d.select(state.selection);
+    view3d.select(state.selection, [...state.selectedIds]);
     view3d.setTool(state.tool);
     render3d();
   }
@@ -1587,6 +1624,15 @@ export function createSceneObjectEditor({ callbacks }) {
   function draw() {
     const canvas = dom.canvas;
     if (!canvas) return;
+    const overlay = document.getElementById('scene-marquee');
+    const marquee = state.view3d && state.drag?.kind === 'marquee' ? state.drag : null;
+    overlay.hidden = !marquee;
+    if (marquee) {
+      overlay.style.left = `${Math.min(marquee.start.x, marquee.end.x)}px`;
+      overlay.style.top = `${Math.min(marquee.start.y, marquee.end.y)}px`;
+      overlay.style.width = `${Math.abs(marquee.end.x - marquee.start.x)}px`;
+      overlay.style.height = `${Math.abs(marquee.end.y - marquee.start.y)}px`;
+    }
     const ratio = Math.min(2, globalThis.devicePixelRatio || 1);
     const width = canvas.clientWidth, height = canvas.clientHeight;
     if (!width || !height) return;
@@ -1673,8 +1719,8 @@ export function createSceneObjectEditor({ callbacks }) {
       ctx.fillStyle = '#78d6ff';
       ctx.beginPath(); ctx.arc(anchor.x, anchor.y, 3, 0, Math.PI * 2); ctx.fill();
     }
-    const selected = selectedObject();
     for (const entity of current.entities) {
+      const selected = state.selectedIds.has(entity.id);
       const point = sceneToScreen(entity);
       if (point.x < -size || point.y < -size || point.x > width + size || point.y > height + size) continue;
       const picture = artworkImage(artworkOf(entity)?.src);
@@ -1690,8 +1736,8 @@ export function createSceneObjectEditor({ callbacks }) {
         ctx.fillStyle = entity.panel.color || '#d7e8f2';
         ctx.fillRect(-panelWidth / 2, -panelDepth / 2, panelWidth, panelDepth);
         ctx.globalAlpha = 1;
-        ctx.strokeStyle = selected?.id === entity.id ? '#ffffff' : 'rgba(215,232,242,.7)';
-        ctx.lineWidth = selected?.id === entity.id ? 2 : 1;
+        ctx.strokeStyle = selected ? '#ffffff' : 'rgba(215,232,242,.7)';
+        ctx.lineWidth = selected ? 2 : 1;
         ctx.strokeRect(-panelWidth / 2, -panelDepth / 2, panelWidth, panelDepth);
         ctx.restore();
       } else if (entity.mesh || entity.spritePlane || entity.projector || entity.terminal) {
@@ -1700,8 +1746,8 @@ export function createSceneObjectEditor({ callbacks }) {
         ctx.save(); ctx.translate(point.x, point.y); ctx.rotate((entity.angle || 0) * Math.PI / 180);
         ctx.fillStyle = entity.mesh?.color || entity.terminal?.background || '#567ba2';
         ctx.fillRect(-width / 2, -depth / 2, width, depth);
-        ctx.strokeStyle = selected?.id === entity.id ? '#fff' : '#a9c5e0';
-        ctx.lineWidth = selected?.id === entity.id ? 2 : 1;
+        ctx.strokeStyle = selected ? '#fff' : '#a9c5e0';
+        ctx.lineWidth = selected ? 2 : 1;
         ctx.strokeRect(-width / 2, -depth / 2, width, depth);
         ctx.restore();
       } else if (picture) {
@@ -1711,13 +1757,13 @@ export function createSceneObjectEditor({ callbacks }) {
         ctx.globalAlpha = .95;
         ctx.drawImage(picture, point.x - drawnWidth / 2, point.y - drawnHeight / 2, drawnWidth, drawnHeight);
         ctx.globalAlpha = 1;
-        ctx.strokeStyle = selected?.id === entity.id ? '#ffffff' : 'rgba(20,20,20,.65)';
-        ctx.lineWidth = selected?.id === entity.id ? 2 : 1;
+        ctx.strokeStyle = selected ? '#ffffff' : 'rgba(20,20,20,.65)';
+        ctx.lineWidth = selected ? 2 : 1;
         ctx.strokeRect(point.x - drawnWidth / 2, point.y - drawnHeight / 2, drawnWidth, drawnHeight);
       } else {
         ctx.fillStyle = `${entityColors[entity.type] || '#a6a4bc'}cc`;
-        ctx.strokeStyle = selected?.id === entity.id ? '#ffffff' : '#1b1c20';
-        ctx.lineWidth = selected?.id === entity.id ? 2 : 1;
+        ctx.strokeStyle = selected ? '#ffffff' : '#1b1c20';
+        ctx.lineWidth = selected ? 2 : 1;
         ctx.beginPath();
         if (entity.type === 'light') {
           ctx.arc(point.x, point.y, size / 2, 0, Math.PI * 2);
@@ -1733,8 +1779,8 @@ export function createSceneObjectEditor({ callbacks }) {
       ctx.moveTo(point.x, point.y);
       ctx.lineTo(point.x + Math.cos(angle) * size, point.y + Math.sin(angle) * size);
       ctx.stroke();
-      if (zoom > .55 || selected?.id === entity.id) {
-        ctx.fillStyle = selected?.id === entity.id ? '#ffffff' : '#c9ccd4';
+      if (zoom > .55 || selected) {
+        ctx.fillStyle = selected ? '#ffffff' : '#c9ccd4';
         ctx.font = '11px "Segoe UI", system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(entity.name, point.x, point.y - size / 2 - 4, Math.max(60, 140 * zoom));
@@ -1748,6 +1794,14 @@ export function createSceneObjectEditor({ callbacks }) {
       }
     }
     drawTransformHandles();
+    if (state.drag?.kind === 'marquee') {
+      const { start, end } = state.drag;
+      ctx.fillStyle = 'rgba(126, 181, 222, .18)';
+      ctx.strokeStyle = '#7fe6ff';
+      ctx.lineWidth = 1;
+      ctx.fillRect(start.x, start.y, end.x - start.x, end.y - start.y);
+      ctx.strokeRect(start.x, start.y, end.x - start.x, end.y - start.y);
+    }
   }
 
   function empty(show) {
@@ -1839,13 +1893,45 @@ export function createSceneObjectEditor({ callbacks }) {
   function cancelTransform() {
     if (state.drag?.kind !== 'transform') return;
     state.drag = null; previewScene = null;
+    if (dom.transformReadout) dom.transformReadout.hidden = true;
     sync3d(true); renderInspector(); draw();
+  }
+  function cancelMarquee() {
+    if (!['pendingMarquee', 'marquee'].includes(state.drag?.kind)) return;
+    const { previous, primary } = state.drag;
+    state.drag = null;
+    setNodeSelection(previous, primary);
+  }
+
+  function nodeBounds2d(entity) {
+    const point = sceneToScreen(entity), { zoom } = view();
+    let width, depth, angle = 0;
+    if (entity.panel) {
+      width = Math.max(4, entity.panel.width * zoom);
+      depth = Math.max(3, (entity.panel.thickness || 2) * zoom);
+      angle = (Number(entity.angle) || 0) * Math.PI / 180;
+    } else if (entity.mesh || entity.spritePlane || entity.projector || entity.terminal) {
+      const volume = sceneNodeDimensions(entity);
+      width = Math.max(6, volume.width * zoom);
+      depth = Math.max(6, volume.depth * zoom);
+      angle = (Number(entity.angle) || 0) * Math.PI / 180;
+    } else if (artworkImage(artworkOf(entity)?.src)) {
+      const art = artworkOf(entity);
+      width = Math.max(6, art.width * zoom);
+      depth = Math.max(6, art.height * zoom);
+    } else {
+      width = depth = Math.max(12, GRID * zoom * .8);
+    }
+    const halfWidth = (Math.abs(Math.cos(angle)) * width + Math.abs(Math.sin(angle)) * depth) / 2;
+    const halfDepth = (Math.abs(Math.sin(angle)) * width + Math.abs(Math.cos(angle)) * depth) / 2;
+    return { id: entity.id, left: point.x - halfWidth, right: point.x + halfWidth,
+      top: point.y - halfDepth, bottom: point.y + halfDepth };
   }
 
   function beginNodeTransform(event, id, handle) {
     const baseline = structuredClone(scene()), node = baseline.entities.find(item => item.id === id);
     const centre = sceneToScreen(node);
-    state.drag = { kind: 'transform', id, mode: state.tool, baseline, handle,
+    state.drag = { kind: 'transform', id, ids: [...state.selectedIds], mode: state.tool, baseline, handle,
       moved: false, startX: event.clientX, startY: event.clientY,
       centre: { x: centre.x + activeCanvas().getBoundingClientRect().left,
         y: centre.y + activeCanvas().getBoundingClientRect().top },
@@ -1885,9 +1971,22 @@ export function createSceneObjectEditor({ callbacks }) {
     }
     const draft = structuredClone(drag.baseline);
     try { transformSceneNodes(draft, drag.baseline, drag.id, drag.mode, delta,
-      state.snap && !event.ctrlKey && !(drag.mode === 'move' && event.altKey) ? GRID : 0); }
+      state.snap && !event.ctrlKey && !(drag.mode === 'move' && event.altKey) ? GRID : 0, drag.ids); }
     catch (error) { cancelTransform(); callbacks.status(error.message, true); return; }
     previewScene = draft;
+    const node = draft.entities.find(item => item.id === drag.id);
+    if (node && dom.transformReadout) {
+      const number = value => Math.round(value * 100) / 100;
+      const dimensions = sceneNodeDimensions(node);
+      dom.transformReadout.textContent = drag.mode === 'rotate'
+        ? `Rotate ${number(delta.angle || 0)}°`
+        : drag.mode === 'move'
+          ? `Position ${number(node.x)}, ${number(node.y)}, ${number(node.z ?? node.elevation ?? 0)}`
+          : dimensions
+            ? `Size ${number(dimensions.width)} × ${number(dimensions.depth)} × ${number(dimensions.height)}`
+            : `Scale ${number((delta.scale ?? 1) * 100)}%`;
+      dom.transformReadout.hidden = false;
+    }
     sync3d(); draw();
   }
 
@@ -1914,6 +2013,14 @@ export function createSceneObjectEditor({ callbacks }) {
       const current = scene();
       if (!current) return;
       canvas.focus();
+      if (event.button === 0 && (event.ctrlKey || event.metaKey)) {
+        if (state.view3d && !view3d) { callbacks.status('The 3D scene is still loading', true); return; }
+        const point = localPoint(event);
+        state.drag = { kind: 'pendingMarquee', start: point, end: point, hit: pickAt(event)?.id || null,
+          additive: event.shiftKey, previous: [...state.selectedIds], primary: state.selection, bounds: null };
+        canvas.setPointerCapture(event.pointerId);
+        return;
+      }
       if (event.button === 0 && (!event.altKey || state.view3d && state.tool === 'move')) {
         const handle = state.view3d ? view3d?.hitHandle(event.clientX, event.clientY) : blueprintHandle(event);
         if (handle && selectedObject()) {
@@ -1944,7 +2051,9 @@ export function createSceneObjectEditor({ callbacks }) {
               yaw: state.orbitYaw, pitch: state.orbitPitch, distance: state.orbitDistance, moved: false };
         canvas.setPointerCapture(event.pointerId);
         if (hit) {
-          select(hit.id);
+          const additive = event.ctrlKey || event.metaKey || event.shiftKey;
+          select(hit.id, { additive, keepSet: true });
+          if (additive) return;
           if (state.tool !== 'select') beginNodeTransform(event, hit.id, null);
         }
         return;
@@ -1960,9 +2069,10 @@ export function createSceneObjectEditor({ callbacks }) {
         return;
       }
       const hit = pickAt(event);
-      if (event.shiftKey && event.detail === 0) return;
       if (!hit) { select(current.id); return; }
-      select(hit.id);
+      const additive = event.ctrlKey || event.metaKey || event.shiftKey;
+      select(hit.id, { additive, keepSet: true });
+      if (additive) return;
       if (state.tool === 'select') return;
       beginNodeTransform(event, hit.id, null);
       canvas.setPointerCapture(event.pointerId);
@@ -1970,6 +2080,23 @@ export function createSceneObjectEditor({ callbacks }) {
     canvas.addEventListener('pointermove', event => {
       const drag = state.drag;
       if (!drag) { if (state.view3d) view3d?.hitHandle(event.clientX, event.clientY); return; }
+      if (drag.kind === 'pendingMarquee' || drag.kind === 'marquee') {
+        const point = localPoint(event);
+        if (drag.kind === 'pendingMarquee' && Math.hypot(point.x - drag.start.x, point.y - drag.start.y) < 40) return;
+        drag.kind = 'marquee';
+        drag.end = point;
+        if (!drag.bounds) drag.bounds = state.view3d ? view3d.nodeScreenBounds() : scene().entities.map(nodeBounds2d);
+        const left = Math.min(drag.start.x, point.x), right = Math.max(drag.start.x, point.x);
+        const top = Math.min(drag.start.y, point.y), bottom = Math.max(drag.start.y, point.y);
+        const hits = drag.bounds.filter(box => box.right >= left && box.left <= right
+          && box.bottom >= top && box.top <= bottom).map(box => box.id);
+        state.selectedIds = new Set(drag.additive ? [...drag.previous, ...hits] : hits);
+        state.selection = state.selectedIds.has(drag.primary) ? drag.primary : [...state.selectedIds][0] || scene().id;
+        markSelectedRows();
+        view3d?.select(state.selection, [...state.selectedIds]);
+        draw();
+        return;
+      }
       if (drag.kind === 'transform') { previewTransform(event, drag); return; }
       if (drag.kind === 'menu') {
         if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= 3) drag.moved = true;
@@ -2006,7 +2133,16 @@ export function createSceneObjectEditor({ callbacks }) {
       const drag = state.drag;
       state.drag = null;
       state.keys.clear();
+      if (dom.transformReadout) dom.transformReadout.hidden = true;
       if (!drag) return;
+      if (drag.kind === 'pendingMarquee') {
+        if (drag.hit) select(drag.hit, { additive: true });
+        return;
+      }
+      if (drag.kind === 'marquee') {
+        setNodeSelection([...state.selectedIds], state.selection);
+        return;
+      }
       if ((drag.kind === 'menu' || drag.kind === 'dolly' || drag.kind === 'look') && !drag.moved) { canvasMenu(event); return; }
       if ((drag.kind === 'none' || drag.kind === 'orbit') && !drag.moved) { select(scene()?.id); return; }
       if (drag.kind !== 'transform') return;
@@ -2015,14 +2151,14 @@ export function createSceneObjectEditor({ callbacks }) {
       if (!drag.moved || !draft || JSON.stringify(draft.entities) === JSON.stringify(drag.baseline.entities)) { sync3d(true); draw(); return; }
       try {
         editScene(next => {
-          const ids = new Set(sceneSubtree(next, drag.id).map(node => node.id));
+          const ids = new Set(drag.ids.flatMap(id => sceneSubtree(next, id).map(node => node.id)));
           next.entities = next.entities.map(node => ids.has(node.id) ? structuredClone(draft.entities.find(item => item.id === node.id)) : node);
           next.joints = structuredClone(draft.joints || []);
         }, `Node ${drag.mode} updated`);
       } catch (error) { callbacks.status(error.message, true); sync3d(true); draw(); }
     };
     canvas.addEventListener('pointerup', finish);
-    canvas.addEventListener('pointercancel', () => { cancelTransform(); state.drag = null; });
+    canvas.addEventListener('pointercancel', () => { cancelTransform(); cancelMarquee(); state.drag = null; });
     canvas.addEventListener('contextmenu', event => event.preventDefault());
     canvas.addEventListener('wheel', event => {
       event.preventDefault();
@@ -2079,6 +2215,16 @@ export function createSceneObjectEditor({ callbacks }) {
     for (const canvas of [dom.canvas, dom.canvas3d]) {
       if (!canvas) continue;
       canvas.addEventListener('keydown', keyEvent => {
+        if ((keyEvent.key === 'Escape' || (keyEvent.ctrlKey || keyEvent.metaKey) && keyEvent.key.toLowerCase() === 'z')
+          && ['pendingMarquee', 'marquee'].includes(state.drag?.kind)) {
+          keyEvent.preventDefault(); keyEvent.stopPropagation(); cancelMarquee(); return;
+        }
+        if ((keyEvent.ctrlKey || keyEvent.metaKey) && !keyEvent.shiftKey
+          && ['a', 'i'].includes(keyEvent.key.toLowerCase())) {
+          keyEvent.preventDefault(); keyEvent.stopPropagation();
+          selectNodeSet(keyEvent.key.toLowerCase() === 'i');
+          return;
+        }
         if (keyEvent.key === 'Escape' || ((keyEvent.ctrlKey || keyEvent.metaKey) && keyEvent.key.toLowerCase() === 'z' && state.drag?.kind === 'transform')) {
           keyEvent.preventDefault(); keyEvent.stopPropagation(); cancelTransform(); return;
         }
@@ -2092,9 +2238,9 @@ export function createSceneObjectEditor({ callbacks }) {
         state.keys.add(keyEvent.code);
       });
       canvas.addEventListener('keyup', keyEvent => state.keys.delete(keyEvent.code));
-      canvas.addEventListener('blur', () => { state.keys.clear(); cancelTransform(); });
+      canvas.addEventListener('blur', () => { state.keys.clear(); cancelTransform(); cancelMarquee(); });
     }
-    window.addEventListener('blur', () => { state.keys.clear(); cancelTransform(); });
+    window.addEventListener('blur', () => { state.keys.clear(); cancelTransform(); cancelMarquee(); });
   }
 
   /* --------------------------------------------------------------- artwork */
@@ -2145,6 +2291,7 @@ export function createSceneObjectEditor({ callbacks }) {
   function connectNode(firstId, secondId, type = 'revolute') {
     const current = scene();
     if (!current) return;
+    if (keyEvent.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
     const first = current.entities.find(entity => entity.id === firstId);
     const second = current.entities.find(entity => entity.id === secondId);
     if (!first || !second) { callbacks.status('Pick two nodes to connect', true); return; }
@@ -2585,6 +2732,7 @@ export function createSceneObjectEditor({ callbacks }) {
     dom.filterClear = document.getElementById('scene-filter-clear');
     dom.canvas = document.getElementById('scene-canvas');
     dom.canvas3d = document.getElementById('scene-3d-canvas');
+    dom.transformReadout = document.getElementById('scene-transform-readout');
     dom.stage = dom.canvas?.parentElement || null;
     dom.empty = document.getElementById('scene-view-empty');
     dom.properties = document.getElementById('scene-properties');
@@ -2624,6 +2772,11 @@ export function createSceneObjectEditor({ callbacks }) {
       // Godot's tree keys: F2 renames, Delete removes, Ctrl+D duplicates, Ctrl+Up/Down reorders
       // and the arrows walk or fold the tree.
       const modifier = keyEvent.ctrlKey || keyEvent.metaKey;
+      if (modifier && ['a', 'i'].includes(keyEvent.key.toLowerCase())) {
+        keyEvent.preventDefault();
+        selectNodeSet(keyEvent.key.toLowerCase() === 'i');
+        return;
+      }
       if (modifier && keyEvent.key.toLowerCase() === 'd' && state.selection) {
         keyEvent.preventDefault(); runTool('duplicate'); return;
       }
@@ -2693,6 +2846,7 @@ export function createSceneObjectEditor({ callbacks }) {
     for (const button of document.querySelectorAll('[data-scene-view]')) {
       button.addEventListener('click', () => {
         cancelTransform();
+        cancelMarquee();
         for (const peer of document.querySelectorAll('[data-scene-view]')) peer.classList.toggle('active', peer === button);
         state.view3d = button.dataset.sceneView === '3d';
         state.drag = null;
@@ -2754,6 +2908,7 @@ export function createSceneObjectEditor({ callbacks }) {
       cancelTransform();
       state.sceneId = id;
       state.selection = id;
+      state.selectedIds.clear();
       state.filter = '';
       if (dom.filter) dom.filter.value = '';
       renderAll();
@@ -2768,6 +2923,7 @@ export function createSceneObjectEditor({ callbacks }) {
       cancelTransform();
       state.sceneId = null;
       state.selection = null;
+      state.selectedIds.clear();
       view3d?.setActive(false);
       view3d?.setScene([], []);
       renderAll();

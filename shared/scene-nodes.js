@@ -110,13 +110,18 @@ function resizeNode(entity, origin, factors) {
 }
 
 /** Absolute baseline transforms: a branch moves as one and a repeated frame never compounds. */
-export function transformSceneNodes(scene, baseline, id, mode, delta, grid = 0) {
+export function transformSceneNodes(scene, baseline, id, mode, delta, grid = 0, selection = [id]) {
   const root = baseline.entities.find(node => node.id === id);
   if (!root) throw new Error('Selected scene node no longer exists');
   if (!['move', 'rotate', 'scale', 'form'].includes(mode)) throw new Error('Unknown node transform');
   const snap = value => grid > 0 ? Math.round(value / grid) * grid : value;
-  const before = sceneSubtree(baseline, id);
-  const ids = new Set(before.map(node => node.id));
+  const ids = new Set();
+  for (const selectedId of new Set([id, ...selection])) {
+    if (!baseline.entities.some(node => node.id === selectedId)) throw new Error('Selected scene node no longer exists');
+    for (const node of sceneSubtree(baseline, selectedId)) ids.add(node.id);
+  }
+  const before = baseline.entities.filter(node => ids.has(node.id));
+  if (mode === 'form' && new Set(selection).size > 1) throw new Error('Form works on one node at a time');
   const rootZ = root.z ?? root.elevation ?? 0;
   if (mode === 'rotate' && delta.axis && delta.axis !== 'z' && !sceneNodeSupportsTilt(root)) {
     throw new Error('This node supports yaw rotation only');

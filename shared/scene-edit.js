@@ -120,6 +120,10 @@ export function transformSelection(project, selection, mode, delta, grid) {
   if (selection.kind === 'path') {
     return dragSelection(project, { paths: structuredClone(project.paths || []) }, selection, mode, delta, grid);
   }
+  if (selection.kind === 'sector') {
+    const baseline = { map: { sectors: structuredClone(project.map.sectors || []) } };
+    return dragSelection(project, baseline, selection, mode, delta, grid);
+  }
   const collections = { entity: 'entities', vertex: 'vertices', wall: 'walls', sector: 'sectors' };
   const item = project.map[collections[selection.kind]]?.find(item => item.id === selection.id);
   if (!item) throw new Error('Selected scene element no longer exists');
@@ -142,10 +146,7 @@ export function transformSelection(project, selection, mode, delta, grid) {
       (item[key] ?? (item.modelAsset ? 32 : 1)) * delta.scale));
     return;
   }
-  if (selection.kind === 'sector') {
-    const key = selection.surface || 'floorHeight';
-    item[key] = snap(item[key] + delta.z);
-  } else if (selection.kind === 'wall') {
+  if (selection.kind === 'wall') {
     for (const vertex of project.map.vertices.filter(vertex => vertex.id === item.a || vertex.id === item.b)) {
       if (delta.x) vertex.x = snap(vertex.x + delta.x);
       if (delta.y) vertex.y = snap(vertex.y + delta.y);
@@ -308,7 +309,16 @@ export function dragSelection(project, baseline, selection, mode, delta, grid) {
   }
   if (selection.kind === 'sector') {
     const key = selection.surface || 'floorHeight';
-    item[key] = snap(origin[key] + delta.z);
+    if (!['floorHeight', 'ceilingHeight'].includes(key) || !Number.isFinite(delta.z))
+      throw new Error('Invalid sector surface movement');
+    const shift = snap(origin[key] + delta.z) - origin[key];
+    const targets = [...new Set([selection.id, ...(selection.group || [])])].map(id => {
+      const target = project.map.sectors.find(sector => sector.id === id);
+      const source = baseline.map.sectors.find(sector => sector.id === id);
+      if (!target || !source || !Number.isFinite(source[key])) throw new Error('A selected sector no longer exists');
+      return { target, height: source[key] + shift };
+    });
+    for (const { target, height } of targets) target[key] = height;
     return;
   }
   if (selection.kind === 'wall') {

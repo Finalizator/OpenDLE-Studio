@@ -9,7 +9,7 @@
 // A face stores the three points its plane goes through, so a brush survives a JSON round
 // trip and remains editable by any tool.
 
-import { newId } from './project.js';
+import { MAX_BRUSHES, newId } from './project.js';
 
 const EPS = 1e-5;
 /** How many brushes a single subtraction may produce before it is refused as absurd. */
@@ -253,7 +253,10 @@ function adjacentOnPolygon(points, a, b) {
 export function brushGeometry(brush) {
   const faces = facesOf(brush);
   const vertices = brushVertices(brush);
-  const polygons = faces.map((face, index) => ({ index, plane: facePlane(face), points: facePolygon(brush, index) }));
+  const polygons = faces.map((face, index) => {
+    const plane = facePlane(face);
+    return { index, plane, points: orderOnPlane(plane, vertices) };
+  });
   const edges = [];
   for (let a = 0; a < vertices.length; a++) {
     for (let b = a + 1; b < vertices.length; b++) {
@@ -264,6 +267,12 @@ export function brushGeometry(brush) {
     }
   }
   return { vertices, edges, faces: polygons };
+}
+
+/** Unique brush edges, expressed as indexes into the brush's derived corner list. */
+export function brushEdgeIndexes(brush) {
+  const { vertices, edges } = brushGeometry(brush);
+  return edges.map(edge => edge.map(point => vertices.findIndex(vertex => samePoint(vertex, point))));
 }
 
 export function brushBounds(brush) {
@@ -404,6 +413,32 @@ export function moveBrushFace(project, brushId, faceIndex, distance) {
   return commit(project, brush, next);
 }
 
+/** Push several brush planes by the same signed distance along each face normal. */
+export function moveBrushFaces(project, targets, distance, { baseline = project } = {}) {
+  if (!Array.isArray(targets) || !targets.length) throw new Error('Select at least one brush face');
+  if (!Number.isFinite(distance)) throw new Error('Face distance must be finite');
+  const grouped = new Map();
+  for (const { brushId, faceIndex } of targets) {
+    if (!grouped.has(brushId)) grouped.set(brushId, new Set());
+    grouped.get(brushId).add(faceIndex);
+  }
+  const staged = [];
+  for (const [id, indexes] of grouped) {
+    const base = findBrush(baseline, id), target = findBrush(project, id), original = facesOf(base);
+    if ([...indexes].some(index => !Number.isInteger(index) || !original[index]))
+      throw new Error('That face no longer exists');
+    const faces = original.map((face, index) => {
+      if (!indexes.has(index)) return copyFace(face);
+      const plane = facePlane(face);
+      return { ...copyFace(face), points: face.points.map(point => add(point, mul(plane.normal, distance))) };
+    });
+    if (!brushVertices({ faces }).length) throw new Error('That edit would flatten the brush to nothing');
+    staged.push({ target, faces });
+  }
+  for (const { target, faces } of staged) commit(project, target, faces);
+  return staged.map(entry => entry.target);
+}
+
 /**
  * Move one corner, re-fitting every face through it.
  *
@@ -414,6 +449,126 @@ export function moveBrushFace(project, brushId, faceIndex, distance) {
 export function moveBrushVertex(project, brushId, vertexIndex, target) {
   const brush = findBrush(project, brushId);
   return commit(project, brush, refitVertexFaces(brush, vertexIndex, target));
+}
+
+function convexFacesFromVertices(brush, vertices, points) {
+  if (vertices.length > 40) throw new Error('Partial corner editing supports brushes with at most 40 corners');
+  const original = facesOf(brush), polygons = brushPolygons(brush), planes = [];
+  for (let a = 0; a < points.length - 2; a++) for (let b = a + 1; b < points.length - 1; b++)
+    for (let c = b + 1; c < points.length; c++) {
+      let normal = cross(sub(points[b], points[a]), sub(points[c], points[a]));
+      if (magnitude(normal) < EPS) continue;
+      normal = normalize(normal);
+      let distance = dot(normal, points[a]);
+      const offsets = points.map(point => dot(normal, point) - distance);
+      if (offsets.some(value => value > EPS) && offsets.some(value => value < -EPS)) continue;
+      if (offsets.some(value => value > EPS)) { normal = mul(normal, -1); distance = -distance; }
+      if (planes.some(plane => magnitude(sub(plane.normal, normal)) < EPS && Math.abs(plane.distance - distance) < EPS)) continue;
+      planes.push({ normal, distance });
+    }
+  if (planes.length < 4 || planes.length > 64) throw new Error('That edit cannot form a valid convex brush');
+  return planes.map(plane => {
+    let best = -1, score = -Infinity;
+    for (let index = 0; index < original.length; index++) {
+      const shared = polygons[index].filter(point => {
+        const vertexIndex = vertices.findIndex(vertex => samePoint(vertex, point));
+        return vertexIndex >= 0 && Math.abs(dot(plane.normal, points[vertexIndex]) - plane.distance) < EPS;
+      }).length;
+      const candidate = shared * 2 + dot(facePlane(original[index]).normal, plane.normal);
+      if (candidate > score) { score = candidate; best = index; }
+    }
+    const { points: _points, ...material } = original[best];
+    return faceFromPlane(plane.normal, plane.distance, material);
+  });
+}
+
+/**
+ * Translate selected corners, rebuilding the convex hull where a formerly planar face bends.
+ * The returned indexes identify the moved corners in the resulting plane-derived geometry.
+ */
+export function moveBrushVertices(project, targets, delta, { baseline = project } = {}) {
+  if (!Array.isArray(targets) || !targets.length) throw new Error('Select at least one brush corner');
+  if (!Array.isArray(delta) || delta.length !== 3 || !delta.every(Number.isFinite))
+    throw new Error('Corner movement must be finite');
+  const grouped = new Map();
+  for (const { brushId, vertexIndex } of targets) {
+    if (!grouped.has(brushId)) grouped.set(brushId, new Set());
+    grouped.get(brushId).add(vertexIndex);
+  }
+  const staged = [];
+  for (const [id, indexes] of grouped) {
+    const base = findBrush(baseline, id), target = findBrush(project, id);
+    const vertices = brushVertices(base);
+    if ([...indexes].some(index => !Number.isInteger(index) || !vertices[index]))
+      throw new Error('That corner no longer exists');
+    const points = vertices.map((point, index) => indexes.has(index) ? add(point, delta) : point);
+    if (points.some((point, index) => points.slice(0, index).some(other => samePoint(point, other))))
+      throw new Error('That edit would merge brush corners');
+    let faces;
+    if (indexes.size === vertices.length || delta.every(value => value === 0)) {
+      faces = transformFaces(base, point => add(point, delta));
+    } else {
+      faces = convexFacesFromVertices(base, vertices, points);
+    }
+    const resultVertices = brushVertices({ faces });
+    if (points.some(point => !resultVertices.some(vertex => samePoint(vertex, point))))
+      throw new Error('That edit would put a corner inside the brush');
+    const remapped = [...indexes].map(index => resultVertices.findIndex(point => samePoint(point, points[index])));
+    staged.push({ target, faces, remapped });
+  }
+  for (const entry of staged) commit(project, entry.target, entry.faces);
+  return staged.flatMap(entry => entry.remapped.map(vertexIndex => ({ brushId: entry.target.id, vertexIndex })));
+}
+
+/** Delete corners by closing the convex hull of those that remain. */
+export function deleteBrushVertices(project, targets) {
+  if (!Array.isArray(targets) || !targets.length) throw new Error('Select at least one brush corner');
+  const grouped = new Map(), staged = [], removed = [];
+  for (const { brushId, vertexIndex } of targets) {
+    if (!grouped.has(brushId)) grouped.set(brushId, new Set());
+    grouped.get(brushId).add(vertexIndex);
+  }
+  for (const [id, indexes] of grouped) {
+    const brush = findBrush(project, id), vertices = brushVertices(brush);
+    if ([...indexes].some(index => !Number.isInteger(index) || !vertices[index]))
+      throw new Error('That corner no longer exists');
+    if (indexes.size === vertices.length) { removed.push(id); continue; }
+    const remaining = vertices.filter((_, index) => !indexes.has(index));
+    const faces = convexFacesFromVertices(brush, remaining, remaining);
+    if (brushVertices({ faces }).length < 4) throw new Error('Deleting those corners would flatten the brush');
+    staged.push({ brush, faces });
+  }
+  for (const { brush, faces } of staged) commit(project, brush, faces);
+  if (removed.length) removeBrushes(project, removed);
+  return staged.map(({ brush }) => brush.id);
+}
+
+/** Move selected edges together, refusing edits that would remove a selected edge from the hull. */
+export function moveBrushEdges(project, targets, delta, { baseline = project } = {}) {
+  if (!Array.isArray(targets) || !targets.length) throw new Error('Select at least one brush edge');
+  const source = new Map(), grouped = new Map();
+  for (const { brushId, edgeIndex } of targets) {
+    if (!source.has(brushId)) source.set(brushId, brushEdgeIndexes(findBrush(baseline, brushId)));
+    const edge = source.get(brushId)[edgeIndex];
+    if (!edge || edge.some(index => index < 0)) throw new Error('That edge no longer exists');
+    if (!grouped.has(brushId)) grouped.set(brushId, new Set());
+    for (const vertexIndex of edge) grouped.get(brushId).add(vertexIndex);
+  }
+  const vertexTargets = [...grouped].flatMap(([brushId, indexes]) =>
+    [...indexes].map(vertexIndex => ({ brushId, vertexIndex })));
+  const staged = { map: { brushes: [...source.keys()].map(id => copyBrush(findBrush(project, id))) } };
+  const remapped = moveBrushVertices(staged, vertexTargets, delta, { baseline });
+  const indexMap = new Map(vertexTargets.map((vertex, index) =>
+    [`${vertex.brushId}:${vertex.vertexIndex}`, remapped[index].vertexIndex]));
+  const output = targets.map(({ brushId, edgeIndex }) => {
+    const edge = source.get(brushId)[edgeIndex].map(index => indexMap.get(`${brushId}:${index}`));
+    const edges = brushEdgeIndexes(findBrush(staged, brushId));
+    const next = edges.findIndex(pair => pair.includes(edge[0]) && pair.includes(edge[1]));
+    if (next < 0) throw new Error('That edit would remove a selected edge from the convex brush');
+    return { brushId, edgeIndex: next };
+  });
+  for (const brush of staged.map.brushes) commit(project, findBrush(project, brush.id), facesOf(brush));
+  return output;
 }
 
 /** The faces of `brush` after dragging one corner to `target`. Pure, for live drags. */
@@ -487,6 +642,40 @@ function freshBrush(brush, faces, id = newId('brush')) {
   return result;
 }
 
+/** Extrude a face outwards as a new convex brush with the same footprint and material. */
+export function extrudeBrushFace(project, brushId, faceIndex, distance, { direction = null, even = false } = {}) {
+  const brush = findBrush(project, brushId);
+  const face = facesOf(brush)[faceIndex];
+  if (!face) throw new Error('That face no longer exists');
+  if (!Number.isFinite(distance) || distance <= EPS) throw new Error('Extrusion distance must be positive');
+  if ((project.map.brushes || []).length >= MAX_BRUSHES) throw new Error(`A level can contain at most ${MAX_BRUSHES} brushes`);
+  const polygon = facePolygon(brush, faceIndex);
+  if (polygon.length < 3 || polygon.length > 62) throw new Error('That face cannot be extruded as a brush');
+  const plane = facePlane(face);
+  if (direction !== null && (!Array.isArray(direction) || direction.length !== 3
+    || !direction.every(Number.isFinite) || magnitude(direction) < EPS))
+    throw new Error('Extrusion direction must be a nonzero vector');
+  const axis = direction === null ? plane.normal : normalize(direction);
+  const outward = dot(plane.normal, axis);
+  if (outward <= EPS) throw new Error('Extrusion direction must point outward from every selected face');
+  const shift = mul(axis, distance / (even ? outward : 1));
+  const { points: _points, uvBasis: _uvBasis, ...sideMaterial } = face;
+  const base = faceFromPlane(mul(plane.normal, -1), -plane.distance, sideMaterial);
+  const cap = { ...copyFace(face), points: face.points.map(point => add(point, shift)) };
+  const sides = polygon.map((point, index) => {
+    const edge = sub(polygon[(index + 1) % polygon.length], point);
+    const normal = normalize(cross(edge, axis));
+    return faceFromPlane(normal, dot(normal, point), sideMaterial);
+  });
+  const result = freshBrush(brush, [base, cap, ...sides]);
+  result.name = `${brush.name.slice(0, 90)} extrusion`;
+  result.locked = false;
+  if (brushVertices(result).length < 4) throw new Error('That face cannot form a closed extrusion');
+  project.map.brushes.push(result);
+  project.map.worldRevision = (project.map.worldRevision || 0) + 1;
+  return result;
+}
+
 /**
  * Split a brush by a plane. Clipping in TrenchBroom *is* this operation: the cut is exact
  * because adding a half-space leaves the other faces where the mapper put them.
@@ -511,6 +700,9 @@ export function splitBrush(brush, plane) {
 /** Replace a brush with the requested halves of a clipping plane. */
 export function clipBrush(project, brushId, plane, { keepBoth = false } = {}) {
   const brush = findBrush(project, brushId);
+  if (keepBoth && (project.map.brushes || []).length >= MAX_BRUSHES)
+    throw new Error(`A level can contain at most ${MAX_BRUSHES} brushes`);
+  if (facesOf(brush).length >= 64) throw new Error('A clipped brush cannot have more than 64 faces');
   const { front, back, untouched } = splitBrush(brush, plane);
   if (untouched) throw new Error('The clipping plane does not cross that brush');
   const index = project.map.brushes.findIndex(item => item.id === brushId);
@@ -771,6 +963,32 @@ export function brushExtent(brush, axisIndex) {
  * `baseline` as the source of truth — the same rule `dragSelection` follows for entities.
  */
 export function brushDragSelection(project, baseline, selection, mode, delta = {}, grid = 0) {
+  if (selection.kind === 'brushEdge' && selection.selectedEdges?.length && selection.target) {
+    const edge = brushGeometry(findBrush(baseline, selection.id)).edges[selection.index];
+    if (!edge) throw new Error('That edge no longer exists');
+    const midpoint = edge[0].map((value, axis) => (value + edge[1][axis]) / 2);
+    return moveBrushEdges(project, selection.selectedEdges, sub(selection.target, midpoint), { baseline });
+  }
+  if (selection.kind === 'brushFace' && selection.selectedFaces?.length) {
+    return moveBrushFaces(project, selection.selectedFaces, Number(selection.distance ?? delta.distance ?? 0), { baseline });
+  }
+  if (selection.kind === 'brushVertex' && selection.selectedVertices?.length && selection.target) {
+    const point = brushVertices(findBrush(baseline, selection.id))[selection.index];
+    if (!point) throw new Error('That corner no longer exists');
+    return moveBrushVertices(project, selection.selectedVertices, sub(selection.target, point), { baseline });
+  }
+  if (selection.kind === 'brush' && selection.group?.length > 1) {
+    const snap = value => grid ? Math.round(value / grid) * grid : value;
+    const shift = [snap(delta.x || 0), snap(delta.y || 0), snap(delta.z || 0)];
+    const staged = [...new Set(selection.group)].map(id => ({
+      target: findBrush(project, id),
+      faces: facesOf(findBrush(baseline, id)).map(face => ({
+        ...copyFace(face), points: face.points.map(point => add(point, shift)),
+      })),
+    }));
+    for (const { target, faces } of staged) commit(project, target, faces);
+    return staged[0].target;
+  }
   const base = (baseline.map?.brushes || []).find(brush => brush.id === selection.id);
   const target = (project.map?.brushes || []).find(brush => brush.id === selection.id);
   if (!base || !target) throw new Error('That brush no longer exists');

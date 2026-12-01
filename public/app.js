@@ -119,8 +119,8 @@ import { alignWorldSelection, distributeWorldSelection, flipWorldSelection,
   lockWorldEntities, unlockWorldEntities, worldLayers,
   createWorldLayer, setWorldLayer, assignWorldLayer } from '/shared/world-tools.js';
 import {
-  createBoxBrush, createWedgeBrush, brushGeometry, brushBounds, brushVertices, isWaterBrush, setBrushKind,
-  moveBrush, moveBrushFace, moveBrushVertex, clipBrush, clipPlaneFromView, subtractBrush,
+  createBoxBrush, createWedgeBrush, brushGeometry, brushPolygons, brushBounds, brushVertices, isWaterBrush, setBrushKind,
+  moveBrush, moveBrushFaces, moveBrushVertices, deleteBrushVertices, moveBrushEdges, brushEdgeIndexes, extrudeBrushFace, clipBrush, clipPlaneFromView, subtractBrush,
   mergeBrushes, hollowBrush, duplicateBrush, removeBrushes, setBrushFaceMaterial,
   setBrushFacePosition, facePlane, facesOf, brushSurfaceAt, setBrushesVisible, isInvisibleBrush,
 } from '/shared/brushes.js';
@@ -603,7 +603,7 @@ function render() {
 }
 async function refreshScene() {
   if (sceneMode !== '3d' || sceneLoading || !project) return;
-  if (sceneProject === project && sceneEditor) { sceneEditor.select(selection); return; }
+  if (sceneProject === project && sceneEditor) { sceneEditor.select(withSelectionGroup(selection)); return; }
   sceneLoading = true; $('scene-loading').hidden = false;
   const snapshot = project;
   try {
@@ -626,15 +626,31 @@ async function refreshScene() {
           sceneEditor?.select(withSelectionGroup(selection));
           return;
         }
-        if ((value?.kind === 'brush' || value?.kind === 'brushFace') && options.additive) {
+        if (value?.kind === 'sector' && options.additive) {
+          selectSector(value, true);
+          sceneEditor?.select(withSelectionGroup(selection));
+          return;
+        }
+        if (value?.kind === 'sector' && multiSelectionKind === 'sector'
+          && multiSelection.length > 1 && multiSelection.includes(value.id)) {
+          selection = { ...value };
+          lastPrimarySelection = value.id;
+          $('sector-surface').value = value.surface || 'floorHeight';
+          sceneEditor?.select(withSelectionGroup(selection));
+          renderInspector();
+          return;
+        }
+        if (['brush', 'brushFace', 'brushVertex', 'brushEdge'].includes(value?.kind) && options.additive) {
           selectBrushLike(value, true);
           sceneEditor?.select(withSelectionGroup(selection));
           return;
         }
-        if ((value?.kind === 'brush' || value?.kind === 'brushFace') && multiSelectionKind === value.kind
+        if (['brush', 'brushFace', 'brushVertex', 'brushEdge'].includes(value?.kind) && multiSelectionKind === value.kind
           && multiSelection.length > 1 && multiSelection.includes(selectionKey(value))) {
           // Pressing a member of the set keeps it, so the arrows move all of it.
-          selection = value.kind === 'brushFace' ? { ...value } : { kind: 'brush', id: value.id };
+          selection = value.kind !== 'brush'
+            ? { ...value, ...(selection?.componentScope ? { componentScope: selection.componentScope } : {}) }
+            : { kind: 'brush', id: value.id };
           lastPrimarySelection = selectionKey(selection);
           sceneEditor?.select(withSelectionGroup(selection));
           renderInspector();
@@ -665,6 +681,23 @@ async function refreshScene() {
       edit, error: message => status(message, true),
       live: (fn, message) => liveApply(fn, message),
       liveFinish: (message, options) => liveFinish(message, options),
+      remapVertices: vertices => { restoreBrushVertexSelection(vertices); render(); },
+      remapEdges: edges => { restoreBrushEdgeSelection(edges); render(); },
+      marqueeStart: () => {
+        syncMultiSelection();
+        return { selection: selection ? structuredClone(selection) : null, keys: [...multiSelection],
+          kind: multiSelectionKind, primary: lastPrimarySelection,
+          scope: [...new Set([...(selection?.componentScope || []), ...selectedBrushIds()])] };
+      },
+      marqueeCandidates: map3dMarqueeCandidates,
+      marqueeUpdate: updateMap3dMarquee,
+      marqueeCancel: snapshot => {
+        selection = snapshot.selection;
+        multiSelection = snapshot.keys;
+        multiSelectionKind = snapshot.kind;
+        lastPrimarySelection = snapshot.primary;
+        render();
+      },
       grid: () => Number($('grid').value), tool: () => toolMode(),
       cut: { click: point => cutTool.click(point), hover: point => cutTool.hover(point),
         preview: () => cutTool.preview(), state: () => cutTool.state, finish: () => cutTool.finish(),
@@ -676,11 +709,6 @@ async function refreshScene() {
         // The 3D view may select a route or a waypoint as well as an object, so Delete means
         // whatever is selected there rather than always an object.
         const target = typeof value === 'string' ? { kind: 'entity', id: value } : value;
-        if (target?.kind === 'brush') {
-          edit(next => { next.map.brushes = (next.map.brushes || []).filter(brush => brush.id !== target.id); },
-            'Brush deleted');
-          return;
-        }
         void guard(deleteSelectionObject)(target);
       },
       pathPoint: point => addPathPoint(point),
@@ -827,7 +855,7 @@ $('show-ceilings').addEventListener('change', () => sceneEditor?.ceilings($('sho
 $('show-areas').addEventListener('change', () => sceneEditor?.areas($('show-areas').checked));
 $('show-physics').addEventListener('change', () => sceneEditor?.physicsOverlay($('show-physics').checked));
 $('sector-surface').addEventListener('change', () => {
-  if (selection?.kind === 'sector') { selection.surface = $('sector-surface').value; sceneEditor?.select(selection); }
+  if (selection?.kind === 'sector') { selection.surface = $('sector-surface').value; sceneEditor?.select(withSelectionGroup(selection)); }
 });
 function historyLimit(candidate) {
   return undoDepthFor(candidate);
@@ -840,7 +868,9 @@ function bindProject(result, session = documentSession) {
   projectTemporary = session.temporary;
 }
 function historySnapshot() {
-  return { project, session: documentSession };
+  syncMultiSelection();
+  return { project, session: documentSession, selection: selection ? structuredClone(selection) : null,
+    multiSelection: [...multiSelection], multiSelectionKind, lastPrimarySelection, brushMode };
 }
 function restoreHistory(snapshot) {
   cutTool?.cancel();
@@ -850,6 +880,12 @@ function restoreHistory(snapshot) {
     bindProject(documentSession);
   }
   project = snapshot.project;
+  selection = snapshot.selection ? structuredClone(snapshot.selection) : null;
+  multiSelection = [...snapshot.multiSelection];
+  multiSelectionKind = snapshot.multiSelectionKind;
+  lastPrimarySelection = snapshot.lastPrimarySelection;
+  brushMode = snapshot.brushMode;
+  if (selection?.kind === 'sector') $('sector-surface').value = selection.surface || 'floorHeight';
 }
 async function withProjectOperation(operation) {
   if (projectOperationBusy) throw new Error('A project save or open is already in progress. Wait for it to finish and retry.');
@@ -877,6 +913,7 @@ function editHistoryLimit(candidate, deepGame) {
  * compounding — exactly as its own comments describe.
  */
 let liveEditState = null;
+let brushAmend = null;
 function liveBegin() {
   if (liveEditState) return;
   liveEditState = { baseline: project, snapshot: historySnapshot(), changed: false, wasDirty: dirty, draft: null };
@@ -895,25 +932,28 @@ function liveApply(fn, message) {
   } catch (error) {
     // A move the engine refuses leaves nothing behind: drop the working copy, put the project
     // back where the drag started and let the next pointer move build a fresh one.
-    status(error.message, true);
     state.draft = null;
     state.changed = false;
+    state.error = error.message;
     project = state.baseline;
+    dirty = state.wasDirty;
     editVersion++;
-    renderLive(message);
-    return;
+    renderLive();
+    status(error.message, true);
+    return false;
   }
-  project = next; dirty = true; editVersion++; state.changed = true;
+  project = next; dirty = true; editVersion++; state.changed = true; state.error = null;
   renderLive(message);
+  return true;
 }
 function liveFinish(message, { revert = false } = {}) {
   const active = liveEditState; liveEditState = null;
-  if (!active) { if (message) status(message); return; }
+  if (!active) { if (message) status(message); return false; }
   if (revert || !active.changed) {
     if (active.changed) { project = active.baseline; dirty = active.wasDirty; editVersion++; }
     render();
-    status(revert ? 'Edit cancelled' : 'No change');
-    return;
+    status(revert ? 'Edit cancelled' : active.error || 'No change', !revert && Boolean(active.error));
+    return false;
   }
   // The drag validated the state it started from, so the state it ended on is checked here —
   // once, not on every pointer move.
@@ -923,7 +963,7 @@ function liveFinish(message, { revert = false } = {}) {
     project = active.baseline; dirty = active.wasDirty; editVersion++;
     render();
     status(`Edit refused: ${error.message}`, true);
-    return;
+    return false;
   }
   history.push(active.snapshot);
   const limit = historyLimit(project);
@@ -933,6 +973,7 @@ function liveFinish(message, { revert = false } = {}) {
   render();
   status(message || 'Edit applied');
   globalThis.__opendleWindows?.commit(project);
+  return true;
 }
 // Panels, the asset browser and the HUD designer are skipped while dragging; the
 // 3D view and the scene stats are what has to keep up with the pointer.
@@ -951,6 +992,7 @@ function renderLive(message) {
   render();
 }
 function commit(next, message = 'Project updated', limit = historyLimit(next), newDocument = false) {
+  closeBrushAmend();
   // A ramp's mesh is generated from its numbers, so any edit may have changed what it should be.
   syncRampModels(next);
   validateProject(next, { fast: true });
@@ -1000,6 +1042,7 @@ function editActors(fn, message) {
   return edit(fn, message, { cloneActors: true });
 }
 function replace(next, message) {
+  closeBrushAmend();
   scenePose = null;
   upgradeSceneInstances(next);
   validateProject(next);
@@ -1231,10 +1274,11 @@ let lastPrimarySelection = undefined;
  * set operations and were unreachable, because a Ctrl+click on a brush collapsed the selection to
  * that one brush (`syncMultiSelection` only knew objects and routes) and both tools stayed disabled.
  */
-const MULTI_KINDS = new Set(['entity', 'path', 'brush', 'brushFace']);
+const MULTI_KINDS = new Set(['entity', 'path', 'sector', 'brush', 'brushFace', 'brushVertex', 'brushEdge']);
 /** How a selection is keyed in the set: a face is its brush plus one of its planes. */
 const selectionKey = value => !value ? null
-  : value.kind === 'brushFace' ? `${value.id}:${value.face ?? 0}` : value.id;
+  : value.kind === 'brushFace' ? `${value.id}:${value.face ?? 0}`
+    : ['brushVertex', 'brushEdge'].includes(value.kind) ? `${value.id}:${value.index ?? 0}` : value.id;
 function syncMultiSelection() {
   const kind = MULTI_KINDS.has(selection?.kind) ? selection.kind : null;
   const primary = kind ? selectionKey(selection) : null;
@@ -1244,6 +1288,42 @@ function syncMultiSelection() {
     lastPrimarySelection = primary;
   }
 }
+function selectSector(value, additive = false) {
+  const sector = (project.map.sectors || []).find(item => item.id === value.id);
+  const layer = sector && worldLayers(project).find(item => item.id === (sector.worldLayerId || 'default'));
+  if (!sector || layer?.locked || layer?.visible === false) { status('That sector is not editable', true); return; }
+  syncMultiSelection();
+  const current = additive && multiSelectionKind === 'sector' ? multiSelection : [];
+  const ids = current.includes(value.id) ? current.filter(id => id !== value.id) : [...current, value.id];
+  if (!ids.length) selection = null;
+  else selection = { kind: 'sector', id: ids.includes(value.id) ? value.id : ids.at(-1),
+    surface: value.surface || $('sector-surface').value };
+  multiSelection = ids;
+  multiSelectionKind = ids.length ? 'sector' : null;
+  lastPrimarySelection = selection?.id || null;
+  if (selection) $('sector-surface').value = selection.surface;
+  render();
+}
+function selectedSectorIds() {
+  syncMultiSelection();
+  return multiSelectionKind === 'sector' ? [...multiSelection] : [];
+}
+function selectAllSectors(invert = false) {
+  const layers = new Map(worldLayers(project).map(layer => [layer.id, layer]));
+  const all = (project.map.sectors || []).filter(sector => {
+    const layer = layers.get(sector.worldLayerId || 'default');
+    return !layer?.locked && layer?.visible !== false;
+  }).map(sector => sector.id);
+  if (!all.length) { status('There are no editable sectors to select', true); return; }
+  const selected = new Set(selectedSectorIds());
+  const ids = invert ? all.filter(id => !selected.has(id)) : all.every(id => selected.has(id)) ? [] : all;
+  selection = ids.length ? { kind: 'sector', id: ids[0], surface: $('sector-surface').value } : null;
+  multiSelection = ids;
+  multiSelectionKind = ids.length ? 'sector' : null;
+  lastPrimarySelection = selection?.id || null;
+  render();
+  status(`${ids.length} / ${all.length} sectors selected`);
+}
 /**
  * Adds a brush or one of its faces to the selection, or takes it out again with Ctrl+click.
  *
@@ -1252,16 +1332,19 @@ function syncMultiSelection() {
  */
 function selectBrushLike(value, additive = false) {
   if (!value?.id) { selection = null; multiSelection = []; multiSelectionKind = null; lastPrimarySelection = null; render(); return; }
-  const kind = value.kind === 'brushFace' ? 'brushFace' : 'brush';
-  const next = kind === 'brushFace' ? { kind, id: value.id, face: value.face ?? 0 } : { kind, id: value.id };
+  const kind = value.kind;
+  const component = index => kind === 'brushFace' ? { face: index } : ['brushVertex', 'brushEdge'].includes(kind) ? { index } : {};
+  const next = { kind, id: value.id, ...component(value.face ?? value.index ?? 0) };
   syncMultiSelection();
   const key = selectionKey(next);
   if (additive && multiSelectionKind === kind && multiSelection.length) {
+    const componentScope = kind === 'brush' ? null
+      : [...new Set([...(selection?.componentScope || selectedBrushIds()), value.id])];
     const set = multiSelection.includes(key) ? multiSelection.filter(item => item !== key) : [...multiSelection, key];
     if (!set.length) { selection = null; multiSelection = []; multiSelectionKind = null; lastPrimarySelection = null; render(); return; }
     const primary = set.includes(key) ? key : set[set.length - 1];
-    const [brushId, face] = String(primary).split(':');
-    selection = kind === 'brushFace' ? { kind, id: brushId, face: Number(face) || 0 } : { kind, id: brushId };
+    const [brushId, index] = String(primary).split(':');
+    selection = { kind, id: brushId, ...component(Number(index) || 0), ...(componentScope ? { componentScope } : {}) };
     multiSelection = set;
     multiSelectionKind = kind;
     lastPrimarySelection = primary;
@@ -1279,10 +1362,165 @@ function selectedBrushIds() {
   syncMultiSelection();
   const ids = new Set();
   if (multiSelectionKind === 'brush') for (const id of multiSelection) ids.add(id);
-  else if (multiSelectionKind === 'brushFace') for (const key of multiSelection) ids.add(String(key).split(':')[0]);
-  if (selection?.id && ['brush', 'brushFace', 'brushVertex'].includes(selection.kind)) ids.add(selection.id);
+  else if (['brushFace', 'brushVertex', 'brushEdge'].includes(multiSelectionKind)) for (const key of multiSelection) ids.add(String(key).split(':')[0]);
+  if (selection?.id && ['brush', 'brushFace', 'brushVertex', 'brushEdge'].includes(selection.kind)) ids.add(selection.id);
   const known = new Set((project?.map?.brushes || []).map(brush => brush.id));
   return [...ids].filter(id => known.has(id));
+}
+function map3dMarqueeCandidates(snapshot) {
+  const layers = new Map(worldLayers(project).map(layer => [layer.id, layer]));
+  const editable = id => layers.get(id || 'default')?.visible !== false && !layers.get(id || 'default')?.locked;
+  if (snapshot.kind === 'sector') return mapSectors.flatMap(sector => {
+    if (!editable(sector.worldLayerId)) return [];
+    const height = sector[snapshot.selection?.surface || 'floorHeight'];
+    return sector.rings.filter(ring => ring.length).map(ring => ({ kind: 'sector', key: sector.id,
+      points: ring.map(vertex => [vertex.x, vertex.y, height]) }));
+  });
+  const candidates = [];
+  for (const brush of project.map.brushes || []) {
+    if (brush.locked || !editable(brush.layerId) || !brushLayerShown(brush)) continue;
+    if (brushMode !== 'object' && !snapshot.scope.includes(brush.id)) continue;
+    if (brushMode === 'edge') {
+      const geometry = brushGeometry(brush);
+      geometry.edges.forEach((points, index) =>
+        candidates.push({ kind: 'brushEdge', key: `${brush.id}:${index}`, points }));
+    } else if (brushMode === 'vertex') {
+      brushVertices(brush).forEach((point, index) =>
+        candidates.push({ kind: 'brushVertex', key: `${brush.id}:${index}`, points: [point] }));
+    } else if (brushMode === 'face') {
+      brushGeometry(brush).faces.forEach(face => {
+        if (face.points.length >= 3) candidates.push({ kind: 'brushFace', key: `${brush.id}:${face.index}`, points: face.points });
+      });
+    } else {
+      brushGeometry(brush).faces.forEach(face => {
+        if (face.points.length >= 3) candidates.push({ kind: 'brush', key: brush.id, points: face.points });
+      });
+    }
+  }
+  if (brushMode === 'object') {
+    const locked = new Set(project.worldLockedEntityIds || []);
+    for (const entity of project.map.entities) {
+      if (locked.has(entity.id) || !editable(entity.worldLayerId)) continue;
+      const floor = sectorAt(mapSectors, entity.x, entity.y)?.floorHeight || 0;
+      candidates.push({ kind: 'entity', key: entity.id,
+        points: [[entity.x, entity.y, entity.z ?? floor + (entity.elevation || 0)]] });
+    }
+  }
+  return candidates;
+}
+function updateMap3dMarquee(snapshot, hits, additive, final = false) {
+  const kind = snapshot.kind === 'sector' ? 'sector'
+    : brushMode === 'vertex' ? 'brushVertex' : brushMode === 'edge' ? 'brushEdge' : brushMode === 'face' ? 'brushFace'
+      : (additive && snapshot.kind === 'brush') || hits.some(hit => hit.kind === 'brush') ? 'brush' : 'entity';
+  const keys = [...new Set(hits.filter(hit => hit.kind === kind).map(hit => hit.key))];
+  multiSelection = additive && snapshot.kind === kind ? [...new Set([...snapshot.keys, ...keys])] : keys;
+  multiSelectionKind = multiSelection.length ? kind : null;
+  const key = multiSelection.includes(snapshot.primary) ? snapshot.primary : multiSelection[0];
+  lastPrimarySelection = key || null;
+  if (!key) selection = null;
+  else if (kind === 'brushFace' || kind === 'brushVertex' || kind === 'brushEdge') {
+    const separator = key.lastIndexOf(':');
+    selection = { kind, id: key.slice(0, separator), componentScope: snapshot.scope,
+      ...(kind === 'brushFace' ? { face: Number(key.slice(separator + 1)) } : { index: Number(key.slice(separator + 1)) }) };
+  } else selection = { kind, id: key, ...(kind === 'sector' ? { surface: snapshot.selection?.surface || $('sector-surface').value } : {}) };
+  if (final) render();
+  else {
+    syncTransformModes(); renderInspector(); renderEntities();
+    sceneEditor?.select(withSelectionGroup(selection));
+  }
+  status(`${multiSelection.length} selected`);
+}
+function selectedBrushFaces() {
+  syncMultiSelection();
+  if (selection?.kind !== 'brushFace') return [];
+  const keys = multiSelectionKind === 'brushFace' ? multiSelection : [selectionKey(selection)];
+  return keys.map(key => {
+    const separator = key.lastIndexOf(':');
+    return { brushId: key.slice(0, separator), faceIndex: Number(key.slice(separator + 1)) };
+  });
+}
+function selectedBrushVertices() {
+  syncMultiSelection();
+  if (selection?.kind !== 'brushVertex') return [];
+  return multiSelection.map(key => {
+    const separator = key.lastIndexOf(':');
+    return { brushId: key.slice(0, separator), vertexIndex: Number(key.slice(separator + 1)) };
+  });
+}
+function selectedBrushEdges() {
+  syncMultiSelection();
+  if (selection?.kind !== 'brushEdge') return [];
+  return multiSelection.map(key => {
+    const separator = key.lastIndexOf(':');
+    return { brushId: key.slice(0, separator), edgeIndex: Number(key.slice(separator + 1)) };
+  });
+}
+function restoreBrushEdgeSelection(edges) {
+  if (!edges?.length) return;
+  const componentScope = selection?.componentScope;
+  multiSelection = edges.map(edge => `${edge.brushId}:${edge.edgeIndex}`);
+  multiSelectionKind = 'brushEdge';
+  selection = { kind: 'brushEdge', id: edges[0].brushId, index: edges[0].edgeIndex,
+    ...(componentScope ? { componentScope } : {}) };
+  lastPrimarySelection = multiSelection[0];
+}
+function restoreBrushVertexSelection(vertices) {
+  if (!vertices?.length) return;
+  const componentScope = selection?.componentScope;
+  multiSelection = vertices.map(vertex => `${vertex.brushId}:${vertex.vertexIndex}`);
+  multiSelectionKind = 'brushVertex';
+  selection = { kind: 'brushVertex', id: vertices[0].brushId, index: vertices[0].vertexIndex,
+    ...(componentScope ? { componentScope } : {}) };
+  lastPrimarySelection = multiSelection[0];
+}
+function selectBrushComponents(invert = false) {
+  const vertexMode = brushMode === 'vertex';
+  const edgeMode = brushMode === 'edge';
+  const kind = vertexMode ? 'brushVertex' : edgeMode ? 'brushEdge' : 'brushFace';
+  const scope = [...new Set([...(selection?.componentScope || []), ...selectedBrushIds()])];
+  const lockedLayers = new Set(worldLayers(project).filter(layer => layer.locked).map(layer => layer.id));
+  const brushes = (project.map.brushes || []).filter(brush => scope.includes(brush.id) && !brush.locked
+    && !lockedLayers.has(brush.layerId || 'default') && brushLayerShown(brush));
+  const all = brushes.flatMap(brush => vertexMode
+    ? brushVertices(brush).map((_, index) => `${brush.id}:${index}`)
+    : edgeMode ? brushEdgeIndexes(brush).map((_, index) => `${brush.id}:${index}`)
+      : brushPolygons(brush).flatMap((polygon, index) => polygon.length >= 3 ? [`${brush.id}:${index}`] : []));
+  if (!all.length) { status(`Select an editable brush to select ${vertexMode ? 'corners' : edgeMode ? 'edges' : 'faces'}`, true); return; }
+  syncMultiSelection();
+  const selected = new Set(multiSelectionKind === kind ? multiSelection : []);
+  const next = invert ? all.filter(key => !selected.has(key))
+    : all.every(key => selected.has(key)) ? [] : all;
+  const ids = brushes.map(brush => brush.id);
+  if (next.length) {
+    const key = next[0], separator = key.lastIndexOf(':');
+    selection = { kind, id: key.slice(0, separator), componentScope: ids,
+      ...(vertexMode || edgeMode ? { index: Number(key.slice(separator + 1)) } : { face: Number(key.slice(separator + 1)) }) };
+    multiSelection = next;
+    multiSelectionKind = kind;
+    lastPrimarySelection = key;
+  } else {
+    selection = { kind: 'brush', id: ids[0] };
+    multiSelection = ids;
+    multiSelectionKind = 'brush';
+    lastPrimarySelection = ids[0];
+  }
+  render();
+  status(`${next.length} / ${all.length} ${vertexMode ? 'corners' : edgeMode ? 'edges' : 'faces'} selected`);
+}
+function selectAllBrushes(invert = false) {
+  const lockedLayers = new Set(worldLayers(project).filter(layer => layer.locked).map(layer => layer.id));
+  const all = (project.map.brushes || []).filter(brush => !brush.locked
+    && !lockedLayers.has(brush.layerId || 'default') && brushLayerShown(brush)).map(brush => brush.id);
+  if (!all.length) { status('There are no editable brushes to select', true); return; }
+  const selected = new Set(selectedBrushIds());
+  const next = invert ? all.filter(id => !selected.has(id))
+    : all.every(id => selected.has(id)) ? [] : all;
+  selection = next.length ? { kind: 'brush', id: next[0] } : null;
+  multiSelection = next;
+  multiSelectionKind = next.length ? 'brush' : null;
+  lastPrimarySelection = next[0] || null;
+  render();
+  status(`${next.length} / ${all.length} brushes selected`);
 }
 function selectedEntityIds() {
   syncMultiSelection();
@@ -1304,6 +1542,10 @@ function selectedPathIds() {
  * grabbed. It is a copy — the app's own selection stays a single primary.
  */
 function withSelectionGroup(value) {
+  if (value?.kind === 'sector') {
+    const group = selectedSectorIds();
+    return group.length > 1 ? { ...value, group } : value;
+  }
   if (value?.kind === 'entity') {
     const group = selectedEntityIds();
     return layoutSelection(project, group.length > 1 ? { ...value, group } : value);
@@ -1312,9 +1554,12 @@ function withSelectionGroup(value) {
     const group = selectedPathIds();
     return group.length > 1 ? { ...value, group } : value;
   }
-  if (value?.kind === 'brush' || value?.kind === 'brushFace') {
+  if (['brush', 'brushFace', 'brushVertex', 'brushEdge'].includes(value?.kind)) {
     const group = selectedBrushIds();
-    return group.length > 1 ? { ...value, group } : value;
+    return { ...value, ...(group.length > 1 ? { group } : {}),
+      ...(value.kind === 'brushFace' ? { selectedFaces: selectedBrushFaces() } : {}),
+      ...(value.kind === 'brushVertex' ? { selectedVertices: selectedBrushVertices() } : {}),
+      ...(value.kind === 'brushEdge' ? { selectedEdges: selectedBrushEdges() } : {}) };
   }
   return value;
 }
@@ -1934,11 +2179,13 @@ function renderBrushInspector(parent, brush) {
   parent.append(make('h3', 'Brush editing'));
   parent.append(
     button('Face mode', () => { setBrushMode('face'); status('Face mode: click a face to select it, drag to move it along its normal.'); }),
+    button('Edge mode', () => { setBrushMode('edge'); status('Edge mode: click or drag an edge to reshape the brush.'); }),
     button('Corner mode', () => { setBrushMode('vertex'); status('Corner mode: drag a corner to reshape the brush.'); }),
     button('Object mode', () => setBrushMode('object')));
   parent.append(make('h3', 'Operations'));
   parent.append(
     button('Clip with a line…', () => startClip(brush.id)),
+    button('Knife: split with a line…', () => startClip(brush.id, true)),
     button('Hollow…', () => hollowSelectedBrush()),
     button('Merge with another brush', () => mergeSelectedBrushes()),
     button('Subtract another brush', () => subtractSelectedBrush()),
@@ -1971,7 +2218,12 @@ function renderBrushFaceInspector(parent, brush) {
   const plane = facePlane(face);
   parent.append(make('h2', `Face ${selection.face + 1}`),
     make('p', `normal ${plane.normal.map(value => Math.round(value * 1000) / 1000).join(', ')} · offset ${Math.round(plane.distance * 100) / 100}`, 'muted'));
-  const change = patch => edit(next => { setBrushFaceMaterial(next, brush.id, selection.face, patch); }, 'Face changed');
+  const change = patch => {
+    const faces = selectedBrushFaces();
+    edit(next => {
+      for (const target of faces) setBrushFaceMaterial(next, target.brushId, target.faceIndex, patch);
+    }, faces.length > 1 ? `${faces.length} faces changed` : 'Face changed');
+  };
   imageAssetField(parent, 'Texture', face.texture, value => change({ texture: value }), ['texture', 'flat', 'sprite']);
   field(parent, 'Texture X offset', input(face.offsetX ?? 0, 'number', value => change({ offsetX: value })));
   field(parent, 'Texture Y offset', input(face.offsetY ?? 0, 'number', value => change({ offsetY: value })));
@@ -1981,43 +2233,107 @@ function renderBrushFaceInspector(parent, brush) {
   if (face.uvBasis) {
     parent.append(make('p', 'This face keeps the texture basis from the imported .map. Changing an offset, scale or rotation replaces it with the value you type.', 'muted'));
   }
-  field(parent, 'Push along normal', input(0, 'number', value => edit(next => {
-    moveBrushFace(next, brush.id, selection.face, value);
-  }, 'Face pushed')));
+  field(parent, 'Push along normal', input(0, 'number', value => {
+    const targets = selectedBrushFaces();
+    edit(next => { moveBrushFaces(next, targets, value); }, targets.length > 1 ? 'Faces pushed' : 'Face pushed');
+  }));
+  parent.append(button('Extrude selected faces…', extrudeSelectedFaces));
   field(parent, 'Shader', select([['', 'Same as the brush'], ...(project.shaders || []).map(shader => [shader.id, shader.name]),
     ...libraryOptions('surface')],
-    face.shaderId || '', id => edit(next => {
-      const target = next.map.brushes.find(entry => entry.id === brush.id);
-      const faces = facesOf(target);
-      if (id.startsWith('library:')) faces[selection.face].shaderId = installLibraryShader(next, id.slice('library:'.length));
-      else if (id) faces[selection.face].shaderId = id; else delete faces[selection.face].shaderId;
-    }, 'Face shader changed'), 'Face shader'));
+    face.shaderId || '', id => {
+      const targets = selectedBrushFaces();
+      edit(next => {
+        const shaderId = id.startsWith('library:') ? installLibraryShader(next, id.slice('library:'.length)) : id || undefined;
+        for (const target of targets) setBrushFaceMaterial(next, target.brushId, target.faceIndex, { shaderId });
+      }, targets.length > 1 ? `${targets.length} face shaders changed` : 'Face shader changed');
+    }, 'Face shader'));
   parent.append(button('Back to the brush', () => { selection = { kind: 'brush', id: brush.id }; render(); }));
   parent.append(make('p', 'A face is a plane and a texture frame. Moving it keeps that frame, so a texture does not slide when a wall is pushed out.', 'muted'));
 }
 
 /**
- * Switch the brush tool between whole-brush, face and corner editing.
+ * Switch the brush tool between whole-brush and component editing.
  *
  * The selection follows the tool, because a face selection in object mode would show a face
  * highlight with no way to edit it. The 3D view rebuilds its pickable meshes so the same tool
  * decides what a click means in both views.
  */
 function setBrushMode(mode) {
+  closeBrushAmend();
+  const ids = selection?.kind?.startsWith('brush')
+    ? [...new Set([...(selection.componentScope || []), ...selectedBrushIds()])] : [];
+  let converted = null;
+  const componentModes = { brushFace: 'face', brushEdge: 'edge', brushVertex: 'vertex' };
+  if (componentModes[selection?.kind] && mode !== 'object' && mode !== componentModes[selection.kind]) {
+    syncMultiSelection();
+    const oldKind = selection.kind, oldKeys = new Set(multiSelection);
+    converted = [];
+    for (const id of ids) {
+      const brush = (project.map.brushes || []).find(item => item.id === id);
+      if (!brush) continue;
+      const geometry = brushGeometry(brush), edges = brushEdgeIndexes(brush);
+      const vertexKey = index => `${id}:${index}`;
+      const faceVertices = face => face.points.map(point => geometry.vertices.findIndex(vertex =>
+        Math.hypot(...vertex.map((value, axis) => value - point[axis])) < 1e-4));
+      const selectedVertices = new Set();
+      if (oldKind === 'brushEdge') edges.forEach((edge, index) => {
+        if (oldKeys.has(`${id}:${index}`)) edge.forEach(vertex => selectedVertices.add(vertex));
+      });
+      if (oldKind === 'brushVertex') geometry.vertices.forEach((_, index) => {
+        if (oldKeys.has(vertexKey(index))) selectedVertices.add(index);
+      });
+      if (oldKind === 'brushFace') for (const face of geometry.faces) {
+        if (oldKeys.has(`${id}:${face.index}`))
+          for (const vertex of faceVertices(face)) if (vertex >= 0) selectedVertices.add(vertex);
+      }
+      if (mode === 'edge') edges.forEach((edge, index) => {
+        const fromFace = oldKind === 'brushFace' && geometry.faces.some(face =>
+          oldKeys.has(`${id}:${face.index}`) && edge.every(vertex => faceVertices(face).includes(vertex)));
+        if (fromFace || oldKind === 'brushVertex' && edge.every(vertex => selectedVertices.has(vertex)))
+          converted.push(`${id}:${index}`);
+      });
+      else if (mode === 'vertex') for (const vertex of selectedVertices) converted.push(vertexKey(vertex));
+      else for (const face of geometry.faces) {
+        const vertices = faceVertices(face);
+        if (vertices.length >= 3 && vertices.every(vertex => selectedVertices.has(vertex)))
+          converted.push(`${id}:${face.index}`);
+      }
+    }
+  }
   brushMode = mode;
-  if (selection?.kind?.startsWith('brush')) {
-    if (mode === 'face') selection = { kind: 'brushFace', id: selection.id, face: selection.face ?? 0 };
-    else if (mode === 'vertex') selection = { kind: 'brushVertex', id: selection.id, index: selection.index ?? 0 };
-    else selection = { kind: 'brush', id: selection.id };
+  if (converted) {
+    const kind = mode === 'edge' ? 'brushEdge' : mode === 'vertex' ? 'brushVertex' : 'brushFace';
+    if (converted.length) {
+      const separator = converted[0].lastIndexOf(':');
+      selection = { kind, id: converted[0].slice(0, separator), componentScope: ids,
+        ...(kind === 'brushFace' ? { face: Number(converted[0].slice(separator + 1)) }
+          : { index: Number(converted[0].slice(separator + 1)) }) };
+      multiSelection = converted; multiSelectionKind = kind; lastPrimarySelection = converted[0];
+    } else {
+      selection = ids.length ? { kind: 'brush', id: ids[0] } : null;
+      multiSelection = ids; multiSelectionKind = ids.length ? 'brush' : null; lastPrimarySelection = ids[0] || null;
+    }
+  } else if (selection?.kind?.startsWith('brush')) {
+    if (mode === 'face') selection = { kind: 'brushFace', id: selection.id, face: selection.face ?? 0, componentScope: ids };
+    else if (mode === 'edge') selection = { kind: 'brushEdge', id: selection.id, index: selection.kind === 'brushEdge' ? selection.index : 0, componentScope: ids };
+    else if (mode === 'vertex') selection = { kind: 'brushVertex', id: selection.id, index: selection.index ?? 0, componentScope: ids };
+    else {
+      selection = { kind: 'brush', id: selection.id };
+      multiSelection = ids;
+      multiSelectionKind = 'brush';
+      lastPrimarySelection = selection.id;
+    }
   }
   sceneEditor?.refreshBrushes();
   render();
 }
-function startClip(brushId) {
+function startClip(brushId, knife = false) {
   selection = { kind: 'brush', id: brushId };
-  clipDraft = { brushId, points: [], hover: null };
+  clipDraft = { brushId, points: [], hover: null, knife };
   $('tool').value = 'select';
-  status('Clip: click two points in a 2D view to place the cutting plane. Enter clips, Shift+Enter keeps both halves, Escape cancels.');
+  status(knife
+    ? 'Knife: click two points in a 2D view to place the cutting plane. Enter splits the brush, Escape cancels.'
+    : 'Clip: click two points in a 2D view to place the cutting plane. Enter clips, Shift+Enter keeps both halves, Escape cancels.');
   mapNeedsDraw = true;
 }
 function applyClip(keepBoth) {
@@ -2026,9 +2342,10 @@ function applyClip(keepBoth) {
   if (!a || !b) { status('Clip needs two points', true); return; }
   try {
     const plane = clipPlaneFromView(mapProjection, a, b);
-    edit(next => { clipBrush(next, clipDraft.brushId, plane, { keepBoth }); },
-      keepBoth ? 'Brush split in two' : 'Brush clipped');
-  } catch (error) { status(error.message, true); }
+    const split = clipDraft.knife || keepBoth;
+    edit(next => { clipBrush(next, clipDraft.brushId, plane, { keepBoth: split }); },
+      split ? 'Brush split in two' : 'Brush clipped');
+  } catch (error) { status(error.message, true); return; }
   clipDraft = null;
   mapNeedsDraw = true;
 }
@@ -2038,6 +2355,98 @@ function hollowSelectedBrush() {
   try {
     edit(next => { hollowBrush(next, selection.id, thickness); }, `Brush hollowed with ${thickness}-unit walls`);
   } catch (error) { status(error.message, true); }
+}
+function closeBrushAmend() {
+  if (!brushAmend) return;
+  brushAmend = null;
+  $('brush-amend').hidden = true;
+  $('brush-amend-error').textContent = '';
+}
+function extrusionDirection(source, targets, choice) {
+  const axes = { '+x': [1, 0, 0], '-x': [-1, 0, 0], '+y': [0, 1, 0],
+    '-y': [0, -1, 0], '+z': [0, 0, 1], '-z': [0, 0, -1] };
+  if (choice === 'outward') return null;
+  if (choice in axes) return axes[choice];
+  if (choice !== 'average') throw new Error('Unknown extrusion direction');
+  return targets.reduce((sum, target) => {
+    const brush = (source.map.brushes || []).find(item => item.id === target.brushId);
+    const face = brush && facesOf(brush)[target.faceIndex];
+    if (!face) throw new Error('That face no longer exists');
+    return facePlane(face).normal.map((value, index) => sum[index] + value);
+  }, [0, 0, 0]);
+}
+function selectExtrusionCaps(created) {
+  multiSelection = created.map(brush => `${brush.id}:1`);
+  multiSelectionKind = 'brushFace';
+  selection = { kind: 'brushFace', id: created[0].id, face: 1 };
+  lastPrimarySelection = multiSelection[0];
+  brushMode = 'face';
+}
+function amendExtrusion() {
+  if (!brushAmend) return;
+  const state = brushAmend;
+  if (project !== state.current) { closeBrushAmend(); status('The project changed; extrusion controls were closed', true); return; }
+  try {
+    const text = $('brush-amend-distance').value.trim(), distance = Number(text);
+    if (!text || !Number.isFinite(distance) || distance <= 0) throw new Error('Extrusion distance must be a positive number');
+    const direction = extrusionDirection(state.baseline, state.targets, $('brush-amend-direction').value);
+    const next = cloneProjectForEdit(state.baseline, { shareActors: true });
+    const created = state.targets.map(target => extrudeBrushFace(next, target.brushId, target.faceIndex, distance,
+      { direction, even: $('brush-amend-even').checked }));
+    syncRampModels(next);
+    validateProject(next, { fast: true });
+    project = next;
+    state.current = next;
+    selectExtrusionCaps(created);
+    dirty = true;
+    editVersion++;
+    $('brush-amend-error').textContent = '';
+    persistDraft();
+    render();
+    globalThis.__opendleWindows?.commit(project);
+    status('Extrusion updated');
+  } catch (error) {
+    $('brush-amend-error').textContent = error.message;
+    status(error.message, true);
+  }
+}
+$('brush-amend').addEventListener('input', amendExtrusion);
+$('brush-amend').addEventListener('submit', event => { event.preventDefault(); closeBrushAmend(); });
+document.addEventListener('pointerdown', event => {
+  if (brushAmend && !$('brush-amend').contains(event.target)) closeBrushAmend();
+}, true);
+document.addEventListener('keydown', event => {
+  if (!brushAmend) return;
+  if (event.code === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    closeBrushAmend();
+  } else if (!$('brush-amend').contains(event.target)) closeBrushAmend();
+}, true);
+async function extrudeSelectedFaces() {
+  const targets = selectedBrushFaces();
+  if (!targets.length) { status('Select a brush face to extrude', true); return; }
+  const baseline = project;
+  const answer = await askText('Extrude selected faces outwards by how many units?', String(Number($('grid').value)));
+  if (answer === null) return;
+  if (project !== baseline) { status('The project changed while extrusion was open; select the faces and try again', true); return; }
+  const distance = Number(answer.trim());
+  if (!answer.trim() || !Number.isFinite(distance) || distance <= 0) {
+    status('Extrusion distance must be a positive number', true); return;
+  }
+  const created = [];
+  try {
+    edit(next => {
+      for (const target of targets) created.push(extrudeBrushFace(next, target.brushId, target.faceIndex, distance));
+    }, targets.length > 1 ? `${targets.length} faces extruded` : 'Face extruded');
+  } catch (error) { status(error.message, true); return; }
+  selectExtrusionCaps(created);
+  brushAmend = { baseline, targets, current: project };
+  $('brush-amend-distance').value = String(distance);
+  $('brush-amend-direction').value = 'outward';
+  $('brush-amend-even').checked = false;
+  $('brush-amend').hidden = false;
+  render();
 }
 function mergeSelectedBrushes() {
   const ids = selectedBrushIds();
@@ -2091,7 +2500,7 @@ function renderInspector() {
   selection = { ...selection, id: layoutSelection(project, selection).id };
   delete selection.group;
   const collection = { entity: 'entities', vertex: 'vertices', wall: 'walls', sector: 'sectors',
-    brush: 'brushes', brushFace: 'brushes', brushVertex: 'brushes' }[selection.kind];
+    brush: 'brushes', brushFace: 'brushes', brushVertex: 'brushes', brushEdge: 'brushes' }[selection.kind];
   const item = project.map[collection]?.find(value => value.id === selection.id);
   if (!item) { selection = null; renderInspector(); return; }
   const instance = selection.kind === 'entity' ? sceneInstanceOf(project, item.id) : null;
@@ -2124,7 +2533,7 @@ function renderInspector() {
     if (selection.kind === 'entity' && key === 'elevation') delete target.z;
   });
   parent.append(make('h2', `${selection.kind[0].toUpperCase()}${selection.kind.slice(1)}`), make('p', item.id, 'muted'));
-  if (['entity', 'wall', 'sector', 'brush', 'brushFace', 'brushVertex'].includes(selection.kind)) {
+  if (['entity', 'wall', 'sector', 'brush', 'brushFace', 'brushVertex', 'brushEdge'].includes(selection.kind)) {
     const brushTarget = selection.kind.startsWith('brush');
     field(parent, 'World layer', select(worldLayers(project).map(layer => [layer.id, layer.name]),
       (brushTarget ? item.layerId : item.worldLayerId) || 'default', value => edit(next => {
@@ -2132,7 +2541,7 @@ function renderInspector() {
         if (brushTarget) target.layerId = value; else target.worldLayerId = value;
       }, 'Object moved to world layer')));
   }
-  if (project.importSource) {
+  if (project.importSource && ['entity', 'vertex', 'wall', 'sector'].includes(selection.kind)) {
     const types = { entity: ['thing', /^thing(\d+)$/], vertex: ['vertex', /^v(\d+)$/],
       wall: ['linedef', /^w(\d+)$/], sector: ['sector', /^sector(\d+)$/] };
     const [type, pattern] = types[selection.kind], match = pattern.exec(item.id);
@@ -2149,9 +2558,23 @@ function renderInspector() {
     renderBrushInspector(parent, item);
   } else if (selection.kind === 'brushFace') {
     renderBrushFaceInspector(parent, item);
+  } else if (selection.kind === 'brushEdge') {
+    const edge = brushGeometry(item).edges[selection.index];
+    $('selection-kind').textContent = 'Brush edge';
+    const midpoint = edge?.[0].map((value, axis) => (value + edge[1][axis]) / 2);
+    parent.append(make('h2', 'Brush edge'),
+      make('p', midpoint ? midpoint.map(value => Math.round(value * 100) / 100).join(', ') : 'This edge no longer exists', 'muted'));
+    if (midpoint) for (const [axis, label] of [[0, 'X'], [1, 'Y'], [2, 'Z']]) {
+      field(parent, label, input(midpoint[axis], 'number', value => {
+        const delta = [0, 0, 0]; delta[axis] = value - midpoint[axis];
+        let remapped;
+        edit(next => { remapped = moveBrushEdges(next, selectedBrushEdges(), delta); }, 'Brush edges moved');
+        restoreBrushEdgeSelection(remapped); render();
+      }));
+    }
   } else if (selection.kind === 'brushVertex') {
     const brush = project.map.brushes.find(entry => entry.id === item.id);
-    const vertex = brush && brushVertices(brush)[item.index];
+    const vertex = brush && brushVertices(brush)[selection.index];
     $('selection-kind').textContent = 'Brush corner';
     parent.append(make('h2', 'Brush corner'),
       make('p', vertex ? vertex.map(value => Math.round(value * 100) / 100).join(', ') : 'This corner no longer exists', 'muted'));
@@ -2159,12 +2582,27 @@ function renderInspector() {
       field(parent, label, input(vertex[axis], 'number', value => {
         const target = [...vertex];
         target[axis] = value;
-        edit(next => { moveBrushVertex(next, brush.id, item.index, target); }, 'Brush corner moved');
+        const targets = selectedBrushVertices();
+        const delta = target.map((value, index) => value - vertex[index]);
+        let remapped;
+        edit(next => { remapped = moveBrushVertices(next, targets, delta); }, 'Brush corners moved');
+        restoreBrushVertexSelection(remapped);
+        render();
       }));
     }
   } else if (selection.kind === 'sector') {
-    field(parent, 'Floor height', input(item.floorHeight, 'number', value => update('floorHeight', value)));
-    field(parent, 'Ceiling height', input(item.ceilingHeight, 'number', value => update('ceilingHeight', value)));
+    const sectorIds = selectedSectorIds();
+    if (sectorIds.length > 1) parent.append(make('p', `${sectorIds.length} sectors selected. Heights move together; other properties edit the primary sector.`, 'muted'));
+    const height = (key, value) => edit(next => {
+      const shift = value - item[key];
+      for (const id of sectorIds) {
+        const sector = next.map.sectors.find(entry => entry.id === id);
+        if (!sector) throw new Error('A selected sector no longer exists');
+        sector[key] += shift;
+      }
+    }, 'Sector height updated');
+    field(parent, 'Floor height', input(item.floorHeight, 'number', value => height('floorHeight', value)));
+    field(parent, 'Ceiling height', input(item.ceilingHeight, 'number', value => height('ceilingHeight', value)));
     renderDoorProperties(parent, item);
     imageAssetField(parent, 'Floor material', item.floorAsset, value => update('floorAsset', value), ['flat', 'texture']);
     imageAssetField(parent, 'Ceiling material', item.ceilingAsset, value => update('ceilingAsset', value), ['flat', 'texture']);
@@ -2985,14 +3423,21 @@ document.addEventListener('keydown', event => {
 // Brush tool modes, the way TrenchBroom switches between object, face and vertex editing.
 document.addEventListener('keydown', event => {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
-  if (!['Digit1', 'Digit2', 'Digit3'].includes(event.code)) return;
+  if (!['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(event.code)) return;
   if ($('map-panel').hidden || (runtime && $('play-dialog').open)) return;
   if (event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
   if (!selection?.kind?.startsWith('brush')) return;
   event.preventDefault();
-  const mode = event.code === 'Digit2' ? 'face' : event.code === 'Digit3' ? 'vertex' : 'object';
+  const mode = event.code === 'Digit2' ? 'face' : event.code === 'Digit3' ? 'vertex' : event.code === 'Digit4' ? 'edge' : 'object';
   setBrushMode(mode);
-  status(mode === 'face' ? 'Face mode' : mode === 'vertex' ? 'Corner mode' : 'Object mode');
+  status(mode === 'face' ? 'Face mode' : mode === 'vertex' ? 'Corner mode' : mode === 'edge' ? 'Edge mode' : 'Object mode');
+});
+document.addEventListener('keydown', event => {
+  if (event.code !== 'KeyE' || !event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+  if ($('map-panel').hidden || (runtime && $('play-dialog').open) || selection?.kind !== 'brushFace') return;
+  if (event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+  event.preventDefault();
+  void guard(extrudeSelectedFaces)();
 });
 // Delete removes whatever is selected, as it does in the 3D view. Walls, sectors and vertices
 // have no safe removal yet, so they are left alone rather than half-deleted.
@@ -3001,7 +3446,7 @@ document.addEventListener('keydown', event => {
   if (geometryCutActive()) return;
   // The 3D view listens on its own canvas for this key, so it must not delete twice.
   if (sceneMode === '3d' || (runtime && $('play-dialog').open)) return;
-  if (!['entity', 'path', 'pathPoint', 'brush', 'brushFace', 'brushVertex'].includes(selection?.kind)) return;
+  if (!['entity', 'path', 'pathPoint', 'brush', 'brushFace', 'brushVertex', 'brushEdge'].includes(selection?.kind)) return;
   // The map has to be the tab the user is looking at: Delete in the Events, Actors, Scripts or
   // Timeline tab deleted an object on a layout nobody could see (recoverable with Ctrl+Z, but with
   // no visible reason). Its neighbours — the brush-mode digits and the cut tools — already check.
@@ -4247,8 +4692,9 @@ document.addEventListener('keydown', event => {
     event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
   if (event.code === 'Escape') {
     event.preventDefault();
+    const knife = clipDraft.knife;
     clipDraft = null; mapNeedsDraw = true;
-    status('Clip cancelled');
+    status(knife ? 'Knife cancelled' : 'Clip cancelled');
     return;
   }
   if (event.code === 'Backspace' && clipDraft.points.length) {
@@ -4390,7 +4836,7 @@ function brushBoundsFromView(a, b) {
   return sharedBrushBoundsFromView(mapProjection, a, b, Math.max(grid, 128));
 }
 function brushIsSelected(brushId) {
-  return ['brush', 'brushFace', 'brushVertex'].includes(selection?.kind) && selection?.id === brushId;
+  return ['brush', 'brushFace', 'brushVertex', 'brushEdge'].includes(selection?.kind) && selection?.id === brushId;
 }
 /**
  * Whether the plan shows a brush, which is a question about its layer and nothing else.
@@ -4438,15 +4884,38 @@ function gripAt(point) {
 }
 function brushVertexAt(point) {
   if (!['brush', 'brushVertex'].includes(selection?.kind)) return null;
-  const brush = (project.map.brushes || []).find(item => item.id === selection.id);
-  if (!brush || brush.locked) return null;
   const tolerance = 9 / camera.zoom;
   let best = null;
-  brushVertices(brush).forEach((vertex, index) => {
-    const projected = projectWorld(vertex);
-    const distance = Math.hypot(projected.x - point.x, projected.y - point.y);
-    if (distance <= tolerance && (!best || distance < best.distance)) best = { index, vertex, distance };
-  });
+  const ids = new Set([...(selection.componentScope || []), ...selectedBrushIds()]);
+  for (const brush of project.map.brushes || []) {
+    if (!ids.has(brush.id) || brush.locked || !brushLayerShown(brush)) continue;
+    brushVertices(brush).forEach((vertex, index) => {
+      const projected = projectWorld(vertex);
+      const distance = Math.hypot(projected.x - point.x, projected.y - point.y);
+      if (distance <= tolerance && (!best || distance < best.distance)) best = { brushId: brush.id, index, vertex, distance };
+    });
+  }
+  return best;
+}
+function nearestBrushEdge(brush, point, face = null) {
+  const geometry = brushGeometry(brush);
+  let best = null;
+  for (const [index, edge] of geometry.edges.entries()) {
+    if (face && !edge.every(endpoint => face.points.some(vertex =>
+      Math.hypot(...vertex.map((value, axis) => value - endpoint[axis])) < 1e-4))) continue;
+    const distance = distanceToSegment(point.x, point.y, projectWorld(edge[0]), projectWorld(edge[1]));
+    if (!best || distance < best.distance) best = { brushId: brush.id, index, edge, distance };
+  }
+  return best;
+}
+function brushEdgeAt(point) {
+  const ids = new Set([...(selection?.componentScope || []), ...selectedBrushIds()]);
+  let best = null;
+  for (const brush of project.map.brushes || []) {
+    if (!ids.has(brush.id) || brush.locked || !brushLayerShown(brush)) continue;
+    const edge = nearestBrushEdge(brush, point);
+    if (edge && edge.distance <= 9 / camera.zoom && (!best || edge.distance < best.distance)) best = edge;
+  }
   return best;
 }
 function brushFaceAt(point) {
@@ -4478,6 +4947,25 @@ function pointInPolygon2d(point, polygon, tolerance = 0) {
     return distanceToSegment(point.x, point.y, corner, next) <= tolerance;
   });
 }
+function polygonIntersectsBox2d(polygon, left, top, right, bottom) {
+  const inside = point => point.x >= left && point.x <= right && point.y >= top && point.y <= bottom;
+  if (polygon.some(inside)) return true;
+  if ([{ x: left, y: top }, { x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom }]
+    .some(point => pointInPolygon2d(point, polygon))) return true;
+  return polygon.some((a, index) => {
+    const b = polygon[(index + 1) % polygon.length];
+    let start = 0, end = 1;
+    for (const [axis, min, max] of [['x', left, right], ['y', top, bottom]]) {
+      const delta = b[axis] - a[axis];
+      if (!delta) { if (a[axis] < min || a[axis] > max) return false; continue; }
+      const first = (min - a[axis]) / delta, second = (max - a[axis]) / delta;
+      start = Math.max(start, Math.min(first, second));
+      end = Math.min(end, Math.max(first, second));
+      if (start > end) return false;
+    }
+    return true;
+  });
+}
 /** Where a brush corner is drawn while a drag that has not been committed yet is in progress. */
 function brushPointPreview(brush, corner) {
   if (!drag) return corner;
@@ -4490,9 +4978,9 @@ function brushPointPreview(brush, corner) {
     offset[vAxis] = drag.viewEnd.v - drag.viewStart.v;
     return [corner[0] + offset[0], corner[1] + offset[1], corner[2] + offset[2]];
   }
-  if (drag.kind === 'brushVertex' && drag.brushId === brush.id && drag.vertexPoint && drag.target) {
-    return Math.hypot(corner[0] - drag.vertexPoint[0], corner[1] - drag.vertexPoint[1], corner[2] - drag.vertexPoint[2]) < 1e-4
-      ? drag.target : corner;
+  if (['brushVertex', 'brushEdge'].includes(drag.kind) && drag.target && drag.points?.some(item => item.brushId === brush.id
+    && Math.hypot(...corner.map((value, index) => value - item.point[index])) < 1e-4)) {
+    return corner.map((value, index) => value + drag.target[index] - drag.vertexPoint[index]);
   }
   return corner;
 }
@@ -4502,6 +4990,8 @@ function drawBrushes2d(hiddenWorldLayers) {
   // brush, which on a compiled Quake 3 map is thirty million comparisons a frame.
   const selectedSet = new Set(selectedBrushIds());
   const faces = new Set(multiSelectionKind === 'brushFace' ? multiSelection : []);
+  const vertices = new Set(multiSelectionKind === 'brushVertex' ? multiSelection : []);
+  const selectedEdges = new Set(multiSelectionKind === 'brushEdge' ? multiSelection : []);
   for (const brush of brushes) {
     if (!brushLayerShown(brush, hiddenWorldLayers)) continue;
     const selected = selectedSet.has(brush.id);
@@ -4545,10 +5035,20 @@ function drawBrushes2d(hiddenWorldLayers) {
     }
     ctx.stroke();
     if (invisible) ctx.setLineDash([]);
+    if (brushMode === 'edge' && selected) {
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3 / camera.zoom;
+      ctx.beginPath();
+      geometry.edges.forEach(([a, b], index) => {
+        if (!selectedEdges.has(`${brush.id}:${index}`)) return;
+        const pa = projectWorld(previewPoint(a)), pb = projectWorld(previewPoint(b));
+        ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y);
+      });
+      ctx.stroke();
+    }
     if (selected) {
-      ctx.fillStyle = '#ffffff';
       const size = 7 / camera.zoom;
-      for (const vertex of geometry.vertices) {
+      for (const [index, vertex] of (brushMode === 'edge' ? [] : geometry.vertices).entries()) {
+        ctx.fillStyle = brushMode === 'vertex' && !vertices.has(`${brush.id}:${index}`) ? '#777777' : '#ffffff';
         const projected = projectWorld(previewPoint(vertex));
         ctx.fillRect(projected.x - size / 2, projected.y - size / 2, size, size);
       }
@@ -4595,8 +5095,10 @@ function drawMap() {
   ctx.translate(width / 2, height / 2);
   ctx.scale(camera.zoom, camera.zoom);
   ctx.translate(-camera.x, -camera.y);
+  const selectedSectors = new Set(selectedSectorIds());
   for (const sector of mapSectors) {
     if (hiddenWorldLayers.has(sector.worldLayerId)) continue;
+    const selected = selectedSectors.has(sector.id);
     if (mapProjection === 'xy') {
       ctx.beginPath();
       for (const ring of sector.rings) {
@@ -4606,11 +5108,11 @@ function drawMap() {
         });
         ctx.closePath();
       }
-      ctx.fillStyle = selection?.id === sector.id ? '#4179aa70' : `rgba(150,170,195,${sector.light / 255 * .07})`;
+      ctx.fillStyle = selected ? '#4179aa70' : `rgba(150,170,195,${sector.light / 255 * .07})`;
       ctx.fill('evenodd');
     } else {
-      ctx.fillStyle = selection?.id === sector.id ? '#4179aa55' : `rgba(150,170,195,${sector.light / 255 * .035})`;
-      ctx.strokeStyle = selection?.id === sector.id ? '#d4c28e' : '#707880';
+      ctx.fillStyle = selected ? '#4179aa55' : `rgba(150,170,195,${sector.light / 255 * .035})`;
+      ctx.strokeStyle = selected ? '#d4c28e' : '#707880';
       ctx.lineWidth = 1 / camera.zoom;
       for (const ring of sector.rings) {
         for (let index = 0; index < ring.length; index++) {
@@ -4910,8 +5412,10 @@ function applyMaterialToSelection(materialId) {
       ? { kind: 'wallSide', wallId: selection.id, side: 'right', part: 'middle' }
       : null;
   if (!target) return false;
+  const targets = target.kind === 'brushFace'
+    ? selectedBrushFaces().map(face => ({ kind: 'brushFace', ...face })) : [target];
   edit(next => {
-    assignMaterial(next, materialId, target);
+    for (const item of targets) assignMaterial(next, materialId, item);
   }, 'Material applied');
   return true;
 }
@@ -4953,8 +5457,19 @@ function brushMenuItems(brush) {
       selection = { kind: 'brush', id: brush.id }; setBrushMode('vertex');
       status('Corner mode: drag a corner to reshape the brush.');
     } },
+    { label: 'Select edges', run: () => {
+      selection = { kind: 'brush', id: brush.id }; setBrushMode('edge');
+      status('Edge mode: click or drag an edge to reshape the brush.');
+    } },
+    { label: brushMode === 'face' ? 'Select all faces' : brushMode === 'vertex' ? 'Select all corners' : brushMode === 'edge' ? 'Select all edges' : 'Select all brushes', hint: 'Ctrl+A',
+      run: () => brushMode === 'object' ? selectAllBrushes() : selectBrushComponents() },
+    { label: brushMode === 'face' ? 'Invert face selection' : brushMode === 'vertex' ? 'Invert corner selection' : brushMode === 'edge' ? 'Invert edge selection' : 'Invert brush selection', hint: 'Ctrl+I',
+      run: () => brushMode === 'object' ? selectAllBrushes(true) : selectBrushComponents(true) },
+    ...(selection?.kind === 'brushFace' ? [{ label: 'Extrude selected faces…', hint: 'Shift+E',
+      run: guard(extrudeSelectedFaces) }] : []),
     { separator: true },
     { label: 'Clip\u2026', hint: 'Draw two points in a 2D view; Enter clips, Shift+Enter splits', run: () => startClip(brush.id) },
+    { label: 'Knife: split with a line\u2026', hint: 'Draw two points in a 2D view; Enter splits', run: () => startClip(brush.id, true) },
     { label: 'Hollow\u2026', hint: `Keep ${Number($('grid').value)}-unit walls`, run: () => { selection = { kind: 'brush', id: brush.id }; hollowSelectedBrush(); } },
     { label: `Merge ${Math.max(1, selectedBrushIds().length)} brushes`, disabled: selectedBrushIds().length < 2, run: () => {
       mergeSelectedBrushes();
@@ -5132,6 +5647,22 @@ document.addEventListener('keydown', event => {
     button.click();
     return;
   }
+  const brushSelection = ['brush', 'brushFace', 'brushVertex', 'brushEdge'].includes(selection?.kind)
+    || (!selection && brushMode === 'object' && (event.target === canvas || event.target === $('scene-3d'))
+      && (project?.map?.brushes || []).length > 0);
+  if (!event.shiftKey && ['KeyA', 'KeyI'].includes(event.code) && !$('map-panel').hidden
+    && selection?.kind === 'sector' && !document.querySelector('dialog[open], .text-prompt')) {
+    event.preventDefault();
+    selectAllSectors(event.code === 'KeyI');
+    return;
+  }
+  if (!event.shiftKey && ['KeyA', 'KeyI'].includes(event.code) && !$('map-panel').hidden
+    && brushSelection && !document.querySelector('dialog[open], .text-prompt')) {
+    event.preventDefault();
+    if (brushMode === 'face' || brushMode === 'vertex' || brushMode === 'edge') selectBrushComponents(event.code === 'KeyI');
+    else if (brushMode === 'object') selectAllBrushes(event.code === 'KeyI');
+    return;
+  }
   if (event.shiftKey || !['KeyC', 'KeyV', 'KeyD'].includes(event.code)) return;
   if (!$('timesheet-panel').hidden) {
     timesheetPanel.handleClipboardKey(event);
@@ -5172,6 +5703,15 @@ function hitTest(point) {
   }
   const entity = project.map.entities.find(item => !locked.has(item.id) && !lockedLayers.has(item.worldLayerId) && entityHit(item));
   if (entity) return { kind: 'entity', id: entity.id };
+  const view = viewCoordsOf(point);
+  if (brushMode === 'vertex') {
+    const corner = brushVertexAt(view);
+    if (corner) return { kind: 'brushVertex', id: corner.brushId, index: corner.index };
+  }
+  if (brushMode === 'edge') {
+    const edge = brushEdgeAt(view);
+    if (edge) return { kind: 'brushEdge', id: edge.brushId, index: edge.index };
+  }
   const vertex = project.map.vertices.find(item => distanceTo(item, sectorAt(mapSectors, item.x, item.y)?.floorHeight || 0) < tolerance * .7);
   if (vertex) return { kind: 'vertex', id: vertex.id };
   // Brushes sit above the old sector geometry: they are the thing the mapper is building, so a
@@ -5179,16 +5719,28 @@ function hitTest(point) {
   const clickableBrushes = (project.map.brushes || []).filter(brush => brushLayerShown(brush) && !brush.locked);
   for (let index = clickableBrushes.length - 1; index >= 0; index--) {
     const brush = clickableBrushes[index];
-    if (selection?.kind === 'brushVertex' && selection.id === brush.id) {
-      const corner = brushVertexAt(point);
-      if (corner) return { kind: 'brushVertex', id: brush.id, index: corner.index };
-    }
     if (brushMode === 'face' || selection?.kind === 'brushFace') {
-      const faceHit = brushFaceAt(point);
+      const faceHit = brushFaceAt(view);
       if (faceHit?.brush.id === brush.id) return { kind: 'brushFace', id: brush.id, face: faceHit.faceIndex };
     }
-    const faces = brushGeometry(brush).faces;
-    if (faces.some(face => face.points.length >= 3 && pointInPolygon2d(point, face.points.map(projectWorld), 2 / camera.zoom))) {
+    const geometry = brushGeometry(brush);
+    const face = geometry.faces.find(face => face.points.length >= 3
+      && pointInPolygon2d(view, face.points.map(projectWorld), 2 / camera.zoom));
+    if (face) {
+      if (brushMode === 'edge') {
+        const edge = nearestBrushEdge(brush, view, face);
+        if (edge) return { kind: 'brushEdge', id: brush.id, index: edge.index };
+      }
+      if (brushMode === 'vertex') {
+        const nearest = face.points.reduce((best, vertex) => {
+          const projected = projectWorld(vertex);
+          const distance = Math.hypot(projected.x - view.x, projected.y - view.y);
+          return !best || distance < best.distance ? { vertex, distance } : best;
+        }, null);
+        const corner = geometry.vertices.findIndex(vertex =>
+          Math.hypot(...vertex.map((value, axis) => value - nearest.vertex[axis])) < 1e-4);
+        if (corner >= 0) return { kind: 'brushVertex', id: brush.id, index: corner };
+      }
       return { kind: 'brush', id: brush.id };
     }
   }
@@ -5201,26 +5753,39 @@ function hitTest(point) {
   const sector = sectorAt(mapSectors, point.x, point.y);
   return sector ? { kind: 'sector', id: sector.id } : null;
 }
+function toggleMapHit(hit) {
+  const entity = hit?.kind === 'entity' ? project.map.entities.find(item => item.id === hit.id) : null;
+  if (entity) { selectObject(entity, true); return true; }
+  if (['brush', 'brushFace', 'brushVertex', 'brushEdge'].includes(hit?.kind)) { selectBrushLike(hit, true); return true; }
+  if (hit?.kind === 'sector') { selectSector(hit, true); return true; }
+  if (hit?.kind === 'pathPoint') {
+    const path = (project.paths || []).find(item => item.id === hit.pathId);
+    const index = path ? path.points.findIndex(point => point.id === hit.id) : -1;
+    selectPath(hit.pathId, true, { at: index >= 0 && path.points.length > 1 ? index / (path.points.length - 1) : .5 });
+    return true;
+  }
+  return false;
+}
 canvas.addEventListener('contextmenu', event => event.preventDefault());
 canvas.addEventListener('pointerdown', guard(event => {
   if (!project) return;
+  canvas.focus();
   capturePointer(canvas, event.pointerId);
   const point = worldPoint(event);
   if (geometryCutActive() && event.button === 0) { cutTool.click(mapCutPoint(point)); return; }
-  // Ctrl+click builds a set: the objects can then be grouped, copied or moved together.
-  if ((event.ctrlKey || event.metaKey) && event.button === 0) {
+  if ((event.ctrlKey || event.metaKey) && event.button === 0 && toolMode() !== 'select') {
+    if (toggleMapHit(hitTest(point))) return;
+  }
+  if (!clipDraft && event.button === 0 && toolMode() === 'select' && (event.ctrlKey || event.metaKey || event.shiftKey)) {
     const hit = hitTest(point);
-    const entity = hit?.kind === 'entity' ? project.map.entities.find(item => item.id === hit.id) : null;
-    if (entity) { selectObject(entity, true); return; }
-    // A brush joins the set whole, and in face mode the face under the pointer joins it as its
-    // brush plus that plane.
-    if (hit?.kind === 'brush' || hit?.kind === 'brushFace') { selectBrushLike(hit, true); return; }
-    // A route in the map is picked by one of its waypoints, so Ctrl+clicking a waypoint adds the
-    // whole route to the set rather than one point of it.
-    if (hit?.kind === 'pathPoint') {
-      const path = (project.paths || []).find(item => item.id === hit.pathId);
-      const index = path ? path.points.findIndex(point2 => point2.id === hit.id) : -1;
-      selectPath(hit.pathId, true, { at: index >= 0 && path.points.length > 1 ? index / (path.points.length - 1) : .5 });
+    if (event.ctrlKey || event.metaKey || ['brush', 'brushFace', 'brushVertex', 'brushEdge'].includes(hit?.kind)) {
+      syncMultiSelection();
+      const view = snapView(viewCoordsOf(point), event.altKey);
+      drag = { kind: 'pendingMarquee', hit, start: { x: view.u, y: view.v }, end: { x: view.u, y: view.v },
+        additive: event.shiftKey, previousKind: multiSelectionKind, previous: [...multiSelection],
+        previousSelection: selection ? structuredClone(selection) : null, previousPrimary: lastPrimarySelection,
+        clientX: event.clientX, clientY: event.clientY,
+        brushScope: [...new Set([...(selection?.componentScope || []), ...selectedBrushIds()])] };
       return;
     }
   }
@@ -5230,8 +5795,16 @@ canvas.addEventListener('pointerdown', guard(event => {
     drag = { kind: 'pan', button: event.button, clientX: event.clientX, clientY: event.clientY, x: camera.x, y: camera.y,
       startX: event.clientX, startY: event.clientY, moved: false }; return;
   }
-  if (toolMode() === 'select' && event.button === 0 && !hitTest(point)) {
-    drag = { kind: 'marquee', start: snap(point, { bypass: event.altKey }), end: snap(point, { bypass: event.altKey }) };
+  const marqueeHit = toolMode() === 'select' && event.button === 0 ? hitTest(point) : null;
+  if (!clipDraft && toolMode() === 'select' && event.button === 0 && (!marqueeHit || event.shiftKey && marqueeHit.kind === 'sector')) {
+    syncMultiSelection();
+    const view = snapView(viewCoordsOf(point), event.altKey);
+    drag = { kind: 'marquee', start: { x: view.u, y: view.v }, end: { x: view.u, y: view.v },
+      additive: event.shiftKey, previousKind: multiSelectionKind, previous: [...multiSelection],
+      previousSelection: selection ? structuredClone(selection) : null, previousPrimary: lastPrimarySelection,
+      clickSector: event.shiftKey && marqueeHit?.kind === 'sector' ? marqueeHit : null,
+      clientX: event.clientX, clientY: event.clientY,
+      brushScope: [...new Set([...(selection?.componentScope || []), ...selectedBrushIds()])] };
     mapNeedsDraw = true;
     return;
   }
@@ -5258,13 +5831,15 @@ canvas.addEventListener('pointerdown', guard(event => {
   }
   // Clip: two clicks define the plane; Enter cuts, Shift+Enter keeps both halves.
   if (clipDraft) {
-    const view = viewCoordsOf(point);
+    const view = snapView(viewCoordsOf(point), event.altKey);
     if (!clipDraft.points.length) {
       clipDraft.points.push(view);
-      status('Clip: click the second point of the cutting line, then Enter to clip or Shift+Enter to split.');
+      status(clipDraft.knife ? 'Knife: click the second point, then Enter to split.'
+        : 'Clip: click the second point of the cutting line, then Enter to clip or Shift+Enter to split.');
     } else {
-      clipDraft.points.push(view);
-      status('Clip line ready: Enter clips the far side away, Shift+Enter keeps both halves, Escape cancels.');
+      clipDraft.points[1] = view;
+      status(clipDraft.knife ? 'Knife line ready: Enter splits the brush, Escape cancels.'
+        : 'Clip line ready: Enter clips the far side away, Shift+Enter keeps both halves, Escape cancels.');
     }
     mapNeedsDraw = true;
     return;
@@ -5280,16 +5855,59 @@ canvas.addEventListener('pointerdown', guard(event => {
       return;
     }
   }
+  if (event.button === 0 && brushMode === 'edge') {
+    const hit = hitTest(point);
+    if (hit?.kind === 'brushEdge') {
+      const brush = project.map.brushes.find(item => item.id === hit.id);
+      const edge = brush && brushGeometry(brush).edges[hit.index];
+      if (edge) {
+        const next = { kind: 'brushEdge', id: hit.id, index: hit.index };
+        syncMultiSelection();
+        const key = selectionKey(next);
+        if (multiSelectionKind === 'brushEdge' && multiSelection.includes(key)) {
+          if (selection?.componentScope) next.componentScope = selection.componentScope;
+          selection = next; lastPrimarySelection = key;
+        } else { selection = next; syncMultiSelection(); }
+        const edges = selectedBrushEdges();
+        const points = edges.flatMap(target => {
+          const item = project.map.brushes.find(value => value.id === target.brushId);
+          return brushGeometry(item).edges[target.edgeIndex].map(point => ({ brushId: item.id, point }));
+        });
+        const midpoint = edge[0].map((value, axis) => (value + edge[1][axis]) / 2);
+        drag = { kind: 'brushEdge', brushId: hit.id, index: hit.index, vertexPoint: midpoint,
+          edges, points, start: viewCoordsOf(point), end: viewCoordsOf(point), baseline: project, fromFace: true };
+        renderInspector(); mapNeedsDraw = true; return;
+      }
+    }
+  }
   if (event.button === 0 && brushMode === 'vertex') {
-    const hovered = hitTest(viewCoordsOf(point));
-    if (hovered?.kind?.startsWith('brush') && selection?.id !== hovered.id) {
+    const hovered = hitTest(point);
+    if (hovered?.kind === 'brush' && selection?.id !== hovered.id) {
       selection = { kind: 'brush', id: hovered.id };
     }
-    const corner = brushVertexAt(viewCoordsOf(point));
+    const marker = brushVertexAt(viewCoordsOf(point));
+    const brush = hovered?.kind === 'brushVertex' && project.map.brushes.find(item => item.id === hovered.id);
+    const corner = marker || (brush && {
+      brushId: brush.id, index: hovered.index, vertex: brushVertices(brush)[hovered.index],
+    });
     if (corner) {
-      selection = { kind: 'brushVertex', id: selection.id, index: corner.index };
+      const next = { kind: 'brushVertex', id: corner.brushId, index: corner.index };
+      syncMultiSelection();
+      const key = selectionKey(next);
+      if (multiSelectionKind === 'brushVertex' && multiSelection.includes(key)) {
+        if (selection?.componentScope) next.componentScope = selection.componentScope;
+        selection = next;
+        lastPrimarySelection = key;
+      } else {
+        selection = next;
+        syncMultiSelection();
+      }
+      const vertices = selectedBrushVertices();
+      const points = vertices.map(vertex => ({ ...vertex,
+        point: brushVertices(project.map.brushes.find(brush => brush.id === vertex.brushId))[vertex.vertexIndex] }));
       drag = { kind: 'brushVertex', brushId: selection.id, index: corner.index, vertexPoint: corner.vertex,
-        start: viewCoordsOf(point), end: viewCoordsOf(point), baseline: project };
+        vertices, points, start: viewCoordsOf(point), end: viewCoordsOf(point), baseline: project,
+        fromFace: !marker };
       renderInspector();
       mapNeedsDraw = true;
       return;
@@ -5300,9 +5918,19 @@ canvas.addEventListener('pointerdown', guard(event => {
     if (faceHit) {
       const entry = brushGeometry(faceHit.brush).faces.find(item => item.index === faceHit.faceIndex);
       const plane = facePlane(entry);
-      selection = { kind: 'brushFace', id: faceHit.brush.id, face: faceHit.faceIndex };
+      const next = { kind: 'brushFace', id: faceHit.brush.id, face: faceHit.faceIndex };
+      syncMultiSelection();
+      const key = selectionKey(next);
+      if (multiSelectionKind === 'brushFace' && multiSelection.includes(key)) {
+        if (selection?.componentScope) next.componentScope = selection.componentScope;
+        selection = next;
+        lastPrimarySelection = key;
+      } else {
+        selection = next;
+        syncMultiSelection();
+      }
       drag = { kind: 'brushFace', brushId: faceHit.brush.id, face: faceHit.faceIndex, plane,
-        start: viewCoordsOf(point), end: viewCoordsOf(point), baseline: project, distance: 0 };
+        faces: selectedBrushFaces(), start: viewCoordsOf(point), end: viewCoordsOf(point), baseline: project, distance: 0 };
       renderInspector();
       mapNeedsDraw = true;
       return;
@@ -5334,6 +5962,13 @@ canvas.addEventListener('pointerdown', guard(event => {
     }
   }
   const pressed = layoutSelection(project, hitTest(point));
+  if (pressed?.kind === 'sector' && multiSelectionKind === 'sector'
+    && multiSelection.length > 1 && multiSelection.includes(pressed.id)) {
+    selection = { ...pressed, surface: $('sector-surface').value };
+    lastPrimarySelection = pressed.id;
+    render();
+    return;
+  }
   if (pressed?.kind === 'pathPoint' && multiSelectionKind === 'path' && multiSelection.length > 1
     && multiSelection.includes(pressed.pathId)) {
     // Dragging any route of the set moves all of them; the press picks the route up whole.
@@ -5365,6 +6000,7 @@ canvas.addEventListener('pointerdown', guard(event => {
     return;
   }
   selection = pressed;
+  if (selection?.kind === 'sector') selection.surface = $('sector-surface').value;
   if (selection && ['entity', 'vertex', 'pathPoint', 'path', 'brush'].includes(selection.kind)) {
     const view = snapView(viewCoordsOf(point));
     drag = { kind: 'move', selection: { ...selection }, start: snap(point), end: snap(point),
@@ -5393,8 +6029,18 @@ canvas.addEventListener('pointermove', event => {
     if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= 3) drag.moved = true;
     camera.x = drag.x - (event.clientX - drag.clientX) / camera.zoom;
     camera.y = drag.y - (event.clientY - drag.clientY) / camera.zoom;
+  } else if (drag.kind === 'pendingMarquee') {
+    if (Math.hypot(event.clientX - drag.clientX, event.clientY - drag.clientY) >= 40) {
+      drag.kind = 'marquee';
+      const view = snapView(viewCoordsOf(point), event.altKey);
+      drag.end = { x: view.u, y: view.v };
+      previewMapMarquee(event);
+    }
   } else if (drag.kind === 'marquee') {
-    drag.end = snap(point, { bypass: event.altKey });
+    const view = snapView(viewCoordsOf(point), event.altKey);
+    drag.end = { x: view.u, y: view.v };
+    if (!drag.clickSector || Math.hypot(event.clientX - drag.clientX, event.clientY - drag.clientY) >= 3)
+      previewMapMarquee(event);
   } else if (drag.kind === 'brushGrip') {
     const grip = drag.grip;
     const view = snapView(viewCoordsOf(point), event.altKey);
@@ -5405,16 +6051,19 @@ canvas.addEventListener('pointermove', event => {
     ];
     const label = drag.targets.map(target => `${['X', 'Y', 'Z'][target.axis]} ${target.value}`).join(', ');
     $('coordinates').textContent = `Brush ${label}`;
-  } else if (drag.kind === 'brushVertex') {
-    const view = snapView(viewCoordsOf(point), event.altKey);
+  } else if (drag.kind === 'brushVertex' || drag.kind === 'brushEdge') {
+    const current = viewCoordsOf(point);
+    const view = drag.fromFace
+      ? snapView({ u: current.u - drag.start.u, v: current.v - drag.start.v }, event.altKey)
+      : snapView(current, event.altKey);
     drag.end = view;
     const fixed = drag.vertexPoint;
     const [uAxis, vAxis] = viewAxes();
     const target = [fixed[0], fixed[1], fixed[2]];
-    target[uAxis] = view.u;
-    target[vAxis] = view.v;
+    target[uAxis] = drag.fromFace ? fixed[uAxis] + view.u : view.u;
+    target[vAxis] = drag.fromFace ? fixed[vAxis] + view.v : view.v;
     drag.target = target;
-    $('coordinates').textContent = `Corner ${target.map(value => Math.round(value)).join(', ')}`;
+    $('coordinates').textContent = `${drag.kind === 'brushEdge' ? 'Edge' : 'Corner'} ${target.map(value => Math.round(value)).join(', ')}`;
   } else if (drag.kind === 'brushFace') {
     const view = viewCoordsOf(point);
     drag.end = view;
@@ -5468,12 +6117,13 @@ canvas.addEventListener('pointermove', event => {
   } else drag.end = snap(point);
   mapNeedsDraw = true;
 });
-canvas.addEventListener('pointerup', guard(event => {
+const previewMapMarquee = guard(event => finishMapDrag(event, true));
+function finishMapDrag(event, preview = false) {
   const finished = drag;
-  drag = null;
+  if (!preview) drag = null;
   mapNeedsDraw = true;
   if (!finished) return;
-  if (automationMode) {
+  if (automationMode && !preview) {
     automationLastDrag = { kind: finished.kind, selection: finished.selection || null,
       from: finished.viewStart || null, to: finished.viewEnd || null,
       ...(finished.targets ? { targets: finished.targets } : {}) };
@@ -5482,61 +6132,140 @@ canvas.addEventListener('pointerup', guard(event => {
     if (geometryCutActive()) { cutTool.cancel(); return; }
     finishPath(); mapCanvasMenu(event); return;
   }
+  if (finished.kind === 'pendingMarquee') {
+    toggleMapHit(finished.hit);
+    return;
+  }
   if (finished.kind === 'marquee') {
+    if (finished.clickSector && Math.hypot(event.clientX - finished.clientX, event.clientY - finished.clientY) < 3) {
+      selectSector(finished.clickSector, true);
+      return;
+    }
     const left = Math.min(finished.start.x, finished.end.x), right = Math.max(finished.start.x, finished.end.x);
     const top = Math.min(finished.start.y, finished.end.y), bottom = Math.max(finished.start.y, finished.end.y);
     const inside = (x, y) => x >= left && x <= right && y >= top && y <= bottom;
-    const hidden = new Set(worldLayers(project).filter(layer => !layer.visible).map(layer => layer.id));
-    const entities = project.map.entities.filter(entity => inside(entity.x, entity.y)).map(entity => entity.id);
-    // Brushes are boxed by their footprint, and in face mode by the centre of each of their faces:
-    // a box select is how the brushes to merge are picked, and in face mode it is how several faces
-    // are picked at once.
-    const brushes = brushMode === 'object'
-      ? (project.map.brushes || []).filter(brush => {
-        if (!brushLayerShown(brush, hidden)) return false;
-        let corners = [];
-        try { corners = brushVertices(brush).map(projectWorld); } catch { return false; }
-        return corners.length > 0 && corners.every(corner => inside(corner.x, corner.y));
-      }).map(brush => brush.id)
-      : [];
-    const faces = brushMode === 'face'
-      ? (project.map.brushes || []).flatMap(brush => {
-        if (!brushLayerShown(brush, hidden)) return [];
-        let geometry;
-        try { geometry = brushGeometry(brush); } catch { return []; }
-        return geometry.faces.filter(face => {
-          if (face.points.length < 3) return false;
-          const points = face.points.map(point => projectWorld(point));
-          const centre = points.reduce((sum, point) => ({ x: sum.x + point.x / points.length, y: sum.y + point.y / points.length }), { x: 0, y: 0 });
-          return inside(centre.x, centre.y);
-        }).map(face => `${brush.id}:${face.index}`);
-      })
-      : [];
-    if (faces.length) {
-      multiSelection = faces;
+    if (!finished.candidates) {
+      const hidden = new Set(worldLayers(project).filter(layer => !layer.visible).map(layer => layer.id));
+      const lockedLayers = new Set(worldLayers(project).filter(layer => layer.locked).map(layer => layer.id));
+      const lockedEntities = new Set(project.worldLockedEntityIds || []);
+      const scope = new Set(finished.brushScope);
+      const candidates = { entities: [], brushes: [], faces: [], vertices: [], edges: [], sectors: [] };
+      if (finished.previousKind === 'sector') {
+        candidates.sectors = mapSectors.flatMap(sector => {
+          if (hidden.has(sector.worldLayerId || 'default') || lockedLayers.has(sector.worldLayerId || 'default')) return [];
+          const points = sector.rings.flatMap(ring => ring.map(vertex =>
+            projectWorld([vertex.x, vertex.y, sector.floorHeight])));
+          return points.length ? [{ id: sector.id, points }] : [];
+        });
+      } else {
+        candidates.entities = project.map.entities.flatMap(entity => {
+          if (hidden.has(entity.worldLayerId || 'default') || lockedLayers.has(entity.worldLayerId || 'default')
+            || lockedEntities.has(entity.id)) return [];
+          const floor = sectorAt(mapSectors, entity.x, entity.y)?.floorHeight || 0;
+          return [{ id: entity.id, point: projectWorld([entity.x, entity.y, entity.z ?? floor + (entity.elevation || 0)]) }];
+        });
+        for (const brush of project.map.brushes || []) {
+          if (!brushLayerShown(brush, hidden) || brush.locked || lockedLayers.has(brush.layerId || 'default')
+            || (brushMode !== 'object' && !scope.has(brush.id))) continue;
+          if (brushMode === 'edge') {
+            brushGeometry(brush).edges.forEach((edge, index) => {
+              const points = edge.map(projectWorld);
+              candidates.edges.push({ id: `${brush.id}:${index}`, points,
+                left: Math.min(...points.map(point => point.x)), right: Math.max(...points.map(point => point.x)),
+                top: Math.min(...points.map(point => point.y)), bottom: Math.max(...points.map(point => point.y)) });
+            });
+          } else if (brushMode === 'vertex') {
+            brushVertices(brush).forEach((point, index) => candidates.vertices.push({
+              id: `${brush.id}:${index}`, point: projectWorld(point) }));
+          } else {
+            const polygons = brushGeometry(brush).faces.filter(face => face.points.length >= 3)
+              .map(face => {
+                const points = face.points.map(projectWorld);
+                return { id: `${brush.id}:${face.index}`, points,
+                  left: Math.min(...points.map(point => point.x)), right: Math.max(...points.map(point => point.x)),
+                  top: Math.min(...points.map(point => point.y)), bottom: Math.max(...points.map(point => point.y)) };
+              });
+            if (brushMode === 'face') candidates.faces.push(...polygons);
+            else if (polygons.length) candidates.brushes.push({ id: brush.id, polygons });
+          }
+        }
+      }
+      finished.candidates = candidates;
+    }
+    const candidates = finished.candidates;
+    const intersects = polygon => polygon.right >= left && polygon.left <= right && polygon.bottom >= top
+      && polygon.top <= bottom && polygonIntersectsBox2d(polygon.points, left, top, right, bottom);
+    const entities = candidates.entities.filter(item => inside(item.point.x, item.point.y)).map(item => item.id);
+    const brushes = candidates.brushes.filter(item => item.polygons.some(intersects)).map(item => item.id);
+    const faces = candidates.faces.filter(intersects).map(item => item.id);
+    const vertices = candidates.vertices.filter(item => inside(item.point.x, item.point.y)).map(item => item.id);
+    const edges = candidates.edges.filter(intersects).map(item => item.id);
+    const extend = (kind, items) => finished.additive && finished.previousKind === kind
+      ? [...new Set([...finished.previous, ...items])] : items;
+    const refreshSelection = () => {
+      if (preview) { renderEntities(); syncTransformModes(); renderInspector(); }
+      else render();
+    };
+    if (finished.previousKind === 'sector') {
+      const sectors = candidates.sectors.filter(item => item.points.every(point => inside(point.x, point.y))).map(item => item.id);
+      multiSelection = extend('sector', sectors);
+      multiSelectionKind = multiSelection.length ? 'sector' : null;
+      selection = multiSelection.length ? { kind: 'sector', id: multiSelection[0], surface: $('sector-surface').value } : null;
+      lastPrimarySelection = selection?.id || null;
+      refreshSelection();
+      status(`${multiSelection.length} sector${multiSelection.length === 1 ? '' : 's'} selected`);
+      return;
+    }
+    const selectedFaces = extend('brushFace', faces);
+    const selectedVertices = extend('brushVertex', vertices);
+    const selectedEdges = extend('brushEdge', edges);
+    const selectedBrushes = extend('brush', brushes);
+    const selectedObjects = extend('entity', entities);
+    if (selectedEdges.length) {
+      multiSelection = selectedEdges; multiSelectionKind = 'brushEdge';
+      const separator = selectedEdges[0].lastIndexOf(':');
+      selection = { kind: 'brushEdge', id: selectedEdges[0].slice(0, separator),
+        index: Number(selectedEdges[0].slice(separator + 1)), componentScope: finished.brushScope };
+      lastPrimarySelection = selectedEdges[0];
+      refreshSelection();
+      status(`${selectedEdges.length} edge${selectedEdges.length === 1 ? '' : 's'} selected`);
+      return;
+    }
+    if (selectedVertices.length) {
+      multiSelection = selectedVertices;
+      multiSelectionKind = 'brushVertex';
+      const [brushId, index] = selectedVertices[0].split(':');
+      selection = { kind: 'brushVertex', id: brushId, index: Number(index), componentScope: finished.brushScope };
+      lastPrimarySelection = selectedVertices[0];
+      refreshSelection();
+      status(`${selectedVertices.length} corner${selectedVertices.length === 1 ? '' : 's'} selected`);
+      return;
+    }
+    if (selectedFaces.length) {
+      multiSelection = selectedFaces;
       multiSelectionKind = 'brushFace';
-      const [brushId, face] = faces[0].split(':');
-      selection = { kind: 'brushFace', id: brushId, face: Number(face) || 0 };
-      lastPrimarySelection = faces[0];
-      render();
-      status(`${faces.length} face${faces.length === 1 ? '' : 's'} selected`);
+      const [brushId, face] = selectedFaces[0].split(':');
+      selection = { kind: 'brushFace', id: brushId, face: Number(face) || 0, componentScope: finished.brushScope };
+      lastPrimarySelection = selectedFaces[0];
+      refreshSelection();
+      status(`${selectedFaces.length} face${selectedFaces.length === 1 ? '' : 's'} selected`);
       return;
     }
-    if (brushes.length) {
-      multiSelection = brushes;
+    if (selectedBrushes.length) {
+      multiSelection = selectedBrushes;
       multiSelectionKind = 'brush';
-      selection = { kind: 'brush', id: brushes[0] };
-      lastPrimarySelection = brushes[0];
-      render();
-      status(`${brushes.length} brush${brushes.length === 1 ? '' : 'es'} selected`);
+      selection = { kind: 'brush', id: selectedBrushes[0] };
+      lastPrimarySelection = selectedBrushes[0];
+      refreshSelection();
+      status(`${selectedBrushes.length} brush${selectedBrushes.length === 1 ? '' : 'es'} selected`);
       return;
     }
-    multiSelection = entities;
-    multiSelectionKind = entities.length ? 'entity' : null;
-    selection = entities.length ? { kind: 'entity', id: entities[0] } : null;
-    lastPrimarySelection = entities.length ? entities[0] : null;
-    render();
-    status(entities.length ? `${entities.length} object${entities.length === 1 ? '' : 's'} selected` : 'Nothing selected');
+    multiSelection = selectedObjects;
+    multiSelectionKind = selectedObjects.length ? 'entity' : null;
+    selection = selectedObjects.length ? { kind: 'entity', id: selectedObjects[0] } : null;
+    lastPrimarySelection = selectedObjects.length ? selectedObjects[0] : null;
+    refreshSelection();
+    status(selectedObjects.length ? `${selectedObjects.length} object${selectedObjects.length === 1 ? '' : 's'} selected` : 'Nothing selected');
     return;
   }
   if (finished.kind === 'room' || finished.kind === 'wedge') {
@@ -5572,14 +6301,28 @@ canvas.addEventListener('pointerup', guard(event => {
   if (finished.kind === 'brushVertex') {
     if (!finished.target) return;
     try {
-      edit(next => { moveBrushVertex(next, finished.brushId, finished.index, finished.target); }, 'Brush corner moved');
+      const delta = finished.target.map((value, index) => value - finished.vertexPoint[index]);
+      let remapped;
+      edit(next => { remapped = moveBrushVertices(next, finished.vertices, delta); }, 'Brush corners moved');
+      restoreBrushVertexSelection(remapped);
+      render();
+    } catch (error) { status(error.message, true); }
+    return;
+  }
+  if (finished.kind === 'brushEdge') {
+    if (!finished.target) return;
+    try {
+      const delta = finished.target.map((value, index) => value - finished.vertexPoint[index]);
+      let remapped;
+      edit(next => { remapped = moveBrushEdges(next, finished.edges, delta); }, 'Brush edges moved');
+      restoreBrushEdgeSelection(remapped); render();
     } catch (error) { status(error.message, true); }
     return;
   }
   if (finished.kind === 'brushFace') {
     if (!finished.distance) return;
     try {
-      edit(next => { moveBrushFace(next, finished.brushId, finished.face, finished.distance); },
+      edit(next => { moveBrushFaces(next, finished.faces, finished.distance); },
         `Brush face moved ${finished.distance > 0 ? '+' : ''}${finished.distance}`);
     } catch (error) { status(error.message, true); }
     return;
@@ -5652,8 +6395,28 @@ canvas.addEventListener('pointerup', guard(event => {
       : kind === 'path' ? `${Math.max(1, selectedPathIds().length)} route${selectedPathIds().length > 1 ? 's' : ''} moved`
       : group.length > 1 ? `${group.length} objects moved` : 'Object moved');
   }
-}));
-canvas.addEventListener('pointercancel', () => { drag = null; cutTool?.cancel(); mapNeedsDraw = true; });
+}
+canvas.addEventListener('pointerup', guard(event => finishMapDrag(event)));
+function cancelMapDrag() {
+  if (drag?.kind === 'marquee' || drag?.kind === 'pendingMarquee') {
+    selection = drag.previousSelection;
+    multiSelection = drag.previous;
+    multiSelectionKind = drag.previousKind;
+    lastPrimarySelection = drag.previousPrimary;
+    render();
+  }
+  drag = null;
+  mapNeedsDraw = true;
+}
+canvas.addEventListener('pointercancel', () => { cancelMapDrag(); cutTool?.cancel(); });
+canvas.addEventListener('keydown', event => {
+  if (event.code !== 'Escape' || !drag) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (drag.kind === 'pan') { camera.x = drag.x; camera.y = drag.y; }
+  cancelMapDrag();
+  status('Drag cancelled');
+});
 canvas.addEventListener('dblclick', event => {
   if (toolMode() !== 'select') return;
   const hit = hitTest(worldPoint(event));
@@ -6830,6 +7593,7 @@ function refreshTerrainPanel() {
   if (!$('terrain-panel').hidden) terrainPanel.render();
 }
 $('undo').addEventListener('click', () => {
+  closeBrushAmend();
   if (!history.length) return;
   // Projects are never mutated in place (see cloneProjectForEdit), so the current
   // value is already a safe snapshot and needs no copy.
@@ -6839,6 +7603,7 @@ $('undo').addEventListener('click', () => {
   globalThis.__opendleWindows?.commit(project);
 });
 $('redo').addEventListener('click', () => {
+  closeBrushAmend();
   if (!future.length) return;
   history.push(historySnapshot()); restoreHistory(future.pop()); dirty = true; editVersion++; clearDraft();
   persistDraft(); render(); refreshTerrainPanel(); status('Redone');
@@ -8424,9 +9189,32 @@ function deleteSelectionObject(value) {
   if (value?.kind === 'pathPoint') { deletePathPoint(value.pathId, value.id); return; }
   if (value?.kind === 'entity') return deleteSelectedEntities(value.id);
   if (value?.kind?.startsWith('brush')) {
-    // Delete means the set, not the one brush whose arrows happen to be on screen.
-    const ids = value.kind === 'brushVertex' ? [value.id] : selectedBrushIds();
+    const ids = selectedBrushIds();
     const targets = ids.length ? ids : [value.id];
+    if (value.kind === 'brushVertex') {
+      let remaining;
+      edit(next => { remaining = deleteBrushVertices(next, selectedBrushVertices()); }, 'Brush corners deleted');
+      selection = remaining.length ? { kind: 'brush', id: remaining[0] } : null;
+      multiSelection = remaining;
+      multiSelectionKind = remaining.length ? 'brush' : null;
+      lastPrimarySelection = remaining[0] || null;
+      render();
+      return;
+    }
+    if (value.kind === 'brushFace' || value.kind === 'brushEdge') {
+      const selected = new Set(value.kind === 'brushFace'
+        ? selectedBrushFaces().map(face => `${face.brushId}:${face.faceIndex}`)
+        : selectedBrushEdges().map(edge => `${edge.brushId}:${edge.edgeIndex}`));
+      const complete = targets.every(id => {
+        const brush = (project.map.brushes || []).find(item => item.id === id);
+        if (!brush) throw new Error('A selected brush no longer exists');
+        const indexes = value.kind === 'brushFace'
+          ? brushPolygons(brush).flatMap((polygon, index) => polygon.length >= 3 ? [index] : [])
+          : brushEdgeIndexes(brush).map((_, index) => index);
+        return indexes.length && indexes.every(index => selected.has(`${id}:${index}`));
+      });
+      if (!complete) throw new Error('Individual brush components cannot be deleted from a closed solid. Select all components or switch to Object mode to delete the brush.');
+    }
     edit(next => { removeBrushes(next, targets); },
       targets.length > 1 ? `${targets.length} brushes deleted` : 'Brush deleted');
     selection = null;

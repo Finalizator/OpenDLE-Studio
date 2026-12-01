@@ -83,16 +83,26 @@ Click or focus the viewport before using shortcuts.
 | Scale | R | Resize geometry and carry child positions. |
 | Shape | T | Resize a supported face, keeping its opposite face pinned. |
 
+- Ctrl/Cmd-click or Shift-click nodes in the tree or viewport to toggle them in
+  the selection. Ctrl/Cmd-drag selects nodes in either viewport; add Shift to
+  extend the selection, or press Escape to cancel. The box selects nodes whose
+  projected bounds intersect it. Ctrl/Cmd+A toggles all
+  nodes and Ctrl/Cmd+I inverts the selection in the tree or viewport. Move, rotate and
+  scale act on the selected branches together around the primary node; a child
+  selected with its parent is transformed only once. Other inspector properties
+  edit the primary node. Shape, delete, duplication and reordering require one
+  selected node.
 - In **3D**, use axis handles, rotation rings and face arrows. **2D** transforms
   operate on the floor plane; use Elevation or the vertical 3D handle for height.
-- **Snap** uses 32-unit positions/faces. Hold Ctrl to bypass snapping, or hold
+- **Snap** uses 32-unit positions/faces. Hold Ctrl after starting a transform to bypass snapping, or hold
   **Alt during a 3D Move drag** for precise, grid-free placement (also in the
   layout's 3D view). Releasing Alt restores the selected grid.
 - Rotation rings have light **45-degree detents**: within 3 degrees of a
   multiple of 45, the rotation snaps to it; other angles remain free. Hold Ctrl
   to bypass the detents. Hold Shift during Shape to resize symmetrically.
 - **Escape** cancels a transform preview. Releasing a completed drag creates one
-  undo step.
+  undo step. While dragging, the viewport shows the position, rotation amount or
+  size of the preview.
 - In **Fly**, hold the right mouse button to look/move: WASD moves, Q/E lowers
   or raises the camera, Shift speeds it up, and the wheel changes speed.
   Camera controls take precedence over tool shortcuts while flying.

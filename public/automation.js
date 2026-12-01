@@ -226,6 +226,7 @@ export function installAutomationHooks({
       };
     },
     brushes: () => getBrushes(),
+    sectors: () => (getProject()?.map.sectors || []).map(({ id, floorHeight, ceilingHeight }) => ({ id, floorHeight, ceilingHeight })),
     /** The project's shaders, dials and all: what a native water setting was committed as. */
     shaders: () => (getProject()?.shaders || []).map(({ id, name, language, water, library, uniforms }) => ({
       id, name, language, water: water ?? null, library: library ?? null, uniforms: { ...(uniforms || {}) } })),

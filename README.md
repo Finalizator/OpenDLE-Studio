@@ -47,7 +47,38 @@ assets, so there is no separate build between editing and testing.*
 ## Create without starting from code
 
 - **Visual world editing:** build and edit sectors, rooms, materials, lighting
-  and objects in 2D and 3D.
+  and objects in 2D and 3D. Ctrl/Cmd-click or Shift-click brushes and faces to
+  toggle them in a selection; Ctrl/Cmd-drag draws a 2D or 3D selection box, and
+  Shift-drag or Ctrl/Cmd+Shift-drag adds to the selection. The box previews
+  its selection while dragging; Escape restores the previous selection. The 2D
+  box intersects projected brush faces; the 3D box uses projected bounds. Face,
+  edge and corner boxes affect only the selected brushes. In Edge mode (4) and
+  Corner mode (3), Ctrl/Cmd-click, Shift-click or a marquee selects components
+  for group movement in 2D, 3D or the inspector. Clicking a brush face picks
+  its nearest edge or corner. Switching between faces, edges and corners
+  preserves corresponding selections where possible.
+  Ctrl/Cmd+A toggles all brushes or all faces, edges or corners of the selected brushes;
+  Ctrl/Cmd+I inverts that selection. Drag or push selected faces together
+  along their respective normals. Escape cancels a 2D drag before it is
+  committed. In Face mode, Shift+E extrudes selected faces outward by a
+  specified distance as new convex brushes; their caps remain selected. The
+  extrusion controls amend distance, direction and even extend live as one
+  undo step. Directions must point outward from every selected face. Undo
+  restores the geometry and selection together. Brushes remain convex solids:
+  deleting corners closes the convex hull of those remaining, and deleting all
+  corners removes the brush. Individual face or edge deletion would open a
+  solid and is not supported; deleting all faces or edges removes the brush.
+  Partial edge and corner edits are limited to 40 corners per brush and are
+  refused if they would merge corners, put one inside the solid, remove a
+  selected edge, or exceed 64 faces.
+  The brush inspector and context menu offer **Knife: split with a line**:
+  click two points in a 2D view, then press Enter to split the solid into two
+  brushes, or Escape to cancel. Points follow the grid (Alt bypasses snapping).
+  This is a solid-plane cut, not the reference's arbitrary mesh knife; open
+  meshes, face/edge removal, inset and loop cuts are not yet supported.
+  Ctrl/Cmd-click or Shift-click sector surfaces to select several; their floor
+  or ceiling heights move together in 3D and in the inspector, retaining their
+  relative heights. Other sector properties edit only the primary sector.
 - **Editable gameplay:** attach visual events to objects, use local variables,
   expressions and named signals, and customize imported gameplay. Game-wide and object-local
   scripts are separate authoring scopes; see

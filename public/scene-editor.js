@@ -24,7 +24,7 @@ import {
 import { buildBrushFaceArrows, buildFaceArrows, buildGizmo, disposeHandles, handleKey, paintHandles } from './gizmo.js';
 import { waterSurfaceData } from '/shared/water-surface.js';
 import { geometryEdges, geometrySurfaceEdges, MAX_CUT_POINTS } from '/shared/geometry-cut.js';
-import { brushGeometry, brushBounds, brushVertices, brushDragSelection, facePlane } from '/shared/brushes.js';
+import { brushGeometry, brushPolygons, brushBounds, brushVertices, brushDragSelection, facePlane, facesOf } from '/shared/brushes.js';
 
 const SELECT_COLOR = '#ffd34d', DROP_COLOR = '#7fe6ff';
 /**
@@ -457,6 +457,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
   const brushFillMaterial = new THREE.MeshBasicMaterial({ map: brushFill, color: '#ffffff', side: THREE.DoubleSide });
   const brushFaceMaterial = new THREE.MeshBasicMaterial({ color: '#ffe08a', side: THREE.DoubleSide,
     transparent: true, opacity: .55, depthTest: false });
+  const selectedFaceEdgeMaterial = new THREE.LineBasicMaterial({ color: '#ffffff', depthTest: false });
   /**
    * The selected face, painted on top: a merged mesh holds every face of a material, so one face
    * cannot swap its material any more.
@@ -467,9 +468,10 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
    */
   let brushHighlight = null;
   const hideBrushHighlight = () => {
+    canvas.dataset.brushSelectedFaces = '0';
     if (!brushHighlight) return;
     scene.remove(brushHighlight);
-    brushHighlight.geometry.dispose();
+    brushHighlight.traverse(object => object.geometry?.dispose());
     brushHighlight = null;
   };
   const brushEdgeMaterial = new THREE.LineBasicMaterial({ color: '#3c3c3c', transparent: true, opacity: .85 });
@@ -478,6 +480,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
   // window's memory.
   const brushCornerGeometry = new THREE.SphereGeometry(2.4, 8, 6);
   const brushCornerMaterial = new THREE.MeshBasicMaterial({ color: '#ffffff', depthTest: false });
+  const brushCornerIdleMaterial = new THREE.MeshBasicMaterial({ color: '#888888', depthTest: false });
   const brushMaterials = new Map();
   /**
    * Per-rebuild disposable resources. Everything a rebuild allocates goes in here and is freed by
@@ -581,16 +584,22 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
   function rebuildBrushHandles() {
     for (const child of [...brushHandleGroup.children]) brushHandleGroup.remove(child);
     syncBrushFaceArrows();
+    canvas.dataset.brushSelectedVertices = '0';
     if ((callbacks.brushMode?.() || 'object') !== 'vertex') return;
     const brushes = project.map.brushes || [];
-    const wanted = ['brush', 'brushFace', 'brushVertex'].includes(selected?.kind) ? selected.id : null;
-    const list = wanted ? brushes.filter(brush => brush.id === wanted)
+    const wanted = ['brush', 'brushFace', 'brushVertex', 'brushEdge'].includes(selected?.kind)
+      ? new Set([selected.id, ...(selected.group || []), ...(selected.componentScope || [])]) : null;
+    const list = wanted ? brushes.filter(brush => wanted.has(brush.id))
       : brushes.filter(brush => brush.visible !== false).slice(0, VERTEX_HANDLE_BRUSHES);
+    const chosen = new Set((selected?.selectedVertices || []).map(vertex => `${vertex.brushId}:${vertex.vertexIndex}`));
+    let highlighted = 0;
     for (const brush of list) {
       let vertices = [];
       try { vertices = brushVertices(brush); } catch { vertices = []; }
       for (const [index, vertex] of vertices.entries()) {
-        const marker = new THREE.Mesh(brushCornerGeometry, brushCornerMaterial);
+        const isSelected = chosen.has(`${brush.id}:${index}`);
+        if (isSelected) highlighted++;
+        const marker = new THREE.Mesh(brushCornerGeometry, isSelected ? brushCornerMaterial : brushCornerIdleMaterial);
         marker.position.set(vertex[0], vertex[2], vertex[1]);
         marker.renderOrder = 220;
         marker.userData.selection = { kind: 'brushVertex', id: brush.id, index };
@@ -598,6 +607,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
         brushHandleGroup.add(marker);
       }
     }
+    canvas.dataset.brushSelectedVertices = String(highlighted);
   }
   /**
    * A cheap fingerprint of every brush, so a drag on an object does not rebuild brush meshes.
@@ -928,7 +938,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
         const y = vertexHeights.get(vertex.id) || 0;
         box.set(new THREE.Vector3(vertex.x - 16, y, vertex.y - 16), new THREE.Vector3(vertex.x + 16, y + 32, vertex.y + 16));
       }
-    } else if (selection.kind === 'brush' || selection.kind === 'brushFace' || selection.kind === 'brushVertex') {
+    } else if (selection.kind === 'brush' || selection.kind === 'brushFace' || selection.kind === 'brushVertex' || selection.kind === 'brushEdge') {
       const brush = (project.map.brushes || []).find(item => item.id === selection.id);
       if (brush) {
         const box3 = brushBounds(brush);
@@ -1030,7 +1040,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
           }
         }
       }
-    } else if (selection.kind === 'brush' || selection.kind === 'brushFace' || selection.kind === 'brushVertex') {
+    } else if (selection.kind === 'brush' || selection.kind === 'brushFace' || selection.kind === 'brushVertex' || selection.kind === 'brushEdge') {
       const brush = (project.map.brushes || []).find(item => item.id === selection.id);
       if (brush) {
         const geometry = brushGeometry(brush);
@@ -1057,7 +1067,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
    * all of them.
    */
   function setGroupOutline(selection) {
-    const kind = ['entity', 'path', 'brush', 'brushFace'].includes(selection?.kind) ? selection.kind : null;
+    const kind = ['entity', 'path', 'sector', 'brush', 'brushFace'].includes(selection?.kind) ? selection.kind : null;
     const group = kind && Array.isArray(selection.group) ? selection.group : [];
     const points = [];
     const centres = [];
@@ -1065,8 +1075,12 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     const primaryInstance = kind === 'entity' ? sceneInstanceOf(project, selection.id)?.id : null;
     for (const raw of group) {
       // A face set is keyed by `brush:plane`; the outline is per brush.
-      const id = String(raw).split(':')[0];
+      const id = kind === 'brushFace' ? String(raw).split(':')[0] : raw;
       if (id === selection.id) continue;
+      if (kind === 'sector') {
+        points.push(...outlineFor({ kind, id, surface: selection.surface }));
+        continue;
+      }
       const instance = kind === 'entity' ? sceneInstanceOf(project, id) : null;
       if (instance && (instance.id === primaryInstance || instances.has(instance.id))) continue;
       if (instance) {
@@ -1082,6 +1096,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     groupOutlineGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(points), 3));
     if (points.length) groupOutlineGeometry.computeBoundingSphere();
     groupOutline.visible = points.length > 0;
+    canvas.dataset.sectorGroupOutline = kind === 'sector' ? String(points.length / 6) : '0';
     for (const child of [...groupMarkers.children]) groupMarkers.remove(child);
     for (const centre of centres) {
       const marker = new THREE.Mesh(groupMarkerGeometry, groupMarkerMaterial);
@@ -1282,7 +1297,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     // Nothing is highlighted until the selection below says what shape to draw.
     setOutline([]);
     setGroupOutline(null);
-    if (!selected) { clearHandles(); return; }
+    if (!selected) { clearHandles(); paintBrushSelection(); return; }
     const { kind, id } = selected;
     let position;
     if (kind === 'entity') {
@@ -1316,7 +1331,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       const wall = wallById.get(id), a = vertexById.get(wall?.a), b = vertexById.get(wall?.b);
       if (!a || !b) { clearHandles(); return; }
       position = new THREE.Vector3((a.x + b.x) / 2, 32, (a.y + b.y) / 2);
-    } else if (kind === 'brush' || kind === 'brushFace' || kind === 'brushVertex') {
+    } else if (kind === 'brush' || kind === 'brushFace' || kind === 'brushVertex' || kind === 'brushEdge') {
       const brush = (project.map.brushes || []).find(item => item.id === id);
       if (!brush) { clearHandles(); return; }
       const box = brushBounds(brush);
@@ -1350,24 +1365,67 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
   function paintBrushSelection() {
     hideBrushHighlight();
     rebuildBrushHandles();
-    if (selected?.kind !== 'brushFace') return;
-    const brush = (project.map.brushes || []).find(item => item.id === selected.id);
-    if (!brush || brush.visible === false) return;
-    let geometry;
-    try { geometry = brushGeometry(brush); } catch { return; }
-    const entry = geometry.faces.find(face => face.index === selected.face);
-    if (!entry || entry.points.length < 3) return;
-    const positions = [];
-    const push = point => positions.push(point[0], point[2], point[1]);
-    for (let index = 1; index < entry.points.length - 1; index++) {
-      push(entry.points[0]); push(entry.points[index]); push(entry.points[index + 1]);
+    canvas.dataset.brushSelectedEdges = '0';
+    if (selected?.kind === 'brushEdge') {
+      const positions = [];
+      const targets = selected.selectedEdges?.length ? selected.selectedEdges : [{ brushId: selected.id, edgeIndex: selected.index }];
+      const cache = new Map();
+      for (const target of targets) {
+        const brush = (project.map.brushes || []).find(item => item.id === target.brushId);
+        if (!brush || brush.visible === false) continue;
+        if (!cache.has(brush.id)) cache.set(brush.id, brushGeometry(brush).edges);
+        const edge = cache.get(brush.id)[target.edgeIndex];
+        if (edge) for (const point of edge) positions.push(point[0], point[2], point[1]);
+      }
+      canvas.dataset.brushSelectedEdges = String(positions.length / 6);
+      if (positions.length) {
+        const buffer = new THREE.BufferGeometry();
+        buffer.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        brushHighlight = new THREE.LineSegments(buffer, selectedFaceEdgeMaterial);
+        brushHighlight.renderOrder = 231; brushHighlight.frustumCulled = false;
+        scene.add(brushHighlight);
+      }
+      return;
     }
+    if (selected?.kind !== 'brushFace') return;
+    const targets = selected.selectedFaces?.length ? selected.selectedFaces : [{ brushId: selected.id, faceIndex: selected.face }];
+    const wanted = new Set(targets.map(target => target.brushId));
+    const brushes = new Map();
+    for (const brush of project.map.brushes || []) {
+      if (wanted.has(brush.id)) brushes.set(brush.id, brush);
+      if (brushes.size === wanted.size) break;
+    }
+    const polygons = new Map();
+    const positions = [], edges = [];
+    const push = (array, point) => array.push(point[0], point[2], point[1]);
+    let count = 0;
+    for (const target of targets) {
+      const brush = brushes.get(target.brushId);
+      if (!brush || brush.visible === false) continue;
+      if (!polygons.has(brush.id)) polygons.set(brush.id, brushPolygons(brush));
+      const points = polygons.get(brush.id)[target.faceIndex];
+      if (!points || points.length < 3) continue;
+      count++;
+      for (let index = 1; index < points.length - 1; index++) {
+        push(positions, points[0]); push(positions, points[index]); push(positions, points[index + 1]);
+      }
+      for (let index = 0; index < points.length; index++) {
+        push(edges, points[index]); push(edges, points[(index + 1) % points.length]);
+      }
+    }
+    canvas.dataset.brushSelectedFaces = String(count);
+    if (!positions.length) return;
     const buffer = new THREE.BufferGeometry();
     buffer.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     buffer.computeBoundingSphere();
-    brushHighlight = new THREE.Mesh(buffer, brushFaceMaterial);
-    brushHighlight.renderOrder = 230;
-    brushHighlight.frustumCulled = false;
+    const edgeBuffer = new THREE.BufferGeometry();
+    edgeBuffer.setAttribute('position', new THREE.Float32BufferAttribute(edges, 3));
+    brushHighlight = new THREE.Group();
+    const fill = new THREE.Mesh(buffer, brushFaceMaterial);
+    const outline = new THREE.LineSegments(edgeBuffer, selectedFaceEdgeMaterial);
+    fill.renderOrder = 230; outline.renderOrder = 231;
+    fill.frustumCulled = false; outline.frustumCulled = false;
+    brushHighlight.add(fill, outline);
     scene.add(brushHighlight);
   }
   /**
@@ -1398,6 +1456,42 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     const rect = canvas.getBoundingClientRect();
     return [event.clientX - rect.left, event.clientY - rect.top];
   };
+  const marqueeOverlay = document.getElementById('map-3d-marquee');
+  function projectMarqueeCandidates(snapshot) {
+    const rect = canvas.getBoundingClientRect();
+    camera.updateMatrixWorld();
+    return callbacks.marqueeCandidates(snapshot).flatMap(candidate => {
+      const viewPoints = candidate.points.map(point =>
+        new THREE.Vector3(point[0], point[2], point[1]).applyMatrix4(camera.matrixWorldInverse));
+      const visible = viewPoints.filter(point => -point.z >= camera.near && -point.z <= camera.far);
+      for (const plane of [-camera.near, -camera.far]) {
+        for (let i = 0; i < viewPoints.length; i++) {
+          const a = viewPoints[i], b = viewPoints[(i + 1) % viewPoints.length];
+          if ((a.z < plane) === (b.z < plane) || a.z === b.z) continue;
+          visible.push(a.clone().lerp(b, (plane - a.z) / (b.z - a.z)));
+        }
+      }
+      const points = visible.map(point => {
+        const projected = point.applyMatrix4(camera.matrixWorld).project(camera);
+        return { x: (projected.x + 1) * rect.width / 2, y: (1 - projected.y) * rect.height / 2 };
+      });
+      if (!points.length) return [];
+      return [{ kind: candidate.kind, key: candidate.key,
+        left: Math.min(...points.map(point => point.x)), right: Math.max(...points.map(point => point.x)),
+        top: Math.min(...points.map(point => point.y)), bottom: Math.max(...points.map(point => point.y)) }];
+    });
+  }
+  function updateMarquee(event) {
+    const [x, y] = pointerXY(event), [startX, startY] = action.start;
+    const left = Math.min(startX, x), right = Math.max(startX, x);
+    const top = Math.min(startY, y), bottom = Math.max(startY, y);
+    marqueeOverlay.hidden = false;
+    marqueeOverlay.style.left = `${left}px`; marqueeOverlay.style.top = `${top}px`;
+    marqueeOverlay.style.width = `${right - left}px`; marqueeOverlay.style.height = `${bottom - top}px`;
+    action.hits = action.candidates.filter(box => box.right >= left && box.left <= right
+      && box.bottom >= top && box.top <= bottom);
+    callbacks.marqueeUpdate(action.snapshot, action.hits, action.additive);
+  }
   /** Paints the face arrows, so the side under the pointer or in hand is the obvious one. */
   function paintFaces(key = null) {
     paintHandles([...faceGroup.children], key);
@@ -1435,7 +1529,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
    */
   function axesFor(kind) {
     if (kind === 'brush') return mode === 'move' ? ['x', 'y', 'z'] : [];
-    if (kind === 'brushFace' || kind === 'brushVertex') return [];
+    if (kind === 'brushFace' || kind === 'brushVertex' || kind === 'brushEdge') return [];
     if (kind === 'entity' && sceneInstanceOf(project, selected.id) && mode === 'form') return [];
     if (kind === 'pathPoint' || kind === 'path') return mode === 'move' ? ['x', 'y', 'z'] : [];
     if (kind === 'sector') return mode === 'move' ? ['y'] : [];
@@ -1516,10 +1610,12 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
   // Vertical editing moves whole sector surfaces. Per-vertex (sloped floor/ceiling) heights are
   // intentionally not supported yet: the project model stores one height per sector.
   function liveDrag(selection, baseline, mode, delta, message, grid = callbacks.grid()) {
-    callbacks.live(next => {
-      if (selection?.kind?.startsWith('brush')) brushDragSelection(next, baseline, selection, mode, delta, grid);
-      else dragSelection(next, baseline, selection, mode, delta, grid);
+    let result;
+    const applied = callbacks.live(next => {
+      if (selection?.kind?.startsWith('brush')) result = brushDragSelection(next, baseline, selection, mode, delta, grid);
+      else result = dragSelection(next, baseline, selection, mode, delta, grid);
     }, message);
+    return applied ? result : null;
   }
 
   function surfaceTargetFor(selection, point) {
@@ -1784,7 +1880,8 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     // A face of the volume being formed is grabbed where it is drawn, the way a wall is: the
     // plate covers the side, so the surface under the pointer is the side that moves.
     const volume = formVolume();
-    const face = volume ? faceAt(event) : null;
+    const modified = event.ctrlKey || event.metaKey;
+    const face = volume && !modified ? faceAt(event) : null;
     if (face && selected) {
       const center = new THREE.Vector3(volume.center.x, volume.center.z, volume.center.y);
       action = { kind: 'transform', mode: 'form', axis: face.axis, side: face.side, selection: { ...selected },
@@ -1798,7 +1895,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       canvas.dataset.transform = `form:${face.key}`;
       return;
     }
-    const axis = selected ? axisAt(event) : null;
+    const axis = selected && !modified ? axisAt(event) : null;
     if (axis) {
       if (mode !== 'move' && selected.kind !== 'entity') { callbacks.error('Select an object to rotate or scale; geometry uses Move'); return; }
       const origin = handles.position.clone();
@@ -1818,16 +1915,67 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     const arrowed = arrowFace !== undefined && selected?.kind?.startsWith('brush')
       ? { kind: 'brushFace', id: selected.id, face: arrowFace, point: arrowHit.point } : null;
     const hit = arrowed || hits(pathGroup)[0] || hits(vertexGroup)[0] || worldHit();
-    const selection = arrowed ? { ...arrowed } : hit ? { ...selectionOf(hit) } : null;
+    let selection = arrowed ? { ...arrowed } : hit ? { ...selectionOf(hit) } : null;
+    let pickedCornerFromFace = false;
+    if (selection?.kind === 'brush' && callbacks.brushMode?.() === 'vertex' && hit?.point) {
+      const source = hit.object.userData.selectionRanges
+        ? selectionAtTriangle(hit.object.userData.selectionRanges, hit.faceIndex) : parentSelection(hit.object);
+      const faceIndex = hit.object.userData.brushFace ?? source?.face;
+      const brush = (project.map.brushes || []).find(item => item.id === selection.id);
+      const face = brush && facesOf(brush)[faceIndex];
+      if (face) {
+        const plane = facePlane(face), vertices = brushVertices(brush);
+        const nearest = vertices.reduce((best, point, index) => {
+          const planeDistance = Math.abs(point[0] * plane.normal[0] + point[1] * plane.normal[1]
+            + point[2] * plane.normal[2] - plane.distance);
+          if (planeDistance > 1e-4) return best;
+          const distance = Math.hypot(point[0] - hit.point.x, point[1] - hit.point.z, point[2] - hit.point.y);
+          return !best || distance < best.distance ? { index, distance } : best;
+        }, null);
+        if (nearest) {
+          selection = { kind: 'brushVertex', id: brush.id, index: nearest.index };
+          pickedCornerFromFace = true;
+        }
+      }
+    }
+    if (selection?.kind === 'brush' && callbacks.brushMode?.() === 'edge' && hit?.point) {
+      const source = hit.object.userData.selectionRanges
+        ? selectionAtTriangle(hit.object.userData.selectionRanges, hit.faceIndex) : parentSelection(hit.object);
+      const faceIndex = hit.object.userData.brushFace ?? source?.face;
+      const brush = (project.map.brushes || []).find(item => item.id === selection.id);
+      if (brush) {
+        const geometry = brushGeometry(brush), face = geometry.faces[faceIndex];
+        let nearest = null;
+        if (face) geometry.edges.forEach((edge, index) => {
+          if (!edge.every(endpoint => face.points.some(point =>
+            Math.hypot(...point.map((value, axis) => value - endpoint[axis])) < 1e-4))) return;
+          const a = new THREE.Vector3(edge[0][0], edge[0][2], edge[0][1]);
+          const b = new THREE.Vector3(edge[1][0], edge[1][2], edge[1][1]);
+          const closest = new THREE.Line3(a, b).closestPointToPoint(hit.point, true, new THREE.Vector3());
+          const distance = closest.distanceToSquared(hit.point);
+          if (!nearest || distance < nearest.distance) nearest = { index, distance };
+        });
+        if (nearest) selection = { kind: 'brushEdge', id: brush.id, index: nearest.index };
+      }
+    }
     // A route's arrows belong where its line was clicked, so the pick records that place as a
     // fraction of the route rather than a fixed point that the route would leave behind.
     if (selection?.kind === 'path' && hit?.point) {
       const path = (project.paths || []).find(item => item.id === selection.id);
       if (path) selection.at = pathFraction(path, hit.point);
     }
+    if (modified) {
+      action = { kind: 'pendingMarquee', start: pointerXY(event), picked: selection,
+        snapshot: callbacks.marqueeStart(), additive: event.shiftKey };
+      return;
+    }
     // A brush face drags along its normal, and a brush corner drags on the plane through it
     // that faces the camera. Both are live, so the brush reshapes under the pointer.
     if (selection?.kind === 'brushFace') {
+      if (event.ctrlKey || event.metaKey || event.shiftKey) {
+        callbacks.select(selection, { additive: true });
+        return;
+      }
       const brush = (project.map.brushes || []).find(item => item.id === selection.id);
       const entry = brush && brushGeometry(brush).faces[selection.face];
       if (!entry || !hit?.point) { callbacks.select(selection); return; }
@@ -1838,37 +1986,59 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       // and an up-facing one only when it did not move at all. So the normal is turned into the
       // view's axes here, once, and the drag works on every face the same way.
       const normal = entry.plane.normal;
-      action = { kind: 'brushFace', selection: { ...selection },
+      action = { kind: 'brushFace', selection: { ...selection, selectedFaces: callbacks.selection()?.selectedFaces },
         normal: new THREE.Vector3(normal[0], normal[2], normal[1]),
         origin: hit.point.clone(), press: hit.point.clone(), x: event.clientX, y: event.clientY,
         distance: 0, baseline: project, moved: false };
       return;
     }
     if (selection?.kind === 'brushVertex') {
+      if (event.ctrlKey || event.metaKey || event.shiftKey) {
+        callbacks.select(selection, { additive: true });
+        return;
+      }
       const brush = (project.map.brushes || []).find(item => item.id === selection.id);
       const vertex = brush && brushVertices(brush)[selection.index];
       if (!vertex) { callbacks.select(selection); return; }
       callbacks.select(selection);
-      action = { kind: 'brushVertex', selection: { ...selection }, start: new THREE.Vector3(vertex[0], vertex[2], vertex[1]),
-        press: new THREE.Vector3(vertex[0], vertex[2], vertex[1]), x: event.clientX, y: event.clientY,
+      action = { kind: 'brushVertex', selection: { ...selection, selectedVertices: callbacks.selection()?.selectedVertices },
+        start: new THREE.Vector3(vertex[0], vertex[2], vertex[1]),
+        press: pickedCornerFromFace ? hit.point.clone() : new THREE.Vector3(vertex[0], vertex[2], vertex[1]),
+        x: event.clientX, y: event.clientY,
         baseline: project, moved: false };
+      return;
+    }
+    if (selection?.kind === 'brushEdge') {
+      if (event.shiftKey) { callbacks.select(selection, { additive: true }); return; }
+      const brush = (project.map.brushes || []).find(item => item.id === selection.id);
+      const edge = brush && brushGeometry(brush).edges[selection.index];
+      if (!edge || !hit?.point) { callbacks.select(selection); return; }
+      callbacks.select(selection);
+      const midpoint = edge[0].map((value, axis) => (value + edge[1][axis]) / 2);
+      action = { kind: 'brushEdge', selection: { ...selection, selectedEdges: callbacks.selection()?.selectedEdges },
+        start: new THREE.Vector3(midpoint[0], midpoint[2], midpoint[1]), press: hit.point.clone(),
+        x: event.clientX, y: event.clientY, baseline: project, moved: false };
       return;
     }
     // Dragging a brush body moves it, the way grabbing a brush in TrenchBroom does; the arrows
     // on the selection are for constraining a move to one axis.
     if (selection?.kind === 'brush') {
-      callbacks.select(selection, { additive: Boolean(event.ctrlKey || event.metaKey) });
+      const additive = Boolean(event.ctrlKey || event.metaKey || event.shiftKey);
+      callbacks.select(selection, { additive });
+      if (additive) return;
       if (mode === 'move' && hit?.point) {
-        action = { kind: 'brushMove', selection: { ...selection }, origin: hit.point.clone(),
+        action = { kind: 'brushMove', selection: { ...callbacks.selection() }, origin: hit.point.clone(),
           x: event.clientX, y: event.clientY, baseline: project, moved: false };
       }
       return;
     }
     if (selection?.kind === 'sector') {
       selection.surface = selectionOf(hit)?.surface || callbacks.surface();
-      callbacks.select(selection);
+      const additive = Boolean(event.ctrlKey || event.metaKey || event.shiftKey);
+      callbacks.select(selection, { additive });
+      if (additive) return;
       if (mode === 'move') {
-        action = { kind: 'surface', selection, axis: 'y', start: hit.point.clone(), x: event.clientX, y: event.clientY,
+        action = { kind: 'surface', selection: { ...callbacks.selection() }, axis: 'y', start: hit.point.clone(), x: event.clientX, y: event.clientY,
           drag: axisDragStart(event, hit.point.clone(), 'y'),
           startHeight: sectorById.get(selection.id)?.[selection.surface] ?? hit.point.y, moved: false, endHeight: null, baseline: project };
       }
@@ -1891,6 +2061,17 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       callbacks.cut?.hover(cutPoint(event)); return;
     }
     if (!action) { if (selected) updateHover(event); return; }
+    if (action.kind === 'pendingMarquee' || action.kind === 'marquee') {
+      const point = pointerXY(event);
+      if (action.kind === 'pendingMarquee') {
+        if (Math.hypot(point[0] - action.start[0], point[1] - action.start[1]) < 40) return;
+        action.kind = 'marquee';
+        try { action.candidates = projectMarqueeCandidates(action.snapshot); }
+        catch (error) { callbacks.error(`Cannot select in 3D: ${error.message}`); cancel(); return; }
+      }
+      updateMarquee(event);
+      return;
+    }
     if (action.kind === 'fly') {
       if (!action.moved && Math.hypot(event.clientX - action.startX, event.clientY - action.startY) >= 3) action.moved = true;
       yaw += (event.clientX - action.x) * .003;
@@ -1939,10 +2120,10 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       let dx = point[0] - action.origin.x, dz = point[2] - action.origin.z;
       if (grid) { dx = Math.round(dx / grid) * grid; dz = Math.round(dz / grid) * grid; }
       showReadout(`${Math.round(dx)}, ${Math.round(dz)}`);
-      liveDrag(action.selection, action.baseline, 'move', { x: dx, y: 0, z: dz }, '3D brush moved', 0);
+      liveDrag(action.selection, action.baseline, 'move', { x: dx, y: dz, z: 0 }, '3D brush moved', 0);
       return;
     }
-    if (action.kind === 'brushFace' || action.kind === 'brushVertex') {
+    if (action.kind === 'brushFace' || action.kind === 'brushVertex' || action.kind === 'brushEdge') {
       if (!action.moved && Math.hypot(event.clientX - action.x, event.clientY - action.y) < 2) return;
       action.moved = true;
       // The pointer is followed on a plane through the grabbed point that faces the camera; the
@@ -1962,9 +2143,9 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       }
       const target = action.start.clone().add(moved);
       if (grid) target.set(snapValue(target.x, grid), snapValue(target.y, grid), snapValue(target.z, grid));
-      action.selection.target = [target.x, target.y, target.z];
-      showReadout(`Corner ${Math.round(target.x)}, ${Math.round(target.z)}, ${Math.round(target.y)}`);
-      liveDrag(action.selection, action.baseline, 'move', { x: 0, y: 0, z: 0 }, '3D corner', 0);
+      action.selection.target = [target.x, target.z, target.y];
+      showReadout(`${action.kind === 'brushEdge' ? 'Edge' : 'Corner'} ${Math.round(target.x)}, ${Math.round(target.z)}, ${Math.round(target.y)}`);
+      action.remapped = liveDrag(action.selection, action.baseline, 'move', { x: 0, y: 0, z: 0 }, '3D component', 0);
       return;
     }
     if (!action.moved && Math.hypot(event.clientX - action.x, event.clientY - action.y) < 2) return;
@@ -2028,6 +2209,15 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     const completed = action; action = null; keys.clear(); roomOutline.visible = false;
     canvas.dataset.transform = '';
     if (!completed) return;
+    if (completed.kind === 'pendingMarquee') {
+      callbacks.select(completed.picked, { additive: true });
+      return;
+    }
+    if (completed.kind === 'marquee') {
+      marqueeOverlay.hidden = true;
+      callbacks.marqueeUpdate(completed.snapshot, completed.hits, completed.additive, true);
+      return;
+    }
     if (completed.kind === 'fly') {
       // A right click that stayed put is a context menu request, not a camera drag.
       if (!completed.moved) {
@@ -2070,7 +2260,14 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     if (completed.kind === 'brushVertex') {
       hideReadout();
       if (!completed.moved) { callbacks.liveFinish(null); select(callbacks.selection()); return; }
-      callbacks.liveFinish('3D brush corner moved');
+      if (callbacks.liveFinish('3D brush corner moved') && completed.remapped) callbacks.remapVertices(completed.remapped);
+      select(callbacks.selection());
+      return;
+    }
+    if (completed.kind === 'brushEdge') {
+      hideReadout();
+      if (!completed.moved) { callbacks.liveFinish(null); select(callbacks.selection()); return; }
+      if (callbacks.liveFinish('3D brush edge moved') && completed.remapped) callbacks.remapEdges(completed.remapped);
       select(callbacks.selection());
       return;
     }
@@ -2080,6 +2277,8 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       : completed.formKey ? `3D ${completed.formKey} ${completed.formSize}` : `3D ${completed.mode || mode}`);
   });
   function cancel({ keepCut = false } = {}) {
+    if (action?.kind === 'marquee') callbacks.marqueeCancel(action.snapshot);
+    marqueeOverlay.hidden = true;
     action = null; keys.clear(); roomOutline.visible = false;
     hideReadout(); canvas.dataset.surfaceHeight = '';
     callbacks.liveFinish(null, { revert: true });
@@ -2097,7 +2296,8 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       if (event.code === 'Enter') callbacks.cut?.finish(); else if (event.code === 'Escape') cancel(); else callbacks.cut?.back();
       return;
     }
-    if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ShiftLeft', 'ShiftRight'].includes(event.code)) { event.preventDefault(); keys.add(event.code); }
+    if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ShiftLeft', 'ShiftRight'].includes(event.code)
+      && !(event.code === 'KeyA' && (event.ctrlKey || event.metaKey))) { event.preventDefault(); keys.add(event.code); }
     if (event.code === 'Escape') cancel();
     if (event.code === 'Delete' && selected) callbacks.remove({ ...selected });
   });
@@ -2335,12 +2535,13 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     /** Objects this view had to draw without artwork, for the editor's placeholder log. */
     placeholderReport: () => view.placeholderReport?.() || [],
     dispose() {
+      marqueeOverlay.hidden = true;
       endExternalDrag();
       listeners.forEach(remove => remove()); clearHandles(); resources.forEach(resource => resource.dispose());
       for (const resource of brushResources) resource.dispose?.(); brushResources = [];
-      brushCornerGeometry.dispose(); brushEdgeMaterial.dispose(); brushCornerMaterial.dispose();
+      brushCornerGeometry.dispose(); brushEdgeMaterial.dispose(); brushCornerMaterial.dispose(); brushCornerIdleMaterial.dispose();
       for (const material of brushMaterials.values()) { material.map?.dispose(); material.dispose(); }
-      brushMaterials.clear(); brushFillMaterial.dispose(); brushFaceMaterial.dispose(); brushFill.dispose();
+      brushMaterials.clear(); brushFillMaterial.dispose(); brushFaceMaterial.dispose(); selectedFaceEdgeMaterial.dispose(); brushFill.dispose();
       view.dispose();
     },
   };
