@@ -22,9 +22,21 @@ function sectorMapOf(state) {
   return map;
 }
 
-export function damagePlayer(state, amount, direction = 'front') {
+export function damagePlayer(state, amount, direction = 'front', thrustDirection = null) {
   if (state.playerStats.invulnerable > 0 || state.playerStats.health <= 0) return;
   if (state.settings?.difficulty === 1) amount = Math.floor(amount / 2);
+  if (thrustDirection) {
+    const length = Math.hypot(thrustDirection.x, thrustDirection.y);
+    const thrust = Math.min(32, amount * 0.125);
+    if (length && thrust >= 0.01) {
+      const velocity = state.motionModel === 'source' ? state.motion : state.momentum;
+      if (velocity) {
+        const scale = state.motionModel === 'source' ? 35 : 1;
+        velocity.x += thrustDirection.x / length * thrust * scale;
+        velocity.y += thrustDirection.y / length * thrust * scale;
+      }
+    }
+  }
   const stats = state.playerStats, absorbed = Math.min(stats.armor, Math.floor(amount / stats.armorDivisor));
   stats.armor -= absorbed; stats.health = Math.max(0, stats.health - (amount - absorbed));
   recordDamage(state, amount - absorbed, direction);
@@ -567,7 +579,8 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
       if (!wall.solid && !front && !back) continue;
       return false;
     }
-    entity.x = x; entity.y = y; entity.angle = index * 45;
+    entity.x = x; entity.y = y;
+    if (!doomChase) entity.angle = index * 45;
     // A step that happened is the answer the `enemyBlocked` condition asks for.
     state.enemyBlocked?.delete(entity.id);
     state.enemyMoves.set(entity.id, { direction: index, remaining: !newDirection && previous?.direction === index && previous.remaining > 0

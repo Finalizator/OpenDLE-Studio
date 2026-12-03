@@ -8,11 +8,17 @@ import { AI_ACTIONS, explodeAt, hurtActor, runActions, setActorState } from '../
 import { analyseMonster, chaseStepTics, enemyEventActors, enemyScriptRules, migrateGeneratedEnemyRules, propEventActors, stateSeconds } from '../shared/enemy-script.js';
 import { projectileEventActors } from '../shared/projectile-script.js';
 
-function imported() {
+function imported({ approximate = false } = {}) {
   const project = createProject();
   project.events = [];
   project.actors = buildVanillaActors();
   installEngineScripts(project, { includeHUD: false });
+  if (approximate) {
+    const sheet = project.eventSheets.find(entry => entry.name === 'Enemies');
+    const group = project.eventGroups.find(entry => entry.sheetId === sheet.id);
+    project.events = project.events.filter(event => !event.enemyActor);
+    project.events.push(...enemyScriptRules(project, { sheetId: sheet.id, groupId: group.id, approximate: true }).events);
+  }
   return project;
 }
 
@@ -30,20 +36,14 @@ test('each imported monster archetype becomes rules that decide, not animate', (
   const names = new Set(rules.map(rule => rule.enemyActor));
   assert.ok(names.has('DoomImp') && names.has('BaronOfHell'), 'the monsters on the map are translated');
   const imp = rules.filter(rule => rule.enemyActor === 'DoomImp');
-  assert.deepEqual(imp.map(rule => rule.name), ['DoomImp: notices the player', 'DoomImp: chases',
-    'DoomImp: attacks', 'DoomImp: melee when close']);
+  assert.deepEqual(imp.map(rule => rule.name), ['DoomImp: actor AI']);
   // Every rule names its archetype and applies to the level's enemies.
   for (const rule of rules) {
     assert.equal(rule.forEachType, 'enemy');
     assert.ok(rule.conditions.some(condition => condition.type === 'entityActorName' && condition.actor === rule.enemyActor));
   }
-  // The walk uses the actor's own speed *as `A_Chase` applies it*: 8 map units once per See
-  // frame, and an imp's See frames last 3 tics — 8 × 35 / 3 = 93 a second, not 280.
-  const chase = imp.find(rule => rule.name === 'DoomImp: chases');
-  assert.equal(chase.actions.find(action => action.type === 'moveEnemyTarget').speed, 93);
-  // The attack goes through the actor's own state, which is where its attack lives.
-  const attack = imp.find(rule => rule.name === 'DoomImp: attacks');
-  assert.deepEqual(attack.actions.find(action => action.type === 'playActorState'), { type: 'playActorState', entityId: '$self', state: 'Missile' });
+  assert.equal(imp[0].condition.type, 'actorAIFrame');
+  assert.deepEqual(imp[0].actions, [{ type: 'runActorAI', entityId: '$self' }]);
   validateProject(project);
 });
 
@@ -91,14 +91,64 @@ test('a translated monster wakes, walks and fires from its states', () => {
     stepRuntime(project, state, 1 / 35, new Set());
     fired = state.projectiles.length > 0;
   }
-  assert.ok(state.time < (state.timers.get(`${enemy.id}:alert`) || 0), 'the notice rule alarmed it');
   assert.notEqual(enemy.stateLabel, 'Spawn', 'its states moved on from standing');
   // A wall-free test map lets it see the player, so it should eventually throw a ball.
   assert.ok(fired, 'the imp attacked through its own Missile state');
 });
 
-test('a translated monster retaliates and chases its attacker even without a player alert', () => {
+test('editable actor AI runs on every chase frame, not every rendered frame', () => {
   const project = imported();
+  const state = createRuntime(project);
+  state.walls = []; state.sectors = [];
+  state.player.x = 1000; state.player.y = 0;
+  const enemy = { id: 'walker', type: 'enemy', name: 'ZombieMan', actorName: 'ZombieMan',
+    x: 0, y: 0, z: 0, angle: 0, health: 20, radius: 20, height: 56, solid: true, targetId: '$player' };
+  state.entities.push(enemy);
+  setActorState(project, enemy, 'See');
+  enemy.actorState.reactionTime = 100;
+  const positions = [];
+  for (let tic = 0; tic < 9; tic++) {
+    stepRuntime(project, state, 1 / 35, new Set());
+    positions.push(enemy.x);
+  }
+  assert.deepEqual(positions, [8, 8, 8, 8, 16, 16, 16, 16, 24]);
+});
+
+test('editing the actor AI rule replaces the original decision', () => {
+  const project = imported();
+  const rule = project.events.find(event => event.enemyActor === 'ZombieMan');
+  rule.actions = [];
+  const state = createRuntime(project);
+  state.walls = []; state.sectors = [];
+  state.player.x = 1000; state.player.y = 0;
+  const enemy = { id: 'walker', type: 'enemy', name: 'ZombieMan', actorName: 'ZombieMan',
+    x: 0, y: 0, z: 0, angle: 0, health: 20, radius: 20, height: 56, solid: true, targetId: '$player' };
+  state.entities.push(enemy);
+  setActorState(project, enemy, 'See');
+  for (let tic = 0; tic < 12; tic++) stepRuntime(project, state, 1 / 35, new Set());
+  assert.equal(enemy.x, 0);
+});
+
+test('a generic actor-frame rule can run native AI without doubling it', () => {
+  const project = imported();
+  const rule = project.events.find(event => event.enemyActor === 'ZombieMan');
+  delete rule.enemyActor;
+  rule.conditions = [];
+  project.events = project.events.filter(event => !event.enemyActor);
+  const state = createRuntime(project);
+  state.walls = []; state.sectors = [];
+  state.player.x = 1000; state.player.y = 0;
+  const enemy = { id: 'walker', type: 'enemy', name: 'ZombieMan', actorName: 'ZombieMan',
+    x: 0, y: 0, z: 0, angle: 0, health: 20, radius: 20, height: 56, solid: true, targetId: '$player' };
+  state.entities.push(enemy);
+  setActorState(project, enemy, 'See');
+  enemy.actorState.reactionTime = 100;
+  stepRuntime(project, state, 1 / 35, new Set());
+  assert.equal(enemy.x, 8);
+});
+
+test('a translated monster retaliates and chases its attacker even without a player alert', () => {
+  const project = imported({ approximate: true });
   project.events = project.events.filter(event => !event.name?.endsWith(': attacks') &&
     !event.name?.endsWith(': melee when close'));
   const state = createRuntime(project);
@@ -150,6 +200,26 @@ test('legacy generated rules migrate without changing edited rules or other leve
   assert.equal(JSON.stringify(project), once, 'migration is idempotent');
 });
 
+test('only complete unmodified generated rule sets migrate to actor frame AI', () => {
+  const project = imported();
+  const sheet = project.eventSheets.find(entry => entry.name === 'Enemies');
+  const group = project.eventGroups.find(entry => entry.sheetId === sheet.id);
+  const original = enemyScriptRules(project, { sheetId: sheet.id, groupId: group.id,
+    id: name => name, approximate: true }).events;
+  const zombie = original.filter(event => event.enemyActor === 'ZombieMan');
+  const imp = original.filter(event => event.enemyActor === 'DoomImp');
+  const edited = structuredClone(imp);
+  edited[1].actions[0].speed = 17;
+  project.events = [...structuredClone(zombie), ...edited];
+  migrateGeneratedEnemyRules(project);
+  assert.deepEqual(project.events.filter(event => event.enemyActor === 'ZombieMan').map(event => event.name),
+    ['ZombieMan: actor AI']);
+  assert.deepEqual(project.events.filter(event => event.enemyActor === 'DoomImp'), edited);
+  const once = JSON.stringify(project);
+  migrateGeneratedEnemyRules(project);
+  assert.equal(JSON.stringify(project), once);
+});
+
 test('a monster flinches for its whole pain state before its own AI takes it back', () => {
   // The AI a translated monster runs is a rule that says "be in See" every frame. It ran during
   // the pain state too, so a hit's flinch was replaced on the very next frame - before one pain
@@ -199,8 +269,8 @@ test('a rule may not pull a flinching or dying monster into another state', () =
 });
 
 test('the translated AI stands down in Pain and in the death states', () => {
-  const project = imported();
-  const events = enemyScriptRules(project).events;
+  const project = imported({ approximate: true });
+  const events = enemyScriptRules(project, { approximate: true }).events;
   for (const name of ['chases', 'attacks', 'notices the player']) {
     const rule = events.find(event => event.name.endsWith(name));
     assert.ok(rule, `${name} is generated`);
@@ -301,7 +371,7 @@ test('a translated monster cannot restart its attack, and rolls the dice once a 
   //   attack has to wait until the states are back in `See`, which is what `notAttacking` says.
   // - Doom rolls `P_CheckMissileRange` once a tic (35 Hz). Evaluated once a frame it fired more
   //   often the faster the machine drew, so the rule carries `oncePerTic`.
-  const project = imported();
+  const project = imported({ approximate: true });
   const rules = project.events.filter(event => event.enemyActor === 'DoomImp');
   for (const name of ['DoomImp: attacks', 'DoomImp: melee when close']) {
     const rule = rules.find(event => event.name === name);
@@ -321,7 +391,7 @@ test('a translated monster walks at Doom speed whatever the frame rate', () => {
   // `moveEnemy` takes the frame time, so a walk has to cover the same ground at 30, 60 and
   // 144 frames a second. An imp walks 8 units per 3-tic See frame, which is 93 a second.
   const travel = fps => {
-    const project = imported();
+    const project = imported({ approximate: true });
     // A room with room to walk: the starter map is small enough that a walker would reach the
     // player in a fraction of a second and stop, which would measure nothing.
     project.map.vertices = [[-3000, -3000], [3000, -3000], [3000, 3000], [-3000, 3000]]

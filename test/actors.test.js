@@ -398,6 +398,21 @@ test('GZDoom actor definitions import with their real vanilla stats when availab
   assert.ok(shotgun.states.frames.some(frame => frame.actions?.some(action => action.name === 'A_FireShotgun')));
   const archvile = index.byName.get('archvile');
   assert.ok(archvile.states.frames.some(frame => frame.actions?.some(action => action.name === 'A_VileChase')));
+  const attackActions = (actor, label) => {
+    const start = actor.states.labels[label];
+    if (start === undefined) return null;
+    const frames = [];
+    for (const frame of actor.states.frames.slice(start)) {
+      if (frame.kind !== 'frame') break;
+      frames.push({ letter: frame.letter, duration: frame.duration, bright: frame.bright, actions: frame.actions.map(action => action.name) });
+    }
+    return frames;
+  };
+  for (const fallback of buildVanillaActors().filter(actor => actor.flags.MONSTER)) {
+    const reference = index.byName.get(fallback.name.toLowerCase());
+    for (const label of ['Melee', 'Missile'])
+      assert.deepEqual(attackActions(fallback, label), attackActions(reference, label), `${fallback.name} ${label}`);
+  }
   assert.equal(warnings.some(warning => /could not be parsed/i.test(warning)), false);
 });
 
@@ -868,14 +883,12 @@ test('a save taken while a dropped item lies on the floor loads again', async ()
   assert.equal(copy.spawnedFrom, drop.spawnedFrom);
 });
 
-test('a save taken while monster AI is running loads again', async () => {
-  // Every monster's rules carry "at most once per tic", which the runtime remembers in a per-tic
-  // memo. That memo was not part of the save format, so saving after anything moved failed with
-  // "unknown runtime field ticSeen" - the game said the save did not work, and no save existed.
+test('a save taken while monster AI uses a per-tic condition loads again', async () => {
   const project = createProject();
   project.events = [];
   project.actors = buildVanillaActors();
   installEngineScripts(project, { includeHUD: false });
+  project.events.find(event => event.enemyActor === 'ZombieMan').conditions.push({ type: 'oncePerTic' });
   const player = project.map.entities.find(entity => entity.type === 'player');
   project.map.entities.push({ id: 'zombie1', name: 'ZombieMan', type: 'enemy', doomType: 3004,
     x: player.x + 48, y: player.y, angle: 180, health: 20 });

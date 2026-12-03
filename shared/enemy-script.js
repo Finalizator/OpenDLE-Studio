@@ -6,9 +6,8 @@
  * like — standing, seeing, pain, dying — while the decisions (notice, chase, when an
  * attack may start) are rules a creator can read, retime and rewrite.
  *
- * Once a monster is translated its state machine stops running the look and chase
- * decisions (`AI_ACTIONS`), so it is never twice as awake. Attack-state actions still
- * run: facing, refire checks and `A_TroopAttack` are part of the authored attack.
+ * The generated rule runs look and chase actions when their state frames enter. Customized
+ * older rules retain their own decisions. Attack-state actions still run in the state machine.
  */
 
 import { labelIndex } from './actor-runtime.js';
@@ -166,7 +165,7 @@ function living(plan) {
  * starter sheet reads this one: see the player, stay alert, walk, then attack when the
  * distance roll allows and the last attack has finished.
  */
-export function enemyScriptRules(project, { sheetId, groupId, id = uniqueId(project), legacy = false } = {}) {
+function approximateEnemyScriptRules(project, { sheetId, groupId, id = uniqueId(project), legacy = false } = {}) {
   const events = [], skipped = [];
   for (const actor of project.actors || []) {
     if (actor?.flags?.MONSTER !== true && actor?.flags?.COUNTKILL !== true) continue;
@@ -235,18 +234,72 @@ export function enemyScriptRules(project, { sheetId, groupId, id = uniqueId(proj
   return { events, skipped };
 }
 
+/** Translate actor AI into editable rules triggered by its authored state frames. */
+export function enemyScriptRules(project, { sheetId, groupId, id = uniqueId(project), legacy = false, approximate = false } = {}) {
+  if (legacy || approximate) return approximateEnemyScriptRules(project, { sheetId, groupId, id, legacy });
+  const events = [], skipped = [];
+  for (const actor of project.actors || []) {
+    if (actor?.flags?.MONSTER !== true && actor?.flags?.COUNTKILL !== true) continue;
+    if (actor.flags?.MISSILE === true) continue;
+    const plan = analyseMonster(project, actor);
+    if (!plan.expressible) { skipped.push({ name: actor.name, reasons: plan.reasons }); continue; }
+    const suffix = plan.name.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+    events.push({ id: id(`enemy_${suffix}_ai`), name: `${plan.name}: actor AI`,
+      sheetId, groupId, enabled: true, once: false, forEachType: 'enemy', enemyActor: plan.name,
+      comment: `Runs ${plan.name}'s look and chase decisions when its actor state calls them. Edit this rule to change its AI.`,
+      condition: { type: 'actorAIFrame', entityId: '$self' },
+      conditions: [{ type: 'entityActorName', entityId: '$self', actor: plan.name }],
+      actions: [{ type: 'runActorAI', entityId: '$self' }] });
+  }
+  return { events, skipped };
+}
+
 /** Upgrade only generated rule bodies that still match their original defaults. */
 export function migrateGeneratedEnemyRules(project) {
   const options = { id: name => name };
   const oldRules = enemyScriptRules(project, { ...options, legacy: true }).events;
-  const newRules = enemyScriptRules(project, options).events;
+  const newRules = enemyScriptRules(project, { ...options, approximate: true }).events;
   const replacements = new Map(oldRules.map((rule, index) => [rule.name, [rule, newRules[index]]]));
+  const nativeRules = new Map(enemyScriptRules(project, options).events.map(rule => [rule.enemyActor, rule]));
+  const expected = new Map();
+  for (const rule of newRules) {
+    if (!expected.has(rule.enemyActor)) expected.set(rule.enemyActor, []);
+    expected.get(rule.enemyActor).push(rule);
+  }
   const migrate = events => {
     for (const event of events || []) {
       const pair = replacements.get(event.name);
       if (!pair || event.enemyActor !== pair[0].enemyActor || event.forEachType !== pair[0].forEachType) continue;
       if (['condition', 'conditions', 'actions'].some(key => JSON.stringify(event[key]) !== JSON.stringify(pair[0][key]))) continue;
       for (const key of ['condition', 'conditions', 'actions']) event[key] = structuredClone(pair[1][key]);
+    }
+    const groups = new Map();
+    for (const event of events || []) {
+      if (!event.enemyActor) continue;
+      const key = JSON.stringify([event.enemyActor, event.sheetId, event.groupId]);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(event);
+    }
+    for (const group of groups.values()) {
+      const templates = expected.get(group[0].enemyActor);
+      const replacement = nativeRules.get(group[0].enemyActor);
+      if (!templates || !replacement || group.length !== templates.length) continue;
+      if (new Set(group.map(event => event.name)).size !== templates.length) continue;
+      if (group.some(event => {
+        const template = templates.find(rule => rule.name === event.name);
+        return !template || event.enabled !== true || event.once !== false || event.forEachType !== 'enemy' ||
+          event.parentId || event.timesheetId || (event.conditionMode && event.conditionMode !== 'and') ||
+          event.comment !== template.comment ||
+          ['condition', 'conditions', 'actions'].some(key => JSON.stringify(event[key]) !== JSON.stringify(template[key]));
+      })) continue;
+      const ids = new Set(group.map(event => event.id));
+      if (events.some(event => ids.has(event.parentId))) continue;
+      const firstIndex = events.indexOf(group[0]);
+      const first = group[0];
+      events[firstIndex] = { ...first, name: replacement.name, comment: replacement.comment,
+        condition: structuredClone(replacement.condition), conditions: structuredClone(replacement.conditions),
+        actions: structuredClone(replacement.actions) };
+      for (const event of group.slice(1)) events.splice(events.indexOf(event), 1);
     }
   };
   migrate(project.events);

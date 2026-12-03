@@ -11,9 +11,9 @@ Status legend: `[x]` done and committed · `[~]` partly done · `[ ]` not starte
 - [x] **Weapons** — every imported weapon is a rule in the Weapons sheet, written from
       its own states (ammo, shot, projectile class, cadence, `AltFire`).
       `shared/weapon-script.js`, commit `eee8814`.
-- [x] **Monsters** — every archetype gets notice / chase / attack / melee rules in the
-      Enemies sheet, and the machine stops taking those decisions (`AI_ACTIONS`).
-      `shared/enemy-script.js`, commit `7624854`.
+- [x] **Monsters** — each eligible archetype gets an editable actor-frame AI rule in
+      the Enemies sheet. Unmodified older generated rule sets migrate; customized sets
+      keep their previous behavior. `shared/enemy-script.js`.
 - [x] **Blast** — `explodeArea` action, shared with `A_Explode` (`explodeAt`).
       Commit `2a676a4`.
 - [x] **Homing** — `homeMissile` shared with `A_Tracer`. Commit `3edaba2`.

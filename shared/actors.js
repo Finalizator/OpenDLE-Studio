@@ -361,6 +361,32 @@ function vanillaStates(actor) {
   return { frames, labels };
 }
 
+const FACE = 'A_FaceTarget';
+const VANILLA_ATTACK_ACTIONS = {
+  ZombieMan: { Missile: [FACE, 'A_PosAttack', null] },
+  ShotgunGuy: { Missile: [FACE, 'A_SposAttackUseAtkSound', null] },
+  ChaingunGuy: { Missile: [FACE, 'A_CPosAttack', 'A_CPosAttack', 'A_CPosRefire'] },
+  DoomImp: { Melee: [FACE, FACE, 'A_TroopAttack'], Missile: [FACE, FACE, 'A_TroopAttack'] },
+  Demon: { Melee: [FACE, FACE, 'A_SargAttack'] },
+  Spectre: { Melee: [FACE, FACE, 'A_SargAttack'] },
+  Cacodemon: { Missile: [FACE, FACE, 'A_HeadAttack'] },
+  LostSoul: { Missile: [FACE, 'A_SkullAttack', null, null] },
+  HellKnight: { Melee: [FACE, FACE, 'A_BruisAttack'], Missile: [FACE, FACE, 'A_BruisAttack'] },
+  BaronOfHell: { Melee: [FACE, FACE, 'A_BruisAttack'], Missile: [FACE, FACE, 'A_BruisAttack'] },
+  Arachnotron: { Missile: [FACE, 'A_BspiAttack', null, 'A_SpidRefire'] },
+  Revenant: { Melee: [FACE, 'A_SkelWhoosh', FACE, 'A_SkelFist'], Missile: [FACE, FACE, 'A_SkelMissile', FACE] },
+  Fatso: { Missile: ['A_FatRaise', 'A_FatAttack1', FACE, FACE, 'A_FatAttack2', FACE, FACE, 'A_FatAttack3', FACE, FACE] },
+  Archvile: { Missile: ['A_VileStart', FACE, 'A_VileTarget', FACE, FACE, FACE, FACE, FACE, FACE, 'A_VileAttack', null] },
+  SpiderMastermind: { Missile: [FACE, 'A_SPosAttackUseAtkSound', 'A_SposAttackUseAtkSound', 'A_SpidRefire'] },
+  Cyberdemon: { Missile: [FACE, 'A_CyberAttack', FACE, 'A_CyberAttack', FACE, 'A_CyberAttack'] },
+  PainElemental: { Missile: [FACE, FACE, FACE, 'A_PainAttack'] },
+};
+const VANILLA_ATTACK_BRIGHT = {
+  ShotgunGuy: '010', ChaingunGuy: '0110', Cacodemon: '001', LostSoul: '1111',
+  Arachnotron: '1111', Revenant: '1100', Fatso: '0100100100', Archvile: '11111111111',
+  SpiderMastermind: '1111', PainElemental: '0011',
+};
+
 /**
  * The state machine built from what GZDoom actually plays (`shared/vanilla-animations.js`).
  *
@@ -393,12 +419,30 @@ function measuredStates(actor, measured) {
 
   const see = framesOf('See');
   for (let index = 0; index < see.length; index++) see[index].actions = [{ name: actor.walkAction, args: [], named: {} }];
-  push('See', see.length ? [...see, { kind: 'loop', target: 'See' }] : []);
+  const specialWalk = actor.name === 'Arachnotron' ? { 0: null, 1: 'A_BabyMetal', 7: 'A_BabyMetal' } :
+    actor.name === 'SpiderMastermind' ? { 0: 'A_Metal', 4: 'A_Metal', 8: 'A_Metal' } :
+      actor.name === 'Cyberdemon' ? { 0: 'A_Hoof', 6: 'A_Metal' } : {};
+  for (const [index, name] of Object.entries(specialWalk)) {
+    if (see[index]) see[index].actions = name ? [{ name, args: [], named: {} }] : [];
+  }
+  push('See', see.length ? [...see, actor.name === 'Arachnotron'
+    ? { kind: 'goto', target: 'See+1' } : { kind: 'loop', target: 'See' }] : []);
 
-  const attack = withAction(framesOf('Missile'), (measured.Missile || []).length - 1, actor.missileAction);
-  const melee = withAction(framesOf('Melee'), (measured.Melee || []).length - 1, actor.meleeAction);
-  if (measured.Melee) push('Melee', [...melee, { kind: 'goto', target: 'See' }]);
-  if (measured.Missile) push('Missile', [...attack, { kind: 'goto', target: 'See' }]);
+  for (const label of ['Melee', 'Missile']) {
+    if (!measured[label]) continue;
+    const attack = framesOf(label);
+    const actions = VANILLA_ATTACK_ACTIONS[actor.name]?.[label];
+    if (!actions || actions.length !== attack.length) throw new Error(`Missing measured ${actor.name} ${label} actions`);
+    actions.forEach((name, index) => withAction(attack, index, name, false));
+    if (label === 'Missile') {
+      const bright = VANILLA_ATTACK_BRIGHT[actor.name];
+      if (bright && bright.length !== attack.length) throw new Error(`Missing measured ${actor.name} ${label} brightness`);
+      attack.forEach((entry, index) => { entry.bright = bright?.[index] === '1'; });
+    }
+    const target = label === 'Missile' && ['ChaingunGuy', 'Arachnotron', 'SpiderMastermind'].includes(actor.name)
+      ? 'Missile+1' : label === 'Missile' && actor.name === 'LostSoul' ? 'Missile+2' : 'See';
+    push(label, [...attack, { kind: 'goto', target }]);
+  }
 
   // Pain interrupts and returns to See; the measured block already has Doom's frame count.
   push('Pain', [...withAction(framesOf('Pain'), (measured.Pain || []).length - 1, 'A_Pain', false),

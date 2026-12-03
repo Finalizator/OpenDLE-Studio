@@ -399,25 +399,16 @@ save never carries every other save file inside it. Both kinds live with the hos
 
 ### Imported monsters are rules too
 
-The same split applies to every imported monster: what it **decides** is a rule, what it
-**is** stays its DECORATE states. Each archetype in the actor table gets four rules in the
-Enemies sheet:
+Each imported monster archetype gets an editable rule in the Enemies sheet. Its
+`actorAIFrame` condition runs when an actor state calls a look or chase action, and
+`runActorAI` performs that original action. The rule runs for each enemy of that archetype;
+its DECORATE state frames still control the timing, attack animations and attack actions.
+The trigger must be the first, non-inverted condition of a top-level AND rule for each enemy.
+Replace the action or add conditions and actions to customize the decision. A complete,
+unmodified set of older generated rules is upgraded on opening; customized or incomplete
+sets keep their rule structure, and edited rule bodies are not replaced.
 
-| Rule | Condition | Actions |
-|---|---|---|
-| notices the player | `enemySeesPlayer` (the actor's own `LOOKALLAROUND` picks 180° or 360°) | `playActorState` (`See`), start the alert timer |
-| chases | the alert timer is running | `moveEnemy` at the actor's own speed, `playActorState` (`See`) |
-| attacks | alerted, not already in `Melee`/`Missile`, `oncePerTic`, the Doom distance roll (`enemyAttackChance`) allows it, the last attack finished | `facePlayer`, `playActorState` (`Missile`, or `Melee` for a claw-only monster) |
-| melee when close | alerted, not already attacking, `oncePerTic`, within `P_CheckMeleeRange` of the actor's radius | `facePlayer`, `playActorState` (`Melee`) |
-
-Two conditions in those rows exist for the same reason: Doom decides once a tic and plays an
-attack out to its end. `oncePerTic` keeps the attack roll at 35 Hz however fast the machine
-draws frames, and the not-attacking test stops the rule re-entering `Missile` while it is
-already there — a restart instead of a play, which froze monsters in their firing pose and made
-them look like they were flapping. The walk itself carries no such gate: `moveEnemy` takes the
-frame time, so a monster covers 8 map units a tic (280 a second) at 30, 60 or 144 frames.
-
-Those four rules are Doom's own behaviour. A **custom** monster is usually not Doom's: it hides,
+A **custom** monster is usually not Doom's: it hides,
 charges, retreats, guards a spot, changes behaviour when hurt, or has to be woken by a script.
 The enemy commands are for exactly that, and they all act on the object the rule picked as
 `$self`, so one rule can be written for a whole type:
@@ -759,13 +750,12 @@ and running doubles it, the same ratio as Doom's `normforwardmove` 25 and 50.
 A monster's chase speed follows its own states, not a guess: `A_Chase` moves `Speed` map units
 **once per See frame**, and classic See states are frames of three or four tics — a Zombieman
 covers 8 units every four tics (70 a second), an imp 8 every three (93), a demon 10 every two
-(175). The import writes that average into `moveEnemy`'s `speed`, because the rule moves the
-monster every frame; moving it by `Speed` per frame walked it four times too fast.
+(175). The generated `actorAIFrame` rule runs the chase action at those exact frame entries
+rather than moving a little on every rendered frame.
 
 `oncePerTic` passes at most once per 35 Hz simulation tic, per rule and per object instance, so
-a decision Doom takes once a tic (an attack roll) keeps that rate on a 144 Hz machine. The
-walk is not gated by it: `moveEnemy` takes the frame time and covers the same ground at any
-frame rate.
+custom per-tic rules keep that rate on a 144 Hz machine. `moveEnemy` takes the frame time;
+actor AI attack decisions instead occur on the authored chase frames.
 
 `everySeconds` fires immediately on its first evaluation, then waits for its
 interval. Each condition and each object instance has an independent clock,

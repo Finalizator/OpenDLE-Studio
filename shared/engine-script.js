@@ -129,6 +129,7 @@ export const ENGINE_CONDITIONS = [
   { type: 'enemySeesPlayer', label: 'Enemy: player visible in range', fields: [numeric('range', 1024, 1, 65536),
     { ...numeric('fov', 360, 0, 360), optional: true }], target: true },
   { type: 'enemyAttackChance', label: 'Enemy: Doom distance-based attack decision', fields: [], target: true },
+  { type: 'actorAIFrame', label: 'Enemy: actor AI frame entered', fields: [], target: true },
   // ---- Enemy: what it is hunting and how it feels about it -----------------------------------
   // Doom's `target` is the player by default and another monster after a hit, so these ask about
   // whoever this monster is actually after rather than about the player specifically. That is what
@@ -418,6 +419,7 @@ export const ENGINE_ACTIONS = [
   { type: 'setDamping', label: 'Physics: set linear damping', target: true, fields: [numeric('damping', .1, 0, 100)] },
   { type: 'moveEnemy', label: 'Enemy: move toward player with collision', fields: [numeric('speed', 80, 0, 1024)], target: true },
   { type: 'moveEnemyTarget', label: 'Enemy: move toward its target with collision', fields: [numeric('speed', 80, 0, 1024)], target: true },
+  { type: 'runActorAI', label: 'Enemy: run entered actor AI action', fields: [], target: true },
   // ---- Enemy: commands a custom monster needs ------------------------------------------------
   // The four generated rules cover Doom's own behaviour. These are for the rest: a monster that is
   // told who to hunt, woken by a script, sent somewhere, stopped, or made to attack on cue.

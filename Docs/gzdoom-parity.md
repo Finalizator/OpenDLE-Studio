@@ -31,10 +31,9 @@ For silent, windowless traces on Linux, run for example:
 env DISPLAY= WAYLAND_DISPLAY= SDL_VIDEODRIVER=offscreen npm run gzdoom:diff -- actor-zombieman-chase
 ```
 
-The floor-aligned Zombieman chase scenario currently diverges at tic 0: OpenDLE's
-generated editable rules move the actor before GZDoom leaves its Spawn state. The rules
-also make chase and attack decisions independently of the authored frame cadence, so
-this trace is not a parity pass.
+The floor-aligned Zombieman chase scenario matches the compared fields through tic 87.
+It first diverges at tic 88 when the first shot deals different random damage and imparts
+different player momentum. The trace is not a parity pass.
 npm run gzdoom:fetch
 npm run gzdoom:diff -- map01-idle
 ```
@@ -201,17 +200,19 @@ an immune solid target still stops the missile. Revenant missiles launch from th
 track the shooter's actual target and retain their horizontal speed while steering. Shootable
 decoration actors are promoted to live actors on import or when an older level is loaded.
 
-Generated editable enemy rules chase and face the monster that hurt them, including when their
-player-alert timer is not running. Older unmodified generated rule bodies are upgraded when a
-project is opened; edited bodies are left alone. The target-aware movement and alert conditions
-are available as event commands for custom rules. Attack-state facing and chaingunner refire
-checks continue to run even when editable rules own the look and chase decisions.
+Generated editable enemy rules now run on the actor's own look and chase frames. Their
+`Enemy: actor AI frame entered` condition and `Enemy: run entered actor AI action` action expose
+the decision as an editable rule. The condition must be the first, non-inverted condition of a
+top-level AND rule for each enemy; the action runs the AI action that triggered it. Other actions
+and conditions can replace or modify that behavior. Complete, unmodified older generated rule
+sets migrate when a project opens; customized or incomplete sets retain their rule structure
+and edited rule bodies. Unedited legacy bodies may still receive the earlier target-aware upgrade.
+Native decisions pursue the monster that caused infighting and run only on authored state frames.
 
-Actor state jumps and zero-duration frames now advance without an extra tic; a cycle without a
-timed frame raises an error rather than hanging. Measured fallback monsters only receive the
-melee and missile states present in their measured tables, including the Imp's melee action.
-State changes made by an action still enter their new frame on the next OpenDLE tic, so their
-timing remains a separate parity gap.
+Actor state jumps, action-driven transitions and zero-duration frames advance without an extra
+tic; a cycle without a timed frame raises an error rather than hanging. Fallback monster attack
+frames use the actions and refire jumps from GZDoom's actor definitions. Hitscan attacks now
+impart player momentum in the shot direction, before armor absorption.
 
 The source comparison is not proof of complete monster parity. Friendly target search and
 friendly-fire avoidance approximate GZDoom; master/minion relationships, level and TID hate rules,
@@ -219,14 +220,13 @@ and several special flags are not fully reproduced. Autoaim does not clip its ai
 around partially blocking brushes, terrain or 3D floors; shootable pickups and other non-decoration
 objects are not all represented as combat actors. Shadow-blocking actors and
 custom shadow penalty factors are not modeled. Random streams, movement and chase decisions still
-differ from GZDoom, so tic-for-tic behavior is not guaranteed. Imported monsters with generated
-editable enemy rules use those rules for looking, chasing and attack decisions instead of native
-`A_Chase`; the native chase timing improvements do not automatically apply to those rules.
+differ from GZDoom, so tic-for-tic behavior is not guaranteed. Older customized generated rules
+still use their own authored decisions rather than the native chase behavior.
 Missile spawn collision checks and the Revenant's extra initial horizontal step are also missing.
 
 The monster chase trace can be run without a window or sound on systems with SDL's offscreen
 driver: `env DISPLAY= WAYLAND_DISPLAY= SDL_VIDEODRIVER=offscreen npm run gzdoom:diff --
-actor-zombieman-chase`. It currently fails: the first watched-actor position differs at tic 0.
+actor-zombieman-chase`. It currently fails at the first shot's player momentum on tic 88.
 The comparator returns a failure for watched-actor differences and missing samples, not only
 player differences.
 
@@ -451,23 +451,19 @@ What the comparison can and cannot say is now explicit in `diff.mjs`:
 | comparison | verdict |
 | --- | --- |
 | the player, every tic | must match; a divergence fails the run |
-| the watched actor, every tic | reported, not enforced — `A_Chase` strafes with Doom's random number generator, so the path differs between two runs *of GZDoom itself* |
+| the watched actor, every tic | must match; a divergence fails the run |
 | the watched actor, aggregate | distance closed and the number of frame changes, printed side by side |
 
-With the seed pinned, the aggregate is stable: GZDoom closes 65.4 units over 33 frame changes,
-OpenDLE 55.8 over 44. The frame-change count is now a concrete lead — our actor runs through its
-animation more often than GZDoom's over the same tics, which points at the state machine rather
-than at movement — and the first divergence is a 45° facing difference at tic 10, i.e. the
-strafe direction.
+With the seed pinned, the latest floor-aligned trace matches movement and facing until the first
+shot at tic 88. The random damage and shot spread still use different random streams.
 
 ### Phase 2 — actor movement and combat
 
 Animation is measured; movement is next, and the trace already carries it: a chase scenario
 (`tools/gzdoom/scenarios/actor-zombieman-chase.json`) records `vx/vy/vz` and the position every
 tic, and a Zombieman moves 8 units every four tics — the same rate OpenDLE's `A_Chase` produces,
-so the two can now be compared for drift over a whole chase rather than by inspection. What is
-missing is the OpenDLE side of that scenario: the runtime has to spawn the same actor at the
-same spot so both traces line up tic for tic.
+so the two can now be compared for drift over a whole chase rather than by inspection. The
+OpenDLE trace spawns the actor at the reference position and seeds its initial frame timer.
 
 
 The player alone proves physics; monsters prove behaviour.

@@ -100,6 +100,15 @@ export function assertTextureScale(value, label) {
 function assert(value, message) {
   if (!value) throw new Error(message);
 }
+function validateActorAIEvent(event) {
+  const conditions = [event.condition, ...(event.conditions || [])];
+  if (!conditions.some(condition => condition?.type === 'actorAIFrame')) return;
+  assert(event.condition?.type === 'actorAIFrame' && !event.condition.inverted &&
+    event.condition.entityId === '$self' && event.forEachType === 'enemy' &&
+    event.parentId === undefined && event.conditionMode !== 'or' &&
+    conditions.filter(condition => condition?.type === 'actorAIFrame').length === 1,
+  'Actor AI frame must be the non-inverted first condition of a top-level AND rule for each enemy');
+}
 function object(value, label) {
   assert(value && typeof value === 'object' && !Array.isArray(value), `${label} must be an object`);
 }
@@ -1362,6 +1371,7 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
         for (const event of scene.events) {
           object(event, 'Scene event');
           validateSignalEvent(event, scene.entities);
+          validateActorAIEvent(event);
           identifier(event.id, 'Scene event ID');
           assert(!eventIds.has(event.id), `Duplicate event ID in scene ${scene.name}: ${event.id}`);
           eventIds.add(event.id);
@@ -1680,6 +1690,7 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
     const expression = value => validateExpression(value, expressionContext(project, event));
     const numberOrExpression = (value, label, min, max) => isExpression(value) ? expression(value) : number(value, label, min, max);
     validateSignalEvent(event, project.map.entities);
+    validateActorAIEvent(event);
     const validateCommand = command => {
       const definition = engineCommand(command.type, project);
       if (!definition) return;
@@ -1925,7 +1936,7 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
         if (!isExpression(command.fromPoint)) assert(Number.isInteger(command.fromPoint) && command.fromPoint >= 0 && command.fromPoint <= lastPoint, 'Path start waypoint is outside the route');
         if (!isExpression(command.toPoint)) assert(Number.isInteger(command.toPoint) && command.toPoint >= -1 && command.toPoint <= lastPoint, 'Path end waypoint is outside the route');
       }
-      if (['moveEnemy', 'moveEnemyTarget', 'enemySeesPlayer', 'enemyHitscan', 'enemyProjectile', 'enemyAlert', 'enemyAlertOrTarget', 'enemyAttackChance',
+      if (['moveEnemy', 'moveEnemyTarget', 'enemySeesPlayer', 'enemyHitscan', 'enemyProjectile', 'enemyAlert', 'enemyAlertOrTarget', 'enemyAttackChance', 'actorAIFrame', 'runActorAI',
         'enemyTargetsPlayer', 'enemyTargetsMonster', 'enemyTargetDistance', 'enemySeesTarget', 'enemyHealthPercent',
         'enemyBlocked', 'enemyPathBlocked', 'enemyFlag', 'enemyFlying', 'setEnemyTarget', 'wakeEnemy', 'sleepEnemy', 'startEnemyAttack',
         'stopEnemy', 'moveEnemyToward', 'moveEnemyAway', 'faceEnemyTarget', 'enemyPain'].includes(command.type)) {

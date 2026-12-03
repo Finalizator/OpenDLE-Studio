@@ -194,7 +194,7 @@ export function currentFrame(actor, state) {
  * Advances one actor tic: decrement the frame timer, then execute the frame the
  * machine moved onto. Frame actions run on entry, matching Doom's behaviour.
  */
-export function actorTic(project, state, entity, moveTarget = true) {
+export function actorTic(project, state, entity, moveTarget = true, onAIAction = null) {
   // A skull cube does not chase anything: it flies a straight line to the spot it was aimed
   // at, which is what `P_SpawnMissile` sets up in Doom for this one actor.
   if (entity.flight) advanceFlight(entity);
@@ -210,6 +210,15 @@ export function actorTic(project, state, entity, moveTarget = true) {
   }
   const frames = actor.states.frames;
   let frame = frames[runtime.index], transitions = 0;
+  if (frame?.kind === 'frame' && runtime.entered) {
+    syncActorSprite(project, state, entity, actor, runtime);
+    if (frame.duration < 0) return;
+    runtime.tics--;
+    if (runtime.tics > 0) return;
+    runtime.entered = false;
+    runtime.index++;
+    frame = frames[runtime.index];
+  }
   while (frame) {
     if (frame.kind !== 'frame') {
       if (++transitions > frames.length) throw new Error(`Actor "${actor.name}" has a state transition loop without a timed frame`);
@@ -219,26 +228,29 @@ export function actorTic(project, state, entity, moveTarget = true) {
       if (frame.kind === 'wait') return;
       if (frame.kind === 'goto' || frame.kind === 'loop') {
         const target = frame.kind === 'loop' ? frame.label : frame.target;
-        let resolved = labelIndex(actor, target);
+        let resolved = labelIndex(actor, target) ?? stateTargetIndex(actor.states.labels, target);
         if (resolved === null && Number.isInteger(frame.targetIndex) && frame.targetIndex !== runtime.index) {
           resolved = frame.targetIndex;
         }
         runtime.index = resolved;
         if (resolved === null) return;
-        entity.stateLabel = String(target);
+        entity.stateLabel = String(target).replace(/[+-]\d+$/, '');
       } else runtime.index++;
       frame = frames[runtime.index];
       continue;
     }
     // Keep the displayed sprite synchronized with the current state on every tic.
     syncActorSprite(project, state, entity, actor, runtime);
-    if (runtime.tics <= 0) runtime.tics = Math.max(0, frame.duration);
+    runtime.tics = Math.max(0, frame.duration);
     if (!runtime.entered) {
       runtime.entered = true;
       const enteredIndex = runtime.index;
-      runActions(project, state, entity, actor, frame.actions, { moveTarget });
-      // An action may have moved the machine; do not advance the old frame.
-      if (runtime.index !== enteredIndex || !runtime.entered) return;
+      runActions(project, state, entity, actor, frame.actions, { moveTarget, onAIAction });
+      if (runtime.index !== enteredIndex || !runtime.entered) {
+        if (++transitions > frames.length) throw new Error(`Actor "${actor.name}" has a state transition loop without a timed frame`);
+        frame = frames[runtime.index];
+        continue;
+      }
     }
     if (frame.duration < 0) return;
     if (frame.duration === 0) {
@@ -248,10 +260,6 @@ export function actorTic(project, state, entity, moveTarget = true) {
       frame = frames[runtime.index];
       continue;
     }
-    runtime.tics--;
-    if (runtime.tics > 0) return;
-    runtime.entered = false;
-    runtime.index++;
     return;
   }
 }
@@ -291,6 +299,7 @@ export const AI_ACTIONS = new Set(['A_Look', 'A_LookEx', 'A_Wander', 'A_Chase', 
   // The other engines' names for the same decisions: a monster whose AI is driven by rules must
   // not also wake itself from its own state machine.
   'A_Look2', 'A_MarineLook', 'A_IceGuyLook', 'A_MinotaurLook', 'A_TurretLook', 'A_StalkerLookInit', 'A_WraithInit']);
+const FRAME_AI_ACTIONS = new Set(['A_VileChase', 'A_MarineChase', 'A_Metal', 'A_BabyMetal', 'A_Hoof']);
 
 function aiSuppressed(state, entity) {
   const name = entity?.actorName;
@@ -305,7 +314,10 @@ export function runActions(project, state, entity, actor, actions, context = {})
   for (const action of actions || []) {
     // A translated archetype decides through its rules; the state machine keeps the
     // frames, the sounds and the attack functions.
-    if (suppressed && AI_ACTIONS.has(action.name)) continue;
+    if (!context.allowAI && (AI_ACTIONS.has(action.name) || FRAME_AI_ACTIONS.has(action.name))) {
+      const dispatched = context.onAIAction?.(entity, actor, action, context);
+      if (dispatched?.ranAI || (suppressed && (AI_ACTIONS.has(action.name) || dispatched?.owned))) continue;
+    }
     // A translated prop's blast and solidity are its rules' business.
     if (propOwned && PROP_FUNCTIONS.has(action.name)) continue;
     const handler = ACTIONS[action.name];
@@ -1195,7 +1207,7 @@ function monsterHitscan(ctx, damage, diceSides, spread = 0, aiming = null) {
   const amount = randomDamage(state, damage, diceSides);
   const hit = monsterShotTarget(state, entity, origin, direction, reach, candidate => actorShootable(ctx.project, candidate));
   if (!hit) return;
-  if (hit === state.player) damagePlayer(state, amount);
+  if (hit === state.player) damagePlayer(state, amount, 'front', direction);
   else hurtActor(ctx.project, state, hit, amount, entity, ctx.actor?.damageType || null);
 }
 
@@ -1320,6 +1332,10 @@ export const ACTIONS = {
     // A charging Lost Soul is flown by `advanceSkullfly`, not walked by its AI.
     if (entity.skullfly) return;
     const runtime = actorStateOf(entity);
+    const direction = state.enemyMoves.get(entity.id)?.direction ?? 0;
+    const angle = Math.ceil((Number(entity.angle) || 0) / 45) * 45;
+    const delta = (((direction * 45 - angle) % 360 + 540) % 360) - 180;
+    entity.angle = angle + Math.sign(delta) * 45;
     if (runtime.threshold > 0) {
       const current = entity.targetId === '$player' ? state.playerStats : state.entities.find(item => item.id === entity.targetId);
       runtime.threshold = current && current.health > 0 ? runtime.threshold - 1 : 0;
@@ -1721,9 +1737,9 @@ export const ACTIONS = {
   // The Mancubus raising its guns, and the heavy footsteps that make a Cyberdemon, an
   // Arachnotron and the Mancubus heard before they are seen.
   A_FatRaise(ctx) { saySound(ctx.state, 'fatso/raiseguns', ctx.entity); },
-  A_Metal(ctx) { saySound(ctx.state, 'spider/walk', ctx.entity); },
-  A_BabyMetal(ctx) { saySound(ctx.state, 'baby/walk', ctx.entity); },
-  A_Hoof(ctx) { saySound(ctx.state, 'cyber/hoof', ctx.entity); },
+  A_Metal(ctx) { saySound(ctx.state, 'spider/walk', ctx.entity); ACTIONS.A_Chase(ctx); },
+  A_BabyMetal(ctx) { saySound(ctx.state, 'baby/walk', ctx.entity); ACTIONS.A_Chase(ctx); },
+  A_Hoof(ctx) { saySound(ctx.state, 'cyber/hoof', ctx.entity); ACTIONS.A_Chase(ctx); },
   A_CPosAttack(ctx) {
     monsterHitscan(ctx, 3, 5, 22.5);
     saySound(ctx.state, 'DSPISTOL', ctx.entity, 80);
@@ -2543,7 +2559,7 @@ function spawnProjectileEntity(project, state, owner, actor) {
  * Steps every imported actor state machine. Called from the runtime once per
  * frame; it converts real time into 35 Hz tics so states keep Doom's pacing.
  */
-export function stepActors(project, state, dt) {
+export function stepActors(project, state, dt, onAIAction = null) {
   if (!project.actors?.length) return;
   state.actorClock = (state.actorClock || 0) + dt * TIC_RATE;
   // Floating point drift makes 1/35 * 35 = 0.999..., so the epsilon keeps the
@@ -2597,7 +2613,7 @@ export function stepActors(project, state, dt) {
       }
       const runtime = actorStateOf(entity);
       if (runtime.index === null && runtime.initialised) continue;
-      actorTic(project, state, entity);
+      actorTic(project, state, entity, true, onAIAction);
     }
     // A cube that landed is gone; compacting here keeps the walk above from seeing a hole.
     if (state.actorRemovals) {

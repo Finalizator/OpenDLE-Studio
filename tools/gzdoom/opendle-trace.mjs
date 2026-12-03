@@ -199,7 +199,7 @@ function alignToFirstSample(entity, project, spawn) {
     const frame = frames[index];
     if (frame.kind !== 'frame') break;
     if (frame.letter !== spawn.frame) continue;
-    entity.actorState = { ...(entity.actorState || {}), index, tics: spawn.tics ?? frame.duration, entered: true };
+    entity.actorState = { ...(entity.actorState || {}), index, tics: (spawn.tics ?? frame.duration) + 1, entered: true };
     return;
   }
 }

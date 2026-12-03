@@ -2637,11 +2637,11 @@ action functions and the decisions around them. `shared/actor-runtime.js` and
   `AMBUSH` monsters ignore gunfire and wake only on sight. A noise reaches a monster
   through the sector flood `P_RecursiveSound` describes — any distance through an
   opening, stopped by a shut door — not through a radius.
-- **Chase decisions.** `A_Chase` keeps Doom's ordering — move, then
-  `P_CheckMeleeRange` (`64 - 20 + radius` **and** line of sight), then
+- **Chase decisions.** `A_Chase` checks `P_CheckMeleeRange`
+  (`64 - 20 + radius` **and** line of sight), then
   `P_CheckMissileRange` (sight first, then the distance roll, with the archvile's
   896-unit limit, the revenant's refusal to fire up close, and the cyberdemon,
-  spider and lost soul halving the distance) — so a monster with a target it can no
+  spider and lost soul halving the distance), before moving — so a monster with a target it can no
   longer see stops firing instead of emptying its attack states into the wall in
   front of it. A blocked monster turns through the eight compass directions before
   reversing, which is what makes it round corners. `MF_JUSTHIT` makes a monster that

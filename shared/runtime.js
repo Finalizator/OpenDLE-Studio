@@ -10,7 +10,7 @@ import { createHUDState, advanceHUD, playHUDAnimation, clearFinishedHUD, validat
 import { createArrayState } from './arrays.js';
 import { postFxParamDefault } from './post-fx.js';
 import { TIC_RATE, stepActors, advanceThrusts, stepThingGravity, stepProjectiles, runProjectileDeath, beginWeapon, weaponTic, playWeaponState,
-  initialiseActorEntities, installActorProjectileSprites, missileProjectile, saySound, hurtActor,
+  initialiseActorEntities, installActorProjectileSprites, missileProjectile, saySound, hurtActor, runActions,
   setActorState, actorStateBusy, explodeAt, homeMissile, bfgSpray, projectileActor, labelIndex,
   actorTarget, setActorTarget, actorFlag, actorOf, actorShootable, projectActorIndex, canProjectileHurt } from './actor-runtime.js';
 import { SLOW_TURN_RATIO, SLOW_TURN_TICS, TURN_SPEED, ZERO_MOMENTUM, advanceMomentum, bamPerDegreePerSecond, bobFor,
@@ -984,6 +984,7 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
   // kept (see `makeRunner`), so these are read through this record at call time instead of
   // being captured by the step that happened to build the runner.
   const frame = state.frame ||= { dt: 0, keys: null, pressed: null, player: state.player, currentSignal: null };
+  let actorFrameRoots = null;
   frame.dt = dt;
   frame.keys = keys;
   frame.pressed = pressed;
@@ -1327,7 +1328,28 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
   // Imported actor definitions (DECORATE/ZScript) drive enemy and weapon state
   // machines; they run at Doom's 35 Hz tic rate next to the frame update.
   if (project.actors?.length) {
-    stepActors(project, state, dt);
+    actorFrameRoots = new Map();
+    for (const [phase, roots] of ruleTree(project).phases) {
+      const byActor = new Map();
+      for (const source of roots) {
+        if (![source.condition, ...(source.conditions || [])].some(condition => condition?.type === 'actorAIFrame')) continue;
+        const key = String(source.enemyActor || '').toLowerCase();
+        if (!byActor.has(key)) byActor.set(key, []);
+        byActor.get(key).push(source);
+      }
+      if (byActor.size) actorFrameRoots.set(phase, byActor);
+    }
+    stepActors(project, state, dt, (entity, actor, action, context) => {
+      const name = String(entity.actorName || '').toLowerCase();
+      const owned = [...actorFrameRoots.values()].some(byActor => byActor.get(name)?.some(event => event.enabled));
+      const previous = frame.actorTrigger;
+      const trigger = { entity, actor, action, context, ranAI: false };
+      frame.actorTrigger = trigger;
+      try {
+        for (const phase of actorFrameRoots.keys()) runRules(phase, false, frame.actorTrigger);
+      } finally { frame.actorTrigger = previous; }
+      return { owned, ranAI: trigger.ranAI };
+    });
     // Blast momentum, on the same tic clock: a barrel a blast shoved travels before it goes off.
     advanceThrusts(project, state, dt);
     // An actor whose state reached S_NULL is gone, not a frame held for ever: a destroyed
@@ -1373,8 +1395,11 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
     }
     frame.currentSignal = null;
   }
-  function runRules(phase, signalDispatch = false) {
-    const tree = ruleTree(project), roots = tree.phases.get(phase);
+  function runRules(phase, signalDispatch = false, trigger = null) {
+    const tree = ruleTree(project);
+    const byActor = trigger && actorFrameRoots?.get(phase);
+    const roots = trigger ? [...(byActor?.get('') || []),
+      ...(byActor?.get(String(trigger.entity.actorName || '').toLowerCase()) || [])] : tree.phases.get(phase);
     if (!roots?.length) return;
     const instances = cacheFor(state).instances ||= new Map();
     // `forEachType` branches used to spread a fresh copy of the rule for every
@@ -1449,6 +1474,15 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
     for (const source of roots) {
       if (source.timesheetId) continue;
       if (hasSignalCondition(source) !== signalDispatch) continue;
+      const actorFrameRule = [source.condition, ...(source.conditions || [])]
+        .some(condition => condition?.type === 'actorAIFrame');
+      if (trigger) {
+        if (!actorFrameRule || source.forEachType !== trigger.entity.type) continue;
+        visit(source, trigger.entity.id, ownPick(new Map(), trigger.entity.type, trigger.entity.id));
+        if (phase !== 'interface' && state.gameScreen !== 'playing') break;
+        continue;
+      }
+      if (actorFrameRule) continue;
       // A rule about one imported actor has nothing to run when that actor is not in the
       // level being played, and an imported campaign has one for every actor in every level.
       // Its children are skipped with it, exactly as the rule body skipping them was.
@@ -1831,6 +1865,9 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
         // The generated rule carries what the actor's own states said: whether it has a missile
         // state at all, and a melee one. Without them the Doom thing number decides.
         return entity && enemyAttackChance(state, entity, { missile: condition.missile, melee: condition.melee });
+      }
+      if (condition.type === 'actorAIFrame') {
+        return Boolean(frame.actorTrigger && findTarget(condition.entityId) === frame.actorTrigger.entity);
       }
       // ---- Enemy: who it is hunting, and what state that hunt is in ----------------------------
       if (condition.type === 'enemyTargetsPlayer') {
@@ -2667,6 +2704,15 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
             case 'moveEnemyTarget': {
               const entity = findTarget(action.entityId);
               if (entity && !actorStateBusy(entity)) moveEnemy(state, entity, action.speed, frame.dt, actorTarget(state, entity));
+              break;
+            }
+            case 'runActorAI': {
+              const entity = findTarget(action.entityId);
+              const trigger = frame.actorTrigger;
+              if (!trigger || entity !== trigger.entity) throw new Error('runActorAI requires the matching actor AI frame');
+              trigger.ranAI = true;
+              runActions(project, state, entity, trigger.actor, [trigger.action],
+                { ...trigger.context, allowAI: true });
               break;
             }
             // ---- Enemy: the commands a hand-written monster needs ------------------------------
