@@ -1,5 +1,6 @@
 import { sectorGeometry } from './sectors.js';
 import { brushGeometry, brushPolygonTriangles } from './brushes.js';
+import { wallFaceTriangles } from './wall-openings.js';
 
 function pushTriangle(out, a, b, c) {
   out.push(a, b, c);
@@ -37,11 +38,24 @@ export function bakeLevelGeometry(project) {
     }
   }
   const vertices = new Map(project.map.vertices.map(vertex => [vertex.id, vertex]));
+  const sectors = new Map((project.map.sectors || []).map(sector => [sector.id, sector]));
   for (const wall of project.map.walls || []) {
     if (wall.solid === false) continue;
     const a = vertices.get(wall.a), b = vertices.get(wall.b);
     if (!a || !b) continue;
-    wallQuad(triangles, a, b, 0, wall.height || 128);
+    if (!wall.openings?.length) { wallQuad(triangles, a, b, 0, wall.height || 128); continue; }
+    const front = sectors.get(wall.right?.sectorId), back = sectors.get(wall.left?.sectorId);
+    // Opening heights are absolute, so the cut wall uses the sector's actual vertical span.
+    const low = front || back ? Math.min(front?.floorHeight ?? Infinity, back?.floorHeight ?? Infinity) : 0;
+    const high = front || back ? Math.max(front?.ceilingHeight ?? -Infinity, back?.ceilingHeight ?? -Infinity) : wall.height || 128;
+    if (!(high > low)) continue;
+    // The exported bake is the same surface the game draws, so its shaped holes are cut here
+    // too rather than left as solid boxes in the GLB.
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    const point = ({ u, z }) => [a.x + (u / length) * (b.x - a.x), z, a.y + (u / length) * (b.y - a.y)];
+    for (const [p, q, r] of wallFaceTriangles(length, low, high, wall.openings)) {
+      pushTriangle(triangles, point(p), point(q), point(r));
+    }
   }
   // Authored brushes travel with the bake: a level's own meshes must be in its GLB, otherwise
   // the exported file would show the imported geometry and none of what the mapper built.

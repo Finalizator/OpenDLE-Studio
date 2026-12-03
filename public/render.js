@@ -8,6 +8,7 @@ import { LUT_SIZE, lutTableBytes, postFxParamDefault, postFxSignature } from '/s
 import { validateShaders } from '/shared/shaders.js';
 import { sectorGeometry, createSectorIndex, entitySector, sectorShapes, sectorSurfaces, surfaceMaterials } from '/shared/sectors.js';
 import { wallQuadUv, flatUv, brushFaceUv } from '/shared/uv.js';
+import { wallFaceTriangles } from '/shared/wall-openings.js';
 import { brushGeometry, brushPolygonTriangles, isWaterBrush } from '/shared/brushes.js';
 import { waterFaceDrawn, waterSettings } from '/shared/water.js';
 import { WAVE_DEFAULTS, animateWaterSurface, buildWaterSurface, waterSurfaceData } from '/shared/water-surface.js';
@@ -1130,6 +1131,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
       };
       return `${wall.start.x},${wall.start.y}/${wall.end.x},${wall.end.y}/${wall.height}/${wall.assetId || ''}` +
         `/${wall.color || ''}/${wall.solid ? 1 : 0}/${wall.flags || 0}/${wall.special || 0}/${JSON.stringify(wall.args || null)}` +
+        `/${JSON.stringify(wall.openings || null)}` +
         `/${side(wall.right)}/${side(wall.left)}` +
         `/${area(wall.right?.sectorId)}/${area(wall.left?.sectorId)}`;
     }
@@ -1182,10 +1184,6 @@ export async function createPreview(canvas, project, state, { editor = false, on
       const offsetX = perSlot ? perSlot.offsetX : (side?.offsetX || 0);
       const offsetY = perSlot ? perSlot.offsetY : (side?.offsetY || 0);
       const scale = perSlot ? (perSlot.textureScale ?? 1) : (side?.textureScale ?? 1);
-      // Wall texture scale: one tile covers `scale` times its pixel size along the wall
-      // and vertically, so the artwork's pixel density is per surface.
-      const coords = wallQuadUv({ length, bottom, top, referenceTop, offsetX, offsetY,
-        textureWidth: asset?.width || 64, textureHeight: asset?.height || 64, scale, flip });
       // The scroller is attached to the line's *front* sidedef, so the back face never scrolls.
       const scroll = side === wall.right
         ? wallScroll(wall, { textureWidth: asset?.width, textureHeight: asset?.height, scale, slot })
@@ -1193,9 +1191,32 @@ export async function createPreview(canvas, project, state, { editor = false, on
       // The tiled width, so the offset can be reported in texels rather than in UV units.
       if (scroll) scroll.texelWidth = (asset?.width || 64) * scale;
       const record = side ? wallSideMaterial(project, side, SLOT_PART[slot] || 'middle') : null;
-      surface([a.x, bottom, a.y, b.x, bottom, b.y, b.x, top, b.y, a.x, top, a.y], coords, [0, 1, 2, 0, 2, 3],
-        material(assetId, wall.color, { masked, oneSided: !editor, scroll, materialId: record?.id || null }),
-        light, { kind: 'wall', id: wall.id });
+      const surfaceMaterial = material(assetId, wall.color, { masked, oneSided: !editor, scroll, materialId: record?.id || null });
+      if (!wall.openings?.length) {
+        // Wall texture scale: one tile covers `scale` times its pixel size along the wall
+        // and vertically, so the artwork's pixel density is per surface.
+        const coords = wallQuadUv({ length, bottom, top, referenceTop, offsetX, offsetY,
+          textureWidth: asset?.width || 64, textureHeight: asset?.height || 64, scale, flip });
+        surface([a.x, bottom, a.y, b.x, bottom, b.y, b.x, top, b.y, a.x, top, a.y], coords, [0, 1, 2, 0, 2, 3],
+          surfaceMaterial, light, { kind: 'wall', id: wall.id });
+        return;
+      }
+      // A shaped aperture is subtracted from this face exactly, so the hole shows the sector
+      // behind the line instead of a guessed rectangle of missing texture. Vertices keep the
+      // same texture mapping the whole quad would have had, so nothing about the surviving
+      // wall moves.
+      const textureWidth = asset?.width || 64, textureHeight = asset?.height || 64;
+      const tileWidth = textureWidth * scale, tileHeight = textureHeight * scale;
+      for (const triangle of wallFaceTriangles(length, bottom, top, wall.openings, { flip })) {
+        const positions = [], uvs = [];
+        for (const point of triangle) {
+          const distance = point.u;
+          positions.push(a.x + (distance / length) * (b.x - a.x), point.z, a.y + (distance / length) * (b.y - a.y));
+          uvs.push((offsetX + (flip ? length - distance : distance)) / tileWidth,
+            1 - (referenceTop - point.z + offsetY) / tileHeight);
+        }
+        surface(positions, uvs, [0, 1, 2], surfaceMaterial, light, { kind: 'wall', id: wall.id });
+      }
     }
     /**
      * The edge of a 3D floor: one quad per ring edge, between the control sector's planes.
@@ -1252,8 +1273,8 @@ export async function createPreview(canvas, project, state, { editor = false, on
         if (!side) continue;
         const frontSector = sectorMap.get(side.sectorId), backSector = sectorMap.get(back?.sectorId);
         const floor = frontSector.floorHeight, ceiling = frontSector.ceilingHeight, light = frontSector.light;
-        if (!backSector) {
-          const middle = sideAsset(side, 'middle', side.middle);
+        if (!backSector || wall.solid && wall.openings?.length) {
+          const middle = sideAsset(side, 'middle', side.middle || (backSector ? side.lower || side.upper : undefined));
           const asset = assetMap.get(middle);
           // Every wall texture is alpha-tested, as GZDoom does: a mountain silhouette is a
           // picture with holes, and drawing it opaque paints the sky black.

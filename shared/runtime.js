@@ -16,6 +16,7 @@ import { TIC_RATE, stepActors, advanceThrusts, stepThingGravity, stepProjectiles
 import { SLOW_TURN_RATIO, SLOW_TURN_TICS, TURN_SPEED, ZERO_MOMENTUM, advanceMomentum, bamPerDegreePerSecond, bobFor,
   momentumSpeed, resetMomentum, thrustFor, thrustTowards, turnStep } from './player-motion.js';
 import { HL2_MOVEMENT, clampHorizontal, horizontalStep, measuredVelocity } from './source-motion.js';
+import { wallOpeningCoversBody } from './wall-openings.js';
 
 /**
  * The monster this enemy is hunting *instead of* the player, when it is still alive.
@@ -920,7 +921,18 @@ function fallbackMovement(state) {
     if (state.sectors.length && (!destination || destination.ceilingHeight - destination.floorHeight < 56 ||
       destination.floorHeight - (currentFloor ?? destination.floorHeight) > 24)) return false;
     return !state.walls.some(wall => {
-      if (distanceToSegment(x, y, wall.start, wall.end) >= 12) return false;
+      const distance = distanceToSegment(x, y, wall.start, wall.end);
+      if (distance >= 12) return false;
+      // A doorway that covers the body the fallback stepper moves is not a wall here either;
+      // without this the script-driven fallback would refuse a hole the collision mesh cuts.
+      if (wall.openings?.length) {
+        const dx = wall.end.x - wall.start.x, dy = wall.end.y - wall.start.y;
+        const lengthSq = dx * dx + dy * dy;
+        const along = lengthSq ? Math.max(0, Math.min(1, ((x - wall.start.x) * dx + (y - wall.start.y) * dy) / lengthSq)) : 0;
+        const feet = currentFloor ?? destination?.floorHeight ?? 0;
+        if (wallOpeningCoversBody(wall.openings, along,
+          Math.sqrt(12 ** 2 - distance ** 2) / Math.sqrt(lengthSq), feet, feet + 56)) return false;
+      }
       if (wall.solid) return true;
       const front = sectors.get(wall.right?.sectorId), back = sectors.get(wall.left?.sectorId);
       if (!front || !back) return false;

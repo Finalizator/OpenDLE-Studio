@@ -71,6 +71,11 @@ Escape closes the extrusion amend controls; undo reverses the extrusion.
 | Sector cut / stairs / tunnel / shape | Enter | Finish the current cut. |
 | Sector cut / stairs / tunnel / shape | Backspace or Delete | Remove the last point. |
 | Sector cut / stairs / tunnel / shape | Escape | Cancel the draft. |
+| 3D wall shape | Enter | Select the closed outline. |
+| 3D wall shape | Backspace | Remove the last point, or resume editing a selected outline. |
+| 3D wall shape | Delete | Delete the selected outline to make an opening; while drawing, remove the last point. |
+| 3D wall shape | Escape | Cancel the outline. |
+| 3D wall shape | Alt while placing points | Bypass grid snapping. |
 | 2D brush clip | Enter | Clip the brush. |
 | 2D brush clip | Shift+Enter | Keep both halves. |
 | 2D brush knife | Enter | Split into both halves. |

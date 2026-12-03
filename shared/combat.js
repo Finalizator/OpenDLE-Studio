@@ -2,6 +2,7 @@ import { sectorAt, entitySector, containsPoint } from './sectors.js';
 import { traceGrid, forEachCellAlong } from './trace-grid.js';
 import { volumeDistance } from './brush-trace.js';
 import { recordDamage } from './player-state.js';
+import { wallOpeningContains, wallOpeningCoversBody } from './wall-openings.js';
 
 /**
  * The id to sector map used by the traces below.
@@ -104,6 +105,9 @@ export function geometryDistance(state, origin, direction, range, movement = fal
     if (distance <= 1e-5 || distance >= nearest || u < 0 || u > 1) return;
     const front = sectors.get(wall.right?.sectorId), back = sectors.get(wall.left?.sectorId);
     const height = origin.z + vertical * distance;
+    // An aperture is a hole in the surface, so a trace through it passes even when the line is
+    // marked solid: blocking is geometry, and the shape the mapper cut is not there.
+    if (wall.openings?.length && wallOpeningContains(wall.openings, u, height)) return;
     if (!(movement && wall.solid) && front && back && height > Math.max(front.floorHeight, back.floorHeight) && height < Math.min(front.ceilingHeight, back.ceilingHeight)) return;
     if (!front && !back && !wall.solid) return;
     nearest = distance;
@@ -453,7 +457,13 @@ export function moveEnemy(state, entity, speed, dt, target = state.player) {
     for (const wall of state.walls) {
       const dx = wall.end.x - wall.start.x, dy = wall.end.y - wall.start.y;
       const t = Math.max(0, Math.min(1, ((x - wall.start.x) * dx + (y - wall.start.y) * dy) / (dx * dx + dy * dy)));
-      if (Math.hypot(x - wall.start.x - t * dx, y - wall.start.y - t * dy) >= 16) continue;
+      const distance = Math.hypot(x - wall.start.x - t * dx, y - wall.start.y - t * dy);
+      if (distance >= 16) continue;
+      // A hole that covers the body's whole height is a doorway the monster walks through; a
+      // hole that covers only part of it is not. Every check below is about this line being a
+      // wall at this spot, so a doorway skips all of them.
+      if (wall.openings?.length && wallOpeningCoversBody(wall.openings, t,
+        Math.sqrt(16 ** 2 - distance ** 2) / Math.hypot(dx, dy), floor, floor + bodyHeight)) continue;
       if (wall.flags & 2) {
         // ML_BLOCKMONSTERS: stop a step that crosses the line or closes in on it, but let a
         // monster that starts beside one walk away.

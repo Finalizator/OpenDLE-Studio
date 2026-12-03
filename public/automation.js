@@ -194,7 +194,7 @@ export function createUiDriver({
  */
 export function installAutomationHooks({
   getProject, getSelection, getErrorLog, getViewState, worldToScreen, screenToWorld,
-  setTool, setBrushMode, setProjection, newDocument, isReady, getBrushes, getProjection, getBrushMode,
+  setTool, setBrushMode, setProjection, newDocument, setProject, isReady, getBrushes, getProjection, getBrushMode,
   getView, setView, focus, getLastDrag, importMap, getLayouts, getTextures, getSceneStats,
 }) {
   const hooks = {
@@ -206,6 +206,7 @@ export function installAutomationHooks({
     clearErrors: () => { getErrorLog().length = 0; },
     lastDrag: () => getLastDrag(),
     newDocument: () => newDocument(),
+    setProject: value => setProject(value),
     importMap: (text, options) => importMap(text, options),
     layouts: () => getLayouts(),
     state: () => {
@@ -227,6 +228,8 @@ export function installAutomationHooks({
     },
     brushes: () => getBrushes(),
     sectors: () => (getProject()?.map.sectors || []).map(({ id, floorHeight, ceilingHeight }) => ({ id, floorHeight, ceilingHeight })),
+    wallOpenings: () => (getProject()?.map.walls || []).filter(wall => wall.openings?.length)
+      .map(wall => ({ id: wall.id, openings: structuredClone(wall.openings) })),
     /** The project's shaders, dials and all: what a native water setting was committed as. */
     shaders: () => (getProject()?.shaders || []).map(({ id, name, language, water, library, uniforms }) => ({
       id, name, language, water: water ?? null, library: library ?? null, uniforms: { ...(uniforms || {}) } })),

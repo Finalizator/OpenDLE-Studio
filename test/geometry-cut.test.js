@@ -16,6 +16,7 @@ import { createRuntime } from '../shared/runtime.js';
 import { floorHeightAt } from '../shared/three-d-floors.js';
 import { applyTool } from '../server/tools.js';
 import { ProjectStore } from '../server/store.js';
+import { MAX_WALL_OPENING_POINTS } from '../shared/wall-openings.js';
 
 const near = (a, b, message = '') => assert.ok(Math.abs(a - b) < .002, `${message}: ${a} != ${b}`);
 const signedArea = ring => ring.reduce((sum, point, index) => {
@@ -162,15 +163,16 @@ test('shared cutter authoring keeps settings and pending points, reports failure
     get valueAsNumber() { return this.value === '' ? NaN : Number(this.value); }
   }
   const source = readFileSync(new URL('../public/geometry-cut-tool.js', import.meta.url), 'utf8')
-    .replace(/^import .*;\n/, '').replace('export function createGeometryCutTool', 'function createGeometryCutTool');
+    .replace(/^import .*;\n/gm, '').replace('export function createGeometryCutTool', 'function createGeometryCutTool');
   const create = runInNewContext(`${source}\ncreateGeometryCutTool`, {
-    geometryBrush, MAX_CUT_POINTS, document: { createElement: tag => new Element(tag) },
+    geometryBrush, MAX_CUT_POINTS, MAX_WALL_OPENING_POINTS, document: { createElement: tag => new Element(tag) },
   });
   let active = true;
   const host = new Element('div'), project = createProject(), messages = [], commits = [];
   project.map.sectors[0].ceilingHeight = 256;
   const tool = create(host, { active: () => active, changed() {}, status: (...args) => messages.push(args),
-    apply(options) { cutLevelGeometry(project, options); commits.push(options); } });
+    validateWall(options) { if (options.points.some(point => point.z < 0)) throw new Error('Invalid wall outline'); },
+    apply(options) { if (!options.mode.startsWith('wall-')) cutLevelGeometry(project, options); commits.push(options); } });
   const input = label => elements.find(element => element.attributes['aria-label'] === label);
   const mode = input('Cut operation');
   tool.sync(); assert.equal(host.hidden, false);
@@ -210,6 +212,27 @@ test('shared cutter authoring keeps settings and pending points, reports failure
   assert.equal(commits.length, 3); assert.equal(commits[2].closed, false, 'Enter joins boundary points without a closing chord');
   tool.click(shapePoint(200, 200)); input('Shape surface').value = 'ceiling'; input('Shape surface').events.change();
   assert.equal(tool.drawing, false, 'switching plane clears the old outline');
+  mode.value = 'wall-shape'; mode.events.change();
+  const wallPoint = (t, z) => ({ x: t * 100, y: 0, z, t, wallId: 'w1', direction: -1, kind: 'grid' });
+  tool.click(wallPoint(.2, 10)); tool.click(wallPoint(.8, 10)); tool.click(wallPoint(.5, -2));
+  tool.finish();
+  assert.match(messages.at(-1)[0], /Invalid wall outline/);
+  tool.back(); tool.click(wallPoint(.5, 80)); tool.finish();
+  assert.equal(tool.preview().segments.length, 3, 'selected wall outline stays closed');
+  assert.equal(commits.length, 3, 'selecting the outline does not delete it');
+  tool.remove();
+  assert.equal(commits.at(-1).mode, 'wall-opening');
+  assert.equal(commits.at(-1).points.length, 3);
+  tool.click(wallPoint(.2, 10)); tool.click(wallPoint(.8, 10)); tool.click(wallPoint(.5, 80)); tool.finish();
+  input('Wall extrusion depth').value = '0';
+  elements.find(element => element.textContent === 'Extrude selected wall shape').events.click();
+  assert.match(messages.at(-1)[0], /extrusion depth/);
+  assert.equal(commits.length, 4, 'invalid depth preserves the selected shape');
+  input('Wall extrusion depth').value = '128';
+  elements.find(element => element.textContent === 'Extrude selected wall shape').events.click();
+  assert.equal(commits.at(-1).mode, 'wall-extrude');
+  assert.equal(commits.at(-1).depth, -128, 'extrusion travels away from the picked side');
+  assert.equal(tool.drawing, false);
   active = false; tool.sync(); tool.click({ ...rect.a, kind: 'edge' });
   assert.equal(host.hidden, true); assert.equal(tool.drawing, false);
 });

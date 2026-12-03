@@ -25,6 +25,7 @@ import { GAME_SETTINGS, validateSetting } from './game-settings.js';
 import { MAX_PATHS, MAX_PATH_POINTS, PATH_MODES as PATH_CURVE_MODES } from './paths.js';
 import { validateRampProfile, rampProfile, hasEditableProfile } from './ramp-profile.js';
 import { validateTimesheet, timesheetCueEvents, TIMESHEET_CUE_CONDITION } from './timesheet.js';
+import { wallOpeningsError } from './wall-openings.js';
 import { NODE_KINDS } from './media-nodes.js';
 import { isImageAsset } from './media-assets.js';
 import { nodeSignals, SIGNAL_NAME, validateSignalEvent } from './signals.js';
@@ -1150,6 +1151,7 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
     }
   }
   const sectorIds = new Set(sectors.map(sector => sector.id));
+  const sectorById = new Map(sectors.map(sector => [sector.id, sector]));
   for (const wall of walls) {
     unique(wall, 'Wall');
     assert(vertexMap.has(wall.a) && vertexMap.has(wall.b), 'Wall references an unknown vertex');
@@ -1194,6 +1196,21 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
       array(wall.args, 'Linedef arguments', 5);
       assert(wall.args.length === 5, 'Linedef requires five arguments');
       for (const value of wall.args) number(value, 'Linedef argument', -32768, 32767);
+    }
+    // A shaped aperture is stored on the line as a polygon in wall-local coordinates, so it
+    // survives save/load and every consumer reads the same shape. Imported lines have no field.
+    if (wall.openings !== undefined) {
+      const front = wall.right ? sectorById.get(wall.right.sectorId) : null;
+      const back = wall.left ? sectorById.get(wall.left.sectorId) : null;
+      const adjacent = [front, back].filter(Boolean);
+      // A one-sided line may only be cut inside its sector; a two-sided line may use the union
+      // of both sectors' spans, because the aperture is cut through the whole wall surface.
+      const bottom = adjacent.length ? Math.min(...adjacent.map(sector => sector.floorHeight)) : 0;
+      const top = adjacent.length ? Math.max(...adjacent.map(sector => sector.ceilingHeight)) : wall.height;
+      const problem = wallOpeningsError(wall, {
+        length: Math.hypot(b.x - a.x, b.y - a.y), bottom, top,
+      });
+      assert(!problem, problem);
     }
   }
   // Object groups are a label on objects, one level deep: the members stay ordinary objects that

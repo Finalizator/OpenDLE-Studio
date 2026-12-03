@@ -119,6 +119,32 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     let hit = worldHit();
     const rect = canvas.getBoundingClientRect(), cutState = callbacks.cut?.state();
     let plane = cutState?.plane;
+    if (cutState?.mode === 'wall-shape') {
+      const target = plane ? wallById.get(plane.wallId) : wallById.get(selectionOf(hit)?.kind === 'wall' ? selectionOf(hit).id : null);
+      if (!target) return null;
+      const a = vertexById.get(target.a), b = vertexById.get(target.b);
+      if (!a || !b) return null;
+      const dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy);
+      if (length < 1e-6) return null;
+      const normal = new THREE.Vector3(-dy / length, 0, dx / length);
+      const position = plane
+        ? ray.ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(normal, new THREE.Vector3(a.x, 0, a.y)), new THREE.Vector3())
+        : hit.point;
+      if (!position) return null;
+      if (plane) {
+        const screen = new THREE.Vector3(plane.x, plane.z, plane.y).project(camera);
+        const distance = Math.hypot((screen.x + 1) * rect.width / 2 - (event.clientX - rect.left),
+          (1 - screen.y) * rect.height / 2 - (event.clientY - rect.top));
+        if (screen.z >= -1 && screen.z <= 1 && distance <= 12) return { ...plane, kind: 'close' };
+      }
+      const grid = event.altKey ? 0 : callbacks.cutGrid();
+      const along = ((position.x - a.x) * dx + (position.z - a.y) * dy) / length;
+      const t = snapValue(along, grid) / length;
+      if (t < 0 || t > 1) return null;
+      const direction = plane?.direction ?? (normal.dot(ray.ray.origin.clone().sub(new THREE.Vector3(a.x, 0, a.y))) >= 0 ? -1 : 1);
+      return { x: a.x + dx * t, y: a.y + dy * t, z: snapValue(position.y, grid),
+        t, wallId: target.id, direction, kind: 'grid' };
+    }
     if (cutState?.mode === 'shape' && !plane) {
       // Props must not lift a surface outline off the floor beneath them.
       hit = ray.intersectObjects(pickables, true).find(value => {
@@ -255,6 +281,8 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     const preview = callbacks.tool() === 'cut' ? callbacks.cut?.preview()
       : callbacks.tool() === 'mesh-knife' ? callbacks.meshKnife?.preview() : null;
     cutLines.visible = Boolean(preview?.segments.length); cutMarker.visible = Boolean(preview?.point);
+    cutLines.material.color.set(preview?.selected ? SELECT_COLOR : '#ff655b');
+    cutCorners.material.color.set(preview?.selected ? SELECT_COLOR : '#ff655b');
     const signature = JSON.stringify(preview);
     if (signature !== cutSignature) {
       cutSignature = signature;
@@ -2494,7 +2522,8 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     if (action && (event.ctrlKey || event.metaKey) && ['KeyZ', 'KeyY'].includes(event.code)) cancel();
     if (callbacks.tool() === 'cut' && ['Enter', 'Escape', 'Backspace', 'Delete'].includes(event.code)) {
       event.preventDefault(); event.stopPropagation();
-      if (event.code === 'Enter') callbacks.cut?.finish(); else if (event.code === 'Escape') cancel(); else callbacks.cut?.back();
+      if (event.code === 'Enter') callbacks.cut?.finish(); else if (event.code === 'Escape') cancel();
+      else if (event.code === 'Delete') callbacks.cut?.remove(); else callbacks.cut?.back();
       return;
     }
     if (callbacks.tool() === 'mesh-knife' && ['Enter', 'Escape', 'Backspace', 'Delete'].includes(event.code)) {

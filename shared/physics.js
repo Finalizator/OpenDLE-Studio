@@ -10,6 +10,7 @@ import { SV_STEPSIZE, categorizePosition, playerMove } from './try-player-move.j
 import { modelAssetTriangles } from './model-geometry.js';
 import { brushPolygons, brushPolygonTriangles, isWaterBrush } from './brushes.js';
 import { buoyancyFraction, currentAt, swimLevel, swimTarget, waterAt, waterVolumes } from './water.js';
+import { wallFaceTriangles } from './wall-openings.js';
 
 export const PHYSICS_SCALE = 64;
 export const FIXED_STEP = 1 / 60;
@@ -132,7 +133,7 @@ export function collisionMesh(project, triangulate, { sectors: liveSectors, movi
         }
       }
       for (const ring of sector.rings || []) {
-        for (let index = 0; index < ring.length; index++) wall(ring[index], ring[(index + 1) % ring.length], floor.bottom, floor.top);
+        for (let index = 0; index < ring.length; index++) band(ring[index], ring[(index + 1) % ring.length], floor.bottom, floor.top);
       }
     }
     if (sector.ceilingHeight <= sector.floorHeight) continue;
@@ -151,22 +152,39 @@ export function collisionMesh(project, triangulate, { sectors: liveSectors, movi
     triangle([-20000, 0, -20000], [20000, 0, 20000], [-20000, 0, 20000]);
   }
   const vertices = new Map(project.map.vertices.map(vertex => [vertex.id, vertex]));
-  function wall(a, b, bottom, top) {
+  function band(a, b, bottom, top) {
     if (top <= bottom) return;
     triangle([a.x, bottom, a.y], [b.x, bottom, b.y], [b.x, top, b.y]);
     triangle([a.x, bottom, a.y], [b.x, top, b.y], [a.x, top, a.y]);
+  }
+  // An aperture is a hole in whatever surface the line draws there, so it is subtracted from
+  // each band the same way the renderer subtracts it from each wall face. A line with no
+  // openings takes the plain two-triangle path, which is what an imported map always has.
+  function wall(a, b, bottom, top, openings) {
+    if (top <= bottom) return;
+    if (!openings?.length) { band(a, b, bottom, top); return; }
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    for (const face of wallFaceTriangles(length, bottom, top, openings)) {
+      const [p, q, r] = face.map(point => [
+        a.x + (point.u / length) * (b.x - a.x),
+        point.z,
+        a.y + (point.u / length) * (b.y - a.y),
+      ]);
+      triangle(p, q, r);
+    }
   }
   for (const line of project.map.walls) {
     if (moving && (moving.has(line.right?.sectorId) || moving.has(line.left?.sectorId)) !== dynamic) continue;
     const a = vertices.get(line.a), b = vertices.get(line.b);
     const front = sectorMap.get(line.right?.sectorId), back = sectorMap.get(line.left?.sectorId);
-    if (!front && !back) { if (line.solid) wall(a, b, 0, line.height); continue; }
+    const openings = line.openings?.length ? line.openings : null;
+    if (!front && !back) { if (line.solid) wall(a, b, 0, line.height, openings); continue; }
     if (!front || !back || line.solid) {
       wall(a, b, Math.min(front?.floorHeight ?? Infinity, back?.floorHeight ?? Infinity),
-        Math.max(front?.ceilingHeight ?? -Infinity, back?.ceilingHeight ?? -Infinity));
+        Math.max(front?.ceilingHeight ?? -Infinity, back?.ceilingHeight ?? -Infinity), openings);
     } else {
-      wall(a, b, Math.min(front.floorHeight, back.floorHeight), Math.max(front.floorHeight, back.floorHeight));
-      if (!(front.sky && back.sky)) wall(a, b, Math.min(front.ceilingHeight, back.ceilingHeight), Math.max(front.ceilingHeight, back.ceilingHeight));
+      wall(a, b, Math.min(front.floorHeight, back.floorHeight), Math.max(front.floorHeight, back.floorHeight), openings);
+      if (!(front.sky && back.sky)) wall(a, b, Math.min(front.ceilingHeight, back.ceilingHeight), Math.max(front.ceilingHeight, back.ceilingHeight), openings);
     }
   }
   // A level built from brushes — an imported Quake map — has no sectors to collide with, and a solid

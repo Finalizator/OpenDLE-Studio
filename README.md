@@ -50,7 +50,14 @@ For keyboard and mouse controls by editor context, see the
 [shortcut reference](./Docs/shortcuts.md).
 
 - **Visual world editing:** build and edit sectors, rooms, materials, lighting
-  and objects in 2D and 3D. Ctrl/Cmd-click or Shift-click brushes and faces to
+  and objects in 2D and 3D. In the 3D Cut tool, choose **Draw wall shape**,
+  click an outline on a Doom wall and press Enter or click the first corner to
+  select it. Delete the selected shape to open the wall, or enter a depth and
+  choose **Extrude selected wall shape** to create a perpendicular passage.
+  Extrusion ends at the requested depth as a capped tunnel, or connects to a
+  parallel room wall there; obstructed or overlapping paths are rejected.
+  Arbitrary-shaped tunnels cannot connect across multiple far-wall segments.
+  Alt bypasses grid snapping. Ctrl/Cmd-click or Shift-click brushes and faces to
   toggle them in a selection; Ctrl/Cmd-drag draws a 2D or 3D selection box, and
   Shift-drag or Ctrl/Cmd+Shift-drag adds to the selection. The box previews
   its selection while dragging; Escape restores the previous selection. The 2D

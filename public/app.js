@@ -14,7 +14,8 @@ import { elevatorHeights, sectorMover, sectorMovers } from '/shared/sector-mover
 import { addRamp, bindRampPath, normalizeRamp, syncRampModels, RAMP_DEFAULTS } from '/shared/ramp.js';
 import { STANDABLE_NORMAL_Z } from '/shared/source-motion.js';
 import { createRampProfileEditor } from './ramp-profile-editor.js';
-import { geometryEdges, snapGeometryPoint, snapGeometrySurface, cutLevelGeometry } from '/shared/geometry-cut.js';
+import { geometryEdges, snapGeometryPoint, snapGeometrySurface, cutLevelGeometry,
+  createWallOpening, validateWallOpening, extrudeWallOpening } from '/shared/geometry-cut.js';
 import { createGeometryCutTool } from './geometry-cut-tool.js';
 import { bundleModel } from '/shared/gltf.js';
 import { terrainEntity, modelBounds } from '/shared/terrain-surface.js';
@@ -182,6 +183,7 @@ function cuttingEdges() {
 }
 function mapCutPoint(point) {
   const state = cutTool?.state, tolerance = 12 / camera.zoom;
+  if (state?.mode === 'wall-shape') return null;
   if (state?.mode === 'shape') {
     if (state.plane && Math.hypot(point.x - state.plane.x, point.y - state.plane.y) <= tolerance)
       return { ...state.plane, kind: 'close' };
@@ -700,10 +702,12 @@ async function refreshScene() {
         lastPrimarySelection = snapshot.primary;
         render();
       },
-      grid: () => Number($('grid').value), tool: () => toolMode(),
+      grid: () => Number($('grid').value),
+      cutGrid: () => $('map-snap')?.checked ? Number($('grid').value) : 0,
+      tool: () => toolMode(),
       cut: { click: point => cutTool.click(point), hover: point => cutTool.hover(point),
         preview: () => cutTool.preview(), state: () => cutTool.state, finish: () => cutTool.finish(),
-        cancel: () => cutTool.cancel(), back: () => cutTool.back() },
+        cancel: () => cutTool.cancel(), back: () => cutTool.back(), remove: () => cutTool.remove() },
       meshKnife: {
         state: () => meshKnifeDraft,
         hover: point => { if (meshKnifeDraft) meshKnifeDraft.hover = point; },
@@ -4938,7 +4942,17 @@ cutTool = createGeometryCutTool($('cut-tools'), {
   active: geometryCutActive,
   status,
   changed: () => { mapNeedsDraw = true; },
+  validateWall: options => validateWallOpening(project, options),
   apply: options => {
+    if (options.mode === 'wall-opening' || options.mode === 'wall-extrude') {
+      edit(next => {
+        if (options.mode === 'wall-opening') createWallOpening(next, options);
+        else extrudeWallOpening(next, options);
+      }, options.mode === 'wall-opening' ? 'Wall opening created' : 'Wall shape extruded into a tunnel');
+      selection = { kind: 'wall', id: options.wallId };
+      render();
+      return;
+    }
     let result;
     edit(next => { result = cutLevelGeometry(next, options); },
       options.mode === 'shape' ? 'Surface shape cut; edit its heights and materials in the inspector'
@@ -4954,7 +4968,8 @@ document.addEventListener('keydown', event => {
   if (event.code === 'Enter' && event.target?.closest?.('button')) return;
   if (event.code === 'Enter' || event.code === 'Escape' || event.code === 'Backspace' || event.code === 'Delete') {
     event.preventDefault();
-    if (event.code === 'Enter') cutTool.finish(); else if (event.code === 'Escape') cutTool.cancel(); else cutTool.back();
+    if (event.code === 'Enter') cutTool.finish(); else if (event.code === 'Escape') cutTool.cancel();
+    else if (event.code === 'Delete') cutTool.remove(); else cutTool.back();
   }
 });
 // The brush clip tool is two clicks and Enter, exactly as TrenchBroom's clip tool is confirmed.
@@ -10519,6 +10534,7 @@ function installAutomation() {
       replace(installEngineScripts(createProject(), { organizeStarter: true }), 'Automation project');
       return true;
     },
+    setProject: value => { replace(value, 'Automation project'); return true; },
     /** Import `.map` text the way the file picker does; the picker itself cannot be scripted. */
     importMap: (text, options) => automationImportMap(text, options),
     getLayouts: () => automationLayouts(),
