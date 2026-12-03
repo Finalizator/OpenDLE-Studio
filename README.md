@@ -57,6 +57,8 @@ For keyboard and mouse controls by editor context, see the
   Extrusion ends at the requested depth as a capped tunnel, or connects to a
   parallel room wall there; obstructed or overlapping paths are rejected.
   Arbitrary-shaped tunnels cannot connect across multiple far-wall segments.
+  Selecting a wall outlines its remaining surface around openings; a portal's
+  upper or lower band is highlighted where clicked.
   Alt bypasses grid snapping. Ctrl/Cmd-click or Shift-click brushes and faces to
   toggle them in a selection; Ctrl/Cmd-drag draws a 2D or 3D selection box, and
   Shift-drag or Ctrl/Cmd+Shift-drag adds to the selection. The box previews

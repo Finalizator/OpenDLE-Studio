@@ -25,6 +25,7 @@ import {
 import { buildBrushFaceArrows, buildFaceArrows, buildGizmo, disposeHandles, handleKey, paintHandles } from './gizmo.js';
 import { waterSurfaceData } from '/shared/water-surface.js';
 import { geometryEdges, geometrySurfaceEdges, MAX_CUT_POINTS } from '/shared/geometry-cut.js';
+import { wallFaceAnchor, wallFaceOutline } from '/shared/wall-openings.js';
 import { brushGeometry, brushPolygons, brushPolygonTriangles, brushBounds, brushVertices, brushDragSelection, facePlane, facesOf } from '/shared/brushes.js';
 
 const SELECT_COLOR = '#ffd34d', DROP_COLOR = '#7fe6ff';
@@ -1060,6 +1061,22 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     roomGeometry.attributes.position.needsUpdate = true;
   }
 
+  function selectedWallSpan(wall, selection) {
+    const front = sectorById.get(wall.right?.sectorId || wall.left?.sectorId);
+    const back = wall.right && wall.left ? sectorById.get(wall.left.sectorId) : null;
+    const floor = front?.floorHeight ?? 0, ceiling = front?.ceilingHeight ?? wall.height ?? 128;
+    if (!back || wall.solid && wall.openings?.length) return { floor, ceiling };
+    if (selection.part === 'upper') return {
+      floor: Math.max(floor, back.floorHeight, Math.min(ceiling, back.ceilingHeight)),
+      ceiling: Math.max(ceiling, back.ceilingHeight),
+    };
+    if (selection.part === 'lower') return {
+      floor: Math.min(floor, back.floorHeight),
+      ceiling: Math.min(ceiling, back.ceilingHeight, Math.max(floor, back.floorHeight)),
+    };
+    return { floor, ceiling };
+  }
+
   function boundsFor(selection, box) {
     box.makeEmpty();
     if (!selection) return box;
@@ -1071,9 +1088,9 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     } else if (selection.kind === 'wall') {
       const wall = wallById.get(selection.id), a = vertexById.get(wall?.a), b = vertexById.get(wall?.b);
       if (a && b) {
-        const front = sectorById.get(wall.right?.sectorId || wall.left?.sectorId);
-        box.set(new THREE.Vector3(Math.min(a.x, b.x), front?.floorHeight ?? 0, Math.min(a.y, b.y)),
-          new THREE.Vector3(Math.max(a.x, b.x), front?.ceilingHeight ?? wall.height ?? 128, Math.max(a.y, b.y)));
+        const { floor, ceiling } = selectedWallSpan(wall, selection);
+        box.set(new THREE.Vector3(Math.min(a.x, b.x), floor, Math.min(a.y, b.y)),
+          new THREE.Vector3(Math.max(a.x, b.x), ceiling, Math.max(a.y, b.y)));
       }
     } else if (selection.kind === 'path') {
       const path = (project.paths || []).find(item => item.id === selection.id);
@@ -1176,11 +1193,12 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     } else if (selection.kind === 'wall') {
       const wall = wallById.get(selection.id), a = vertexById.get(wall?.a), b = vertexById.get(wall?.b);
       if (a && b) {
-        const front = sectorById.get(wall.right?.sectorId || wall.left?.sectorId);
-        const floor = front?.floorHeight ?? 0, ceiling = front?.ceilingHeight ?? wall.height ?? 128;
-        const corners = [new THREE.Vector3(a.x, floor, a.y), new THREE.Vector3(b.x, floor, b.y),
-          new THREE.Vector3(b.x, ceiling, b.y), new THREE.Vector3(a.x, ceiling, a.y)];
-        for (let index = 0; index < 4; index++) pushSegment(points, corners[index], corners[(index + 1) % 4]);
+        const { floor, ceiling } = selectedWallSpan(wall, selection), length = Math.hypot(b.x - a.x, b.y - a.y);
+        for (const [from, to] of wallFaceOutline(length, floor, ceiling, wall.openings)) {
+          const point = local => new THREE.Vector3(a.x + (b.x - a.x) * local.u / length,
+            local.z, a.y + (b.y - a.y) * local.u / length);
+          pushSegment(points, point(from), point(to));
+        }
       }
     } else if (selection.kind === 'sector') {
       const sector = sectorById.get(selection.id);
@@ -1483,7 +1501,12 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     } else if (kind === 'wall') {
       const wall = wallById.get(id), a = vertexById.get(wall?.a), b = vertexById.get(wall?.b);
       if (!a || !b) { clearHandles(); return; }
-      position = new THREE.Vector3((a.x + b.x) / 2, 32, (a.y + b.y) / 2);
+      const { floor, ceiling } = selectedWallSpan(wall, selected);
+      const length = Math.hypot(b.x - a.x, b.y - a.y);
+      const anchor = (wall.openings?.length || selected.part) && wallFaceAnchor(length, floor, ceiling, wall.openings);
+      position = anchor ? new THREE.Vector3(a.x + (b.x - a.x) * anchor.u / length, anchor.z,
+        a.y + (b.y - a.y) * anchor.u / length)
+        : new THREE.Vector3((a.x + b.x) / 2, 32, (a.y + b.y) / 2);
     } else if (kind === 'brush' || kind === 'brushFace' || kind === 'brushVertex' || kind === 'brushEdge') {
       const brush = (project.map.brushes || []).find(item => item.id === id);
       if (!brush) { clearHandles(); return; }
@@ -2123,6 +2146,16 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     const edgeHit = !arrowed ? brushEdgeHit(event) : null;
     const hit = arrowed || edgeHit || hits(pathGroup)[0] || hits(vertexGroup)[0] || worldHit();
     let selection = arrowed ? { ...arrowed } : edgeHit ? edgeHit.selection : hit ? { ...selectionOf(hit) } : null;
+    if (selection?.kind === 'wall' && hit?.point) {
+      const wall = wallById.get(selection.id);
+      const right = sectorById.get(wall?.right?.sectorId), left = sectorById.get(wall?.left?.sectorId);
+      if (right && left && !(wall.solid && wall.openings?.length)) {
+        const lowerTop = Math.min(right.ceilingHeight, left.ceilingHeight, Math.max(right.floorHeight, left.floorHeight));
+        const upperBottom = Math.max(right.floorHeight, left.floorHeight, Math.min(right.ceilingHeight, left.ceilingHeight));
+        if (hit.point.y < lowerTop) selection.part = 'lower';
+        else if (hit.point.y > upperBottom) selection.part = 'upper';
+      }
+    }
     let pickedCornerFromFace = false;
     if (selection?.kind === 'brush' && callbacks.brushMode?.() === 'vertex' && hit?.point) {
       const source = hit.object.userData.selectionRanges

@@ -7,7 +7,8 @@ import R from '@dimforge/rapier3d-compat';
 import { ShapeUtils, Vector2 } from 'three';
 import { createProject, validateProject } from '../shared/project.js';
 import {
-  isSimplePolygon, wallFaceTriangles, wallOpeningContains, wallOpeningCovers, wallOpeningCoversBody, wallOpeningsError,
+  isSimplePolygon, wallFaceAnchor, wallFaceOutline, wallFaceTriangles, wallOpeningContains,
+  wallOpeningCovers, wallOpeningCoversBody, wallOpeningsError,
 } from '../shared/wall-openings.js';
 import { collisionMesh, createPhysics } from '../shared/physics.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
@@ -61,6 +62,23 @@ function twoRoomProject() {
   ];
   return project;
 }
+
+test('selection follows the surviving wall around boundary-touching and interior openings', () => {
+  const fullWidth = [rectangle(0, 1, 0, 60)];
+  const outline = wallFaceOutline(100, 0, 100, fullWidth);
+  assert.equal(outline.length, 4);
+  assert.ok(outline.flat().every(point => point.z >= 60));
+  assert.deepEqual(wallFaceAnchor(100, 0, 100, fullWidth), { u: 50, z: 80 });
+
+  const doorway = wallFaceOutline(100, 0, 100, [rectangle(.2, .8, 0, 60)]);
+  assert.ok(!doorway.some(([a, b]) => a.z === 0 && b.z === 0 && Math.min(a.u, b.u) < 80 && Math.max(a.u, b.u) > 20));
+  assert.ok(doorway.some(([a, b]) => a.z === 60 && b.z === 60 && Math.min(a.u, b.u) === 20 && Math.max(a.u, b.u) === 80));
+
+  const interior = [rectangle(.2, .8, 20, 80)];
+  assert.equal(wallFaceOutline(100, 0, 100, interior).length, 8);
+  const anchor = wallFaceAnchor(100, 0, 100, interior);
+  assert.ok(!wallOpeningContains(interior, anchor.u / 100, anchor.z));
+});
 
 test('a wall face is triangulated into exactly the surface minus its holes', () => {
   const plain = wallFaceTriangles(100, 0, 100, []);

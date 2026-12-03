@@ -78,6 +78,52 @@ export async function run({ page }) {
   await page.evaluate('document.getElementById("undo").click()');
   const undone = await page.evaluate('window.__opendle.state()');
   check('undo removes the tunnel as one edit', undone.sectors === 2 && undone.brushes === 0, undone);
+  await page.evaluate(`(async () => {
+    const { createProject, addRoom } = await import('/shared/project.js');
+    const { extrudeWallOpening } = await import('/shared/geometry-cut.js');
+    const project = createProject();
+    addRoom(project, { x: -384, y: -656, width: 768, depth: 200 });
+    extrudeWallOpening(project, { wallId: 'w1', depth: -200, points: [
+      {t: 5/12, z: 0}, {t: 7/12, z: 0}, {t: 7/12, z: 64}, {t: 5/12, z: 64}] });
+    window.__opendle.view('2d'); window.__opendle.setProject(project); window.__opendle.view('3d');
+  })()`);
+  await page.waitFor('window.__opendle.state().sceneReady', { timeout: 45000, label: 'rectangular tunnel' });
+  await page.evaluate('window.__opendle.focus({x:0,y:-256,z:64},{distance:170,angle:-Math.PI/2}); window.__opendle.tool("select")');
+  await wait(300);
+  await click(0, -256, 96);
+  await page.waitFor(`document.getElementById('scene-3d').dataset.outlineBox`, { timeout: 10000, label: 'wall selection outline' });
+  const portal = await page.evaluate(`(() => {
+    const canvas = document.getElementById('scene-3d'), rect = canvas.getBoundingClientRect();
+    const expected = window.__opendle.worldToScreen(0, -256, 96);
+    const origin = canvas.dataset.gizmoOrigin.split(',').map(Number);
+    return { selection: window.__opendle.selection(), outline: canvas.dataset.outlineBox, handles: canvas.dataset.handles,
+      gizmo: canvas.dataset.gizmoOrigin,
+      distance: Math.hypot(origin[0] + rect.left - expected.x, origin[1] + rect.top - expected.y) };
+  })()`);
+  check('selection and gizmo stay on the upper wall, not the rectangular tunnel opening',
+    portal.selection?.part === 'upper' && portal.outline === '128x64x0' && portal.distance < 3, portal);
+  await page.evaluate(`(async () => {
+    const { createProject } = await import('/shared/project.js');
+    const { createWallOpening } = await import('/shared/geometry-cut.js');
+    const project = createProject();
+    createWallOpening(project, { wallId: 'w1', points: [
+      {t: 0, z: 0}, {t: 1, z: 0}, {t: 1, z: 64}, {t: 0, z: 64}] });
+    window.__opendle.view('2d'); window.__opendle.setProject(project); window.__opendle.view('3d');
+  })()`);
+  await page.waitFor('window.__opendle.state().sceneReady', { timeout: 45000, label: 'wall with doorway' });
+  await page.evaluate('window.__opendle.focus({x:0,y:-256,z:64},{distance:170,angle:-Math.PI/2}); window.__opendle.tool("select")');
+  await wait(300);
+  await click(0, -256, 96);
+  await page.waitFor(`document.getElementById('scene-3d').dataset.outlineBox === '768x64x0'`,
+    { timeout: 10000, label: 'outline above wall opening' });
+  const hole = await page.evaluate(`(() => {
+    const canvas = document.getElementById('scene-3d'), rect = canvas.getBoundingClientRect();
+    const expected = window.__opendle.worldToScreen(0, -256, 96);
+    const origin = canvas.dataset.gizmoOrigin.split(',').map(Number);
+    return { selection: window.__opendle.selection(), outline: canvas.dataset.outlineBox,
+      distance: Math.hypot(origin[0] + rect.left - expected.x, origin[1] + rect.top - expected.y) };
+  })()`);
+  check('selection and gizmo stay above a full-width cut opening', hole.selection?.kind === 'wall' && hole.distance < 3, hole);
   const errors = await page.evaluate('window.__opendle.errors()');
   check('no page errors', errors.length === 0, errors);
   return { checks };

@@ -355,3 +355,59 @@ export function wallFaceTriangles(length, bottom, top, openings, { flip = false 
   }
   return triangles;
 }
+
+/** Boundary segments of the remaining wall, in the same local coordinates as its triangles. */
+export function wallFaceOutline(length, bottom, top, openings) {
+  if (!(length > 0) || !(top > bottom)) return [];
+  const holes = (openings || []).map(opening =>
+    clipToFace(opening.points.map(point => ({ u: point.t * length, z: point.z })), length, bottom, top))
+    .filter(ring => ring.length >= 3 && Math.abs(signedArea(ring)) > GEOM_EPS);
+  const corners = [{ u: 0, z: bottom }, { u: length, z: bottom },
+    { u: length, z: top }, { u: 0, z: top }];
+  const segments = [];
+  const onEdge = (point, a, b) => Math.abs(orient(a, b, point)) <= GEOM_EPS &&
+    between(a.u, b.u, point.u) && between(a.z, b.z, point.z);
+  for (let index = 0; index < corners.length; index++) {
+    const a = corners[index], b = corners[(index + 1) % corners.length];
+    const horizontal = a.z === b.z, span = horizontal ? b.u - a.u : b.z - a.z;
+    const breaks = [0, 1];
+    for (const hole of holes) for (const point of hole) {
+      if (onEdge(point, a, b)) breaks.push((horizontal ? point.u - a.u : point.z - a.z) / span);
+    }
+    breaks.sort((x, y) => x - y);
+    for (let n = 1; n < breaks.length; n++) {
+      const from = breaks[n - 1], to = breaks[n];
+      if (to - from <= SLAB_EPS) continue;
+      const at = t => ({ u: a.u + (b.u - a.u) * t, z: a.z + (b.z - a.z) * t });
+      const middle = at((from + to) / 2);
+      // Test just inside the face: points on a hole's edge have ambiguous containment.
+      const probe = { u: middle.u + (horizontal ? 0 : (a.u === 0 ? 1 : -1) * Math.min(length / 1e6, 1e-5)),
+        z: middle.z + (horizontal ? (a.z === bottom ? 1 : -1) * Math.min((top - bottom) / 1e6, 1e-5) : 0) };
+      if (!holes.some(hole => pointInPolygon(probe, hole))) segments.push([at(from), at(to)]);
+    }
+  }
+  for (const hole of holes) for (let index = 0; index < hole.length; index++) {
+    const a = hole[index], b = hole[(index + 1) % hole.length];
+    if (Math.hypot(a.u - b.u, a.z - b.z) <= GEOM_EPS) continue;
+    if (corners.some((corner, n) => onEdge(a, corner, corners[(n + 1) % corners.length]) &&
+      onEdge(b, corner, corners[(n + 1) % corners.length]))) continue;
+    segments.push([a, b]);
+  }
+  return segments;
+}
+
+/** A point on surviving wall geometry for its selection gizmo. */
+export function wallFaceAnchor(length, bottom, top, openings) {
+  const triangles = wallFaceTriangles(length, bottom, top, openings);
+  let total = 0, u = 0, z = 0, largest = null, largestArea = 0;
+  for (const triangle of triangles) {
+    const area = Math.abs(orient(...triangle));
+    const centre = { u: (triangle[0].u + triangle[1].u + triangle[2].u) / 3,
+      z: (triangle[0].z + triangle[1].z + triangle[2].z) / 3 };
+    total += area; u += centre.u * area; z += centre.z * area;
+    if (area > largestArea) { largest = centre; largestArea = area; }
+  }
+  if (!total) return null;
+  const centre = { u: u / total, z: z / total };
+  return wallOpeningContains(openings, centre.u / length, centre.z) ? largest : centre;
+}
