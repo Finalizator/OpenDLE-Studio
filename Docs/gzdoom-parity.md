@@ -193,7 +193,8 @@ decoration actors are promoted to live actors on import or when an older level i
 Generated editable enemy rules chase and face the monster that hurt them, including when their
 player-alert timer is not running. Older unmodified generated rule bodies are upgraded when a
 project is opened; edited bodies are left alone. The target-aware movement and alert conditions
-are available as event commands for custom rules.
+are available as event commands for custom rules. Attack-state facing and chaingunner refire
+checks continue to run even when editable rules own the look and chase decisions.
 
 The source comparison is not proof of complete monster parity. Friendly target search and
 friendly-fire avoidance approximate GZDoom; master/minion relationships, level and TID hate rules,

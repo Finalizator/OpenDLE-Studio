@@ -6,10 +6,9 @@
  * like — standing, seeing, pain, dying — while the decisions (notice, chase, when an
  * attack may start) are rules a creator can read, retime and rewrite.
  *
- * Once a monster is translated its state machine stops running the AI actions
- * (`AI_ACTIONS`), so it is never twice as awake, and the state's own attack function
- * still fires with the numbers the mod wrote: `A_TroopAttack` is still the mod's choice
- * between claw and fireball, reached from the rule that starts the `Missile` state.
+ * Once a monster is translated its state machine stops running the look and chase
+ * decisions (`AI_ACTIONS`), so it is never twice as awake. Attack-state actions still
+ * run: facing, refire checks and `A_TroopAttack` are part of the authored attack.
  */
 
 import { labelIndex } from './actor-runtime.js';

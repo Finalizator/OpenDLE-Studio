@@ -4,7 +4,7 @@ import { createProject, validateProject } from '../shared/project.js';
 import { installEngineScripts } from '../shared/engine-script.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
 import { buildVanillaActors } from '../shared/actors.js';
-import { AI_ACTIONS, explodeAt, hurtActor, setActorState } from '../shared/actor-runtime.js';
+import { AI_ACTIONS, explodeAt, hurtActor, runActions, setActorState } from '../shared/actor-runtime.js';
 import { analyseMonster, chaseStepTics, enemyEventActors, enemyScriptRules, migrateGeneratedEnemyRules, propEventActors, stateSeconds } from '../shared/enemy-script.js';
 import { projectileEventActors } from '../shared/projectile-script.js';
 
@@ -55,8 +55,27 @@ test('a translated monster stops deciding in its state machine', () => {
   assert.ok(enemyEventActors(project).includes('doomimp'));
   assert.deepEqual(enemyEventActors(machine), [], 'without the rules the machine decides again');
   // The decisions the rules took over are exactly the AI actions.
-  for (const name of ['A_Look', 'A_Chase', 'A_FaceTarget', 'A_AlertMonsters']) assert.ok(AI_ACTIONS.has(name));
+  for (const name of ['A_Look', 'A_Chase']) assert.ok(AI_ACTIONS.has(name));
+  for (const name of ['A_FaceTarget', 'A_CPosRefire', 'A_AlertMonsters']) assert.equal(AI_ACTIONS.has(name), false);
   assert.equal(AI_ACTIONS.has('A_TroopAttack'), false, 'the attack function stays with the state');
+});
+
+test('translated monsters still face their target and stop a chaingun burst after losing sight', () => {
+  const project = imported();
+  const state = createRuntime(project);
+  const actor = project.actors.find(entry => entry.name === 'ChaingunGuy');
+  const enemy = { id: 'gunner', type: 'enemy', name: actor.name, actorName: actor.name,
+    x: 0, y: 0, z: 0, angle: 90, health: 70 };
+  state.entities.push(enemy);
+  state.walls = []; state.sectors = [];
+  state.player.x = 100; state.player.y = 0;
+  runActions(project, state, enemy, actor, [{ name: 'A_FaceTarget', args: [] }]);
+  assert.equal(enemy.angle, 0);
+  setActorState(project, enemy, 'Missile');
+  state.player.x = 100000;
+  for (let i = 0; i < 30 && enemy.stateLabel === 'Missile'; i++)
+    runActions(project, state, enemy, actor, [{ name: 'A_CPosRefire', args: [] }]);
+  assert.equal(enemy.stateLabel, 'See');
 });
 
 test('a translated monster wakes, walks and fires from its states', () => {

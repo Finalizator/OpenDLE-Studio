@@ -293,8 +293,7 @@ function suspendAcs(ctx, named, terminate = false) {
 import { PROJECTILE_ACTIONS } from './projectile-script.js';
 import { PROP_FUNCTIONS } from './enemy-script.js';
 
-export const AI_ACTIONS = new Set(['A_Look', 'A_LookEx', 'A_Wander', 'A_Chase', 'A_FaceTarget',
-  'A_AlertMonsters', 'A_CPosRefire', 'A_FastChase', 'A_SmartChase',
+export const AI_ACTIONS = new Set(['A_Look', 'A_LookEx', 'A_Wander', 'A_Chase', 'A_FastChase', 'A_SmartChase',
   // The other engines' names for the same decisions: a monster whose AI is driven by rules must
   // not also wake itself from its own state machine.
   'A_Look2', 'A_MarineLook', 'A_IceGuyLook', 'A_MinotaurLook', 'A_TurretLook', 'A_StalkerLookInit', 'A_WraithInit']);
