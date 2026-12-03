@@ -2464,7 +2464,15 @@ function hollowSelectedBrush() {
   if (selection?.kind !== 'brush' && selection?.kind !== 'brushFace') { status('Select a brush to hollow', true); return; }
   const thickness = Number($('grid').value) || 16;
   try {
-    edit(next => { hollowBrush(next, selection.id, thickness); }, `Brush hollowed with ${thickness}-unit walls`);
+    let walls;
+    edit(next => { walls = hollowBrush(next, selection.id, thickness); }, `Brush hollowed with ${thickness}-unit walls`);
+    brushMode = 'object';
+    selection = { kind: 'brush', id: walls[0].id };
+    multiSelection = walls.map(wall => wall.id);
+    multiSelectionKind = 'brush';
+    lastPrimarySelection = selection.id;
+    syncTransformModes();
+    render();
   } catch (error) { status(error.message, true); }
 }
 function closeBrushAmend() {

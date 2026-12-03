@@ -8,6 +8,15 @@ export async function run({ page }) {
   const screen = (x, y, z = 0) => page.evaluate(`window.__opendle.worldToScreen(${x},${y},${z})`);
   const selection = () => page.evaluate('window.__opendle.selection()');
   const bounds = async () => (await page.evaluate('window.__opendle.brushes()'))[0].bounds;
+  const waitGizmo = () => page.waitFor(`(() => {
+    const canvas = document.getElementById('scene-3d'), rect = canvas.getBoundingClientRect();
+    const values = ['X','Y','Z'].map(name => Number([...document.querySelectorAll('#inspector label')]
+      .find(label => label.firstChild?.textContent === name)?.querySelector('input')?.value));
+    const origin = (canvas.dataset.gizmoOrigin || '').split(',').map(Number);
+    if (origin.length !== 2 || values.some(value => !Number.isFinite(value))) return false;
+    const point = window.__opendle.worldToScreen(...values);
+    return Math.hypot(point.x - rect.left - origin[0], point.y - rect.top - origin[1]) < 3;
+  })()`, { label: 'gizmo follows selected edge' });
   const click = async (point, modifiers = 0) => {
     for (const [type, buttons] of [['mousePressed', 1], ['mouseReleased', 0]])
       await page.send('Input.dispatchMouseEvent', { type, x: Math.round(point.x), y: Math.round(point.y),
@@ -100,6 +109,57 @@ export async function run({ page }) {
   check('clicking a 3D face selects its nearest edge', (await selection())?.kind === 'brushEdge'
     && (await selection())?.count === 1, { face, selection: await selection() });
   check('3D draws the selected edge', await page.evaluate('document.getElementById("scene-3d").dataset.brushSelectedEdges') === '1');
+  await page.waitFor('document.getElementById("scene-3d").dataset.transformAxes !== undefined', { label: '3D gizmo frame' });
+  await page.evaluate(`(() => { const input = [...document.querySelectorAll('#inspector label')]
+    .find(label => label.firstChild?.textContent === 'Y').querySelector('input');
+    input.value = String(Number(input.value) + 3); input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await waitGizmo();
+  const gizmo = await page.evaluate(`(() => {
+    const canvas = document.getElementById('scene-3d'), rect = canvas.getBoundingClientRect();
+    const origin = (canvas.dataset.gizmoOrigin || '').split(',').map(Number);
+    const tips = Object.fromEntries((canvas.dataset.gizmoTips || '').split(';').filter(Boolean).map(entry => {
+      const [axis, point] = entry.split(':'); return [axis, point.split(',').map(Number)];
+    }));
+    return { axes: canvas.dataset.transformAxes, mode: canvas.dataset.transformMode, handles: canvas.dataset.handles,
+      origin, tips, left: rect.left, top: rect.top };
+  })()`);
+  check('selected edges have three move arrows', gizmo.axes === 'x,y,z', gizmo);
+  const origin = gizmo.origin, tip = gizmo.tips.y;
+  const grip = { x: gizmo.left + origin[0] + (tip[0] - origin[0]) * .8,
+    y: gizmo.top + origin[1] + (tip[1] - origin[1]) * .8 };
+  const axisBefore = await bounds();
+  const coordinates = () => page.evaluate(`Object.fromEntries([...document.querySelectorAll('#inspector label')]
+    .filter(label => ['X','Y','Z'].includes(label.firstChild?.textContent))
+    .map(label => [label.firstChild.textContent, Number(label.querySelector('input').value)]))`);
+  const coordinatesBefore = await coordinates();
+  await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: Math.round(grip.x), y: Math.round(grip.y),
+    button: 'left', buttons: 1, clickCount: 1 });
+  await wait(100);
+  const action = await page.evaluate('document.getElementById("scene-3d").dataset.action');
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: Math.round(grip.x), y: Math.round(grip.y - 70),
+    button: 'left', buttons: 1 });
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: Math.round(grip.x), y: Math.round(grip.y - 70),
+    button: 'left', buttons: 0, clickCount: 1 });
+  await wait(150);
+  const axisAfter = await bounds();
+  const coordinatesAfter = await coordinates();
+  check('edge arrow moves only the vertical axis', Math.abs(coordinatesBefore.Z - coordinatesAfter.Z) >= 15
+    && Math.abs(coordinatesBefore.X - coordinatesAfter.X) < .01 && Math.abs(coordinatesBefore.Y - coordinatesAfter.Y) < .01
+    && (await selection())?.kind === 'brushEdge',
+  { axisBefore, axisAfter, coordinatesBefore, coordinatesAfter, gizmo, action, selection: await selection(),
+    status: await page.evaluate('document.getElementById("status").textContent') });
+  await page.evaluate('document.getElementById("undo").click()');
+  check('undo restores the arrow edit and edge selection', JSON.stringify(await bounds()) === JSON.stringify(axisBefore)
+    && (await selection())?.kind === 'brushEdge', await selection());
+  await page.evaluate('document.getElementById("undo").click()');
+  await page.evaluate('window.__opendle.focus({x:-192,y:-96,z:64},{distance:350,angle:0})');
+  await wait(250);
+  const hiddenEdge = await screen(-128, -55, 128);
+  await click(hiddenEdge);
+  const hiddenCoordinates = await coordinates();
+  check('an edge behind the solid can be selected through its surface', hiddenCoordinates.X === -128
+    && hiddenCoordinates.Z === 128, { hiddenEdge, hiddenCoordinates, selection: await selection() });
+  await click(face);
   const viewport = await page.evaluate(`(() => { const r = document.getElementById('scene-3d').getBoundingClientRect();
     return { start:{x:r.left+5,y:r.top+5}, end:{x:r.right-5,y:r.bottom-5} }; })()`);
   for (const [type, point] of [['mousePressed', viewport.start], ['mouseMoved', viewport.end]])
@@ -124,6 +184,31 @@ export async function run({ page }) {
   await page.evaluate('document.getElementById("scene-3d").focus()');
   await shortcut('KeyA', 'a', 65);
   check('select all edges works in 3D', (await selection())?.count === 12, await selection());
+  await waitGizmo();
+  const allBefore = await bounds();
+  const allGizmo = await page.evaluate(`(() => {
+    const canvas = document.getElementById('scene-3d'), rect = canvas.getBoundingClientRect();
+    const origin = canvas.dataset.gizmoOrigin.split(',').map(Number);
+    const tip = canvas.dataset.gizmoTips.split(';').find(entry => entry.startsWith('y:')).slice(2).split(',').map(Number);
+    return { start: { x: rect.left + origin[0] + (tip[0]-origin[0])*.8, y: rect.top + origin[1] + (tip[1]-origin[1])*.8 },
+      dx: tip[0]-origin[0], dy: tip[1]-origin[1] };
+  })()`);
+  const allLength = Math.hypot(allGizmo.dx, allGizmo.dy);
+  const allEnd = { x: allGizmo.start.x + 80 * allGizmo.dx / allLength,
+    y: allGizmo.start.y + 80 * allGizmo.dy / allLength };
+  await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: Math.round(allGizmo.start.x), y: Math.round(allGizmo.start.y),
+    button: 'left', buttons: 1, clickCount: 1 });
+  await wait(250);
+  const allAction = await page.evaluate('document.getElementById("scene-3d").dataset.action');
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: Math.round(allEnd.x), y: Math.round(allEnd.y),
+    button: 'left', buttons: 1 });
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: Math.round(allEnd.x), y: Math.round(allEnd.y),
+    button: 'left', buttons: 0, clickCount: 1 });
+  const allAfter = await bounds();
+  check('an edge arrow moves the entire selected edge set', Math.abs(allAfter.z - allBefore.z) >= 15
+    && Math.abs(allAfter.height - allBefore.height) < .01 && (await selection())?.count === 12,
+  { allBefore, allAfter, allGizmo, allAction, selection: await selection() });
+  await page.evaluate('document.getElementById("undo").click()');
   await page.evaluate('window.__opendle.ui.press("Delete")');
   check('deleting every edge deletes its solid', (await page.evaluate('window.__opendle.state().brushes')) === 0,
     await page.evaluate('window.__opendle.state()'));

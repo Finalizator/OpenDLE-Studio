@@ -63,6 +63,11 @@ export function inline(text) {
 export function linkTarget(href) {
   if (!href) return '#';
   if (/^(https?:|mailto:|#|data:)/.test(href)) return escapeAttribute(href);
+  const guide = /^(?:(?:\.\.\/|\.\/)?Docs\/|\.\.\/(?=README\.md)|\.\/)?([^/]+)\.md(#[^?]*)?$/i.exec(href);
+  if (guide) {
+    const name = guide[1].toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    return escapeAttribute(`${name}.html${guide[2] || ''}`);
+  }
   if (href.endsWith('.md')) return escapeAttribute(href.slice(0, -3) + '.html');
   return escapeAttribute(href);
 }

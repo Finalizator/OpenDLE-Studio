@@ -570,6 +570,8 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
   const brushCornerGeometry = new THREE.SphereGeometry(2.4, 8, 6);
   const brushCornerMaterial = new THREE.MeshBasicMaterial({ color: '#ffffff', depthTest: false });
   const brushCornerIdleMaterial = new THREE.MeshBasicMaterial({ color: '#888888', depthTest: false });
+  const brushEditEdgeMaterial = new THREE.LineBasicMaterial({ color: '#a0a0a0', depthTest: false });
+  let brushEditEdges = [], brushEditEdgeLines = null;
   const brushMaterials = new Map();
   /**
    * Per-rebuild disposable resources. Everything a rebuild allocates goes in here and is freed by
@@ -672,14 +674,40 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
   }
   function rebuildBrushHandles() {
     for (const child of [...brushHandleGroup.children]) brushHandleGroup.remove(child);
+    if (brushEditEdgeLines) {
+      scene.remove(brushEditEdgeLines);
+      brushEditEdgeLines.geometry.dispose();
+      brushEditEdgeLines = null;
+    }
+    brushEditEdges = [];
     syncBrushFaceArrows();
     canvas.dataset.brushSelectedVertices = '0';
-    if ((callbacks.brushMode?.() || 'object') !== 'vertex') return;
+    const componentMode = callbacks.brushMode?.() || 'object';
+    if (componentMode !== 'vertex' && componentMode !== 'edge') return;
     const brushes = project.map.brushes || [];
     const wanted = ['brush', 'brushFace', 'brushVertex', 'brushEdge'].includes(selected?.kind)
       ? new Set([selected.id, ...(selected.group || []), ...(selected.componentScope || [])]) : null;
     const list = wanted ? brushes.filter(brush => wanted.has(brush.id))
       : brushes.filter(brush => brush.visible !== false).slice(0, VERTEX_HANDLE_BRUSHES);
+    if (componentMode === 'edge') {
+      const positions = [];
+      for (const brush of list.filter(item => item.visible !== false)) {
+        brushGeometry(brush).edges.forEach((edge, index) => {
+          const points = edge.map(point => new THREE.Vector3(point[0], point[2], point[1]));
+          brushEditEdges.push({ id: brush.id, index, points });
+          for (const point of points) positions.push(...point.toArray());
+        });
+      }
+      if (positions.length) {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        brushEditEdgeLines = new THREE.LineSegments(geometry, brushEditEdgeMaterial);
+        brushEditEdgeLines.renderOrder = 219;
+        brushEditEdgeLines.frustumCulled = false;
+        scene.add(brushEditEdgeLines);
+      }
+      return;
+    }
     const chosen = new Set((selected?.selectedVertices || []).map(vertex => `${vertex.brushId}:${vertex.vertexIndex}`));
     let highlighted = 0;
     for (const brush of list) {
@@ -1433,6 +1461,14 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       if (!brush) { clearHandles(); return; }
       const box = brushBounds(brush);
       position = new THREE.Vector3(box.x + box.width / 2, box.z + box.height / 2, box.y + box.depth / 2);
+      if (kind === 'brushEdge') {
+        const edge = brushGeometry(brush).edges[selected.index];
+        if (edge) position.set((edge[0][0] + edge[1][0]) / 2, (edge[0][2] + edge[1][2]) / 2,
+          (edge[0][1] + edge[1][1]) / 2);
+      } else if (kind === 'brushVertex') {
+        const point = brushVertices(brush)[selected.index];
+        if (point) position.set(point[0], point[2], point[1]);
+      }
       canvas.dataset.brushBounds = `${Math.round(box.width)}x${Math.round(box.depth)}x${Math.round(box.height)}`;
     } else {
       const sector = sectorById.get(id);
@@ -1553,6 +1589,26 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     const rect = canvas.getBoundingClientRect();
     return [event.clientX - rect.left, event.clientY - rect.top];
   };
+  function brushEdgeHit(event) {
+    if (callbacks.brushMode?.() !== 'edge') return null;
+    const [x, y] = pointerXY(event);
+    let best = null;
+    for (const edge of brushEditEdges) {
+      const projected = edge.points.map(point => point.clone().project(camera));
+      if (projected.some(point => point.z < -1 || point.z > 1)) continue;
+      const [a, b] = edge.points.map(screenXY);
+      const dx = b[0] - a[0], dy = b[1] - a[1], length = dx * dx + dy * dy;
+      const t = length ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / length)) : 0;
+      const distance = Math.hypot(x - a[0] - t * dx, y - a[1] - t * dy);
+      const point = new THREE.Vector3();
+      ray.ray.distanceSqToSegment(edge.points[0], edge.points[1], undefined, point);
+      const depth = camera.position.distanceToSquared(point);
+      if (distance <= 8 && (!best || distance < best.distance - .5
+        || Math.abs(distance - best.distance) <= .5 && depth < best.depth))
+        best = { selection: { kind: 'brushEdge', id: edge.id, index: edge.index }, point, distance, depth };
+    }
+    return best;
+  }
   const marqueeOverlay = document.getElementById('map-3d-marquee');
   function projectMarqueeCandidates(snapshot) {
     const rect = canvas.getBoundingClientRect();
@@ -1626,7 +1682,8 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
    */
   function axesFor(kind) {
     if (kind === 'brush') return mode === 'move' ? ['x', 'y', 'z'] : [];
-    if (kind === 'brushFace' || kind === 'brushVertex' || kind === 'brushEdge') return [];
+    if (kind === 'brushVertex' || kind === 'brushEdge') return mode === 'move' ? ['x', 'y', 'z'] : [];
+    if (kind === 'brushFace') return [];
     if (kind === 'entity' && sceneInstanceOf(project, selected.id) && mode === 'form') return [];
     if (kind === 'pathPoint' || kind === 'path') return mode === 'move' ? ['x', 'y', 'z'] : [];
     if (kind === 'sector') return mode === 'move' ? ['y'] : [];
@@ -1642,30 +1699,45 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
    * the axis whose line the pointer is closest to instead of doing nothing.
    */
   function axisAt(event) {
-    const hit = hits(handles)[0];
-    if (hit?.object.userData.axis) return hit.object.userData.axis;
     if (!handles.visible || !handleAxes.length) return null;
     const rect = canvas.getBoundingClientRect();
     const [sx, sy] = screenOf(handles.position).split(',').map(Number);
     const distance = Math.hypot(event.clientX - rect.left - sx, event.clientY - rect.top - sy);
+    if (['brushEdge', 'brushVertex'].includes(selected?.kind) && distance <= 14) return null;
+    if (['brushEdge', 'brushVertex'].includes(selected?.kind)) {
+      const axis = nearestAxis(event, handleAxes, true);
+      if (!axis) return null;
+      const [x, y] = pointerXY(event), [ox, oy] = screenXY(handles.position);
+      const tip = handles.position.clone().add(new THREE.Vector3(...axisDirection(axis))
+        .multiplyScalar((GIZMO_LENGTH + 14) * handles.scale.x));
+      const [tx, ty] = screenXY(tip), dx = tx - ox, dy = ty - oy;
+      const length = dx * dx + dy * dy;
+      const t = length ? Math.max(0, Math.min(1, ((x - ox) * dx + (y - oy) * dy) / length)) : 0;
+      return Math.hypot(x - ox - t * dx, y - oy - t * dy) <= 10 ? axis : null;
+    }
+    const handleHits = hits(handles);
+    const hit = handleHits[0];
+    if (hit?.object.userData.axis) return hit.object.userData.axis;
     return distance <= 14 ? nearestAxis(event) : null;
   }
   /** Which axis line the pointer is closest to, for grabbing the gizmo by its middle. */
-  function nearestAxis(event) {
+  function nearestAxis(event, axes = handleAxes, segment = false) {
     const rect = canvas.getBoundingClientRect();
     const origin = handles.position.clone().project(camera);
     const ox = (origin.x * .5 + .5) * rect.width, oy = (-origin.y * .5 + .5) * rect.height;
     const px = event.clientX - rect.left, py = event.clientY - rect.top;
     const span = GIZMO_LENGTH * handles.scale.x;
     let best = null;
-    for (const axis of handleAxes) {
+    for (const axis of axes) {
       const tip = handles.position.clone().add(new THREE.Vector3(...axisDirection(axis)).multiplyScalar(span)).project(camera);
       const dx = (tip.x * .5 + .5) * rect.width - ox, dy = (-tip.y * .5 + .5) * rect.height - oy;
-      const size = Math.hypot(dx, dy) || 1;
-      const distance = Math.abs(dx * (py - oy) - dy * (px - ox)) / size;
+      const length = dx * dx + dy * dy;
+      const t = length ? Math.max(0, Math.min(1, ((px - ox) * dx + (py - oy) * dy) / length)) : 0;
+      const distance = segment ? Math.hypot(px - ox - t * dx, py - oy - t * dy)
+        : Math.abs(dx * (py - oy) - dy * (px - ox)) / (Math.sqrt(length) || 1);
       if (!best || distance < best.distance) best = { axis, distance };
     }
-    return best?.axis || handleAxes[0] || null;
+    return best?.axis || axes[0] || null;
   }
   /** The side of the volume being formed that the pointer is over, if any. */
   function faceAt(event) {
@@ -1686,8 +1758,15 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
    * `press` is where the pointer gripped the drag plane and `origin` is where that plane sits:
    * both are kept, because the object moves while the plane it is measured on must not.
    */
-  function axisDragStart(event, origin, axis) {
-    const normal = dragPlaneNormal(viewDirection());
+  function axisDragStart(event, origin, axis, component = false) {
+    let normal = dragPlaneNormal(viewDirection());
+    if (component && normal) {
+      // A plane containing the axis makes the constrained point follow its screen projection.
+      const direction = new THREE.Vector3(...axisDirection(axis));
+      const plane = new THREE.Vector3(...normal).addScaledVector(direction,
+        -new THREE.Vector3(...normal).dot(direction));
+      if (plane.length() > .15) normal = plane.normalize().toArray();
+    }
     const press = normal ? rayPlaneHit(origin.toArray(), normal, ray.ray.origin.toArray(), ray.ray.direction.toArray()) : null;
     return { axis, origin: origin.toArray(), normal, press };
   }
@@ -1998,7 +2077,8 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       if (mode !== 'move' && selected.kind !== 'entity') { callbacks.error('Select an object to rotate or scale; geometry uses Move'); return; }
       const origin = handles.position.clone();
       action = { kind: 'transform', mode, axis, selection: { ...selected }, x: event.clientX, y: event.clientY,
-        origin, drag: axisDragStart(event, origin, axis), startAxis: volumeAxis(project, selected.id, axis),
+        origin, drag: axisDragStart(event, origin, axis, ['brushEdge', 'brushVertex'].includes(selected.kind)),
+        startAxis: volumeAxis(project, selected.id, axis),
         reference: GIZMO_LENGTH * handles.scale.x,
         turn: screenAngle(screenXY(origin), pointerXY(event)), baseline: project, moved: false };
       canvas.dataset.transform = `transform:${axis}`;
@@ -2012,8 +2092,9 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     canvas.dataset.brushArrowPick = arrowFace === undefined ? '' : String(arrowFace);
     const arrowed = arrowFace !== undefined && selected?.kind?.startsWith('brush')
       ? { kind: 'brushFace', id: selected.id, face: arrowFace, point: arrowHit.point } : null;
-    const hit = arrowed || hits(pathGroup)[0] || hits(vertexGroup)[0] || worldHit();
-    let selection = arrowed ? { ...arrowed } : hit ? { ...selectionOf(hit) } : null;
+    const edgeHit = !arrowed ? brushEdgeHit(event) : null;
+    const hit = arrowed || edgeHit || hits(pathGroup)[0] || hits(vertexGroup)[0] || worldHit();
+    let selection = arrowed ? { ...arrowed } : edgeHit ? edgeHit.selection : hit ? { ...selectionOf(hit) } : null;
     let pickedCornerFromFace = false;
     if (selection?.kind === 'brush' && callbacks.brushMode?.() === 'vertex' && hit?.point) {
       const source = hit.object.userData.selectionRanges
@@ -2243,8 +2324,8 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
         liveDrag(action.selection, action.baseline, 'move', { distance }, `3D face ${Math.round(distance)}`, 0);
         return;
       }
+      if (grid) moved.set(snapValue(moved.x, grid), snapValue(moved.y, grid), snapValue(moved.z, grid));
       const target = action.start.clone().add(moved);
-      if (grid) target.set(snapValue(target.x, grid), snapValue(target.y, grid), snapValue(target.z, grid));
       action.selection.target = [target.x, target.z, target.y];
       showReadout(`${action.kind === 'brushEdge' ? 'Edge' : 'Corner'} ${Math.round(target.x)}, ${Math.round(target.z)}, ${Math.round(target.y)}`);
       action.remapped = liveDrag(action.selection, action.baseline, 'move', { x: 0, y: 0, z: 0 }, '3D component', 0);
@@ -2284,6 +2365,15 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     if (action.mode === 'move') {
       const amount = dragAlong(event, action.drag);
       const direction = axisDirection(action.axis);
+      if (action.selection.kind === 'brushEdge' || action.selection.kind === 'brushVertex') {
+        const grid = event.altKey ? 0 : callbacks.grid();
+        const shift = grid ? Math.round(amount / grid) * grid : amount;
+        const target = action.origin.clone().addScaledVector(new THREE.Vector3(...direction), shift);
+        action.selection.target = [target.x, target.z, target.y];
+        showReadout(`${action.selection.kind === 'brushEdge' ? 'Edge' : 'Corner'} ${target.x.toFixed(2)}, ${target.z.toFixed(2)}, ${target.y.toFixed(2)}`);
+        action.remapped = liveDrag(action.selection, action.baseline, 'move', {}, '3D component moved', 0);
+        return;
+      }
       const delta = { x: direction[0] * amount, y: direction[2] * amount, z: direction[1] * amount };
       liveDrag(action.selection, action.baseline, 'move', delta,
         `3D move ${axisByKey(action.axis)?.name} ${Math.round(amount)}`, event.altKey ? 0 : callbacks.grid());
@@ -2374,6 +2464,15 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       return;
     }
     if (!completed.moved) { callbacks.liveFinish(null); select(callbacks.selection()); return; }
+    if (completed.selection?.kind === 'brushEdge' || completed.selection?.kind === 'brushVertex') {
+      hideReadout();
+      if (callbacks.liveFinish('3D component moved') && completed.remapped) {
+        if (completed.selection.kind === 'brushEdge') callbacks.remapEdges(completed.remapped);
+        else callbacks.remapVertices(completed.remapped);
+      }
+      select(callbacks.selection());
+      return;
+    }
     if (completed.formKey) { hideReadout(); canvas.dataset.formSize = ''; canvas.dataset.formBoth = ''; }
     callbacks.liveFinish(completed.selection?.kind === 'pathPoint' ? '3D waypoint moved'
       : completed.formKey ? `3D ${completed.formKey} ${completed.formSize}` : `3D ${completed.mode || mode}`);
@@ -2648,6 +2747,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       endExternalDrag();
       listeners.forEach(remove => remove()); clearHandles(); resources.forEach(resource => resource.dispose());
       for (const resource of brushResources) resource.dispose?.(); brushResources = [];
+      brushEditEdgeLines?.geometry.dispose(); brushEditEdgeMaterial.dispose();
       brushCornerGeometry.dispose(); brushEdgeMaterial.dispose(); brushCornerMaterial.dispose(); brushCornerIdleMaterial.dispose();
       for (const material of brushMaterials.values()) { material.map?.dispose(); material.dispose(); }
       brushMaterials.clear(); brushFillMaterial.dispose(); brushFaceMaterial.dispose(); selectedFaceEdgeMaterial.dispose(); brushFill.dispose();

@@ -46,6 +46,9 @@ assets, so there is no separate build between editing and testing.*
 
 ## Create without starting from code
 
+For keyboard and mouse controls by editor context, see the
+[shortcut reference](./Docs/shortcuts.md).
+
 - **Visual world editing:** build and edit sectors, rooms, materials, lighting
   and objects in 2D and 3D. Ctrl/Cmd-click or Shift-click brushes and faces to
   toggle them in a selection; Ctrl/Cmd-drag draws a 2D or 3D selection box, and
@@ -68,6 +71,12 @@ assets, so there is no separate build between editing and testing.*
   Deleting faces, edges or corners converts them to editable surface meshes:
   deleting an edge removes its adjacent faces, and deleting a corner removes
   it from each face. Open boundaries remain open in rendering and collision.
+  Selected edges and corners have 3D axis arrows for constrained movement;
+  Alt bypasses grid snapping. Edge mode draws the edited brushes' edges through
+  other geometry so occluded edges can be picked. Numeric coordinates in the
+  inspector allow precise positioning. **Hollow** replaces a convex brush with
+  separate convex wall brushes, selected together so they can be moved as a
+  group; individual walls can then be edited separately.
   Face mode offers **Inset selected faces** (Shift+I); Edge mode offers
   **Loop cut** (Shift+R). The inset and loop offset controls update live in
   one undo step. Loop cuts follow triangle and quad strips; inset requires

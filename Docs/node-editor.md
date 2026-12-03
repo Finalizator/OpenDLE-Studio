@@ -73,6 +73,8 @@ Adding a mesh alone does not give it a rigid body; configure **Physics** separat
 
 ### Viewport controls
 
+For tree, viewport and other editor bindings, see the [shortcut reference](./shortcuts.md).
+
 Click or focus the viewport before using shortcuts.
 
 | Tool | Shortcut | Behavior |

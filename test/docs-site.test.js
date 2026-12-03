@@ -24,7 +24,7 @@ test('markdown becomes html with anchored headings, and code keeps its angle bra
   assert.deepEqual(toc.map(entry => entry.id), ['title', 'second']);
   assert.match(html, /<code>code<\/code>/);
   assert.match(html, /<strong>bold<\/strong>/);
-  assert.match(html, /href="\.\.\/Docs\/x\.html"/, 'a markdown link points at the page the site serves');
+  assert.match(html, /href="x\.html"/, 'a guide link points at the page the site serves');
   assert.match(html, /&lt;div&gt;/, 'code is escaped, not rendered as markup');
   assert.match(html, /<table>/);
   assert.match(html, /<li>one<\/li>/);
@@ -40,6 +40,9 @@ test('headings that repeat still get unique anchors, and inline html is escaped'
   assert.equal(escapeHtml('a & b "c"'), 'a &amp; b &quot;c&quot;');
   assert.equal(linkTarget('https://example.com/'), 'https://example.com/');
   assert.equal(linkTarget('#anchor'), '#anchor');
+  assert.equal(linkTarget('./Docs/shortcuts.md'), 'shortcuts.html');
+  assert.equal(linkTarget('../README.md#create-without-starting-from-code'), 'readme.html#create-without-starting-from-code');
+  assert.equal(linkTarget('./node-editor.md'), 'node-editor.html');
 });
 
 test('a module reference reads the exports and the comment above each one', () => {
@@ -66,10 +69,12 @@ test('the built site has a page per guide, a full module reference and the whole
   const { pages } = buildDocs({ out, quiet: true });
   assert.ok(existsSync(join(out, 'index.html')));
   assert.ok(existsSync(join(out, 'site.css')), 'the site carries its own styling');
-  for (const slugName of ['readme', 'visual-scripting', 'modules', 'commands']) {
+  for (const slugName of ['readme', 'shortcuts', 'visual-scripting', 'modules', 'commands']) {
     assert.ok(pages.includes(slugName), `${slugName} page missing`);
     assert.ok(existsSync(join(out, `${slugName}.html`)), `${slugName}.html missing`);
   }
+  assert.match(readFileSync(join(out, 'readme.html'), 'utf8'), /href="shortcuts\.html"/);
+  assert.match(readFileSync(join(out, 'shortcuts.html'), 'utf8'), /href="readme\.html#create-without-starting-from-code"/);
   // Every module the engine ships is listed, and the modules page names real exports.
   const modules = readFileSync(join(out, 'modules.html'), 'utf8');
   const engineFiles = readdirSync(new URL('../shared/', import.meta.url)).filter(name => name.endsWith('.js'));
