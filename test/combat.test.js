@@ -237,6 +237,16 @@ test('enemy movement uses actor radius and height for walls and other monsters',
   moveEnemy(state, actor, 350, 1 / 35);
   assert.ok(actor.x > 0, 'a monster above does not block horizontal movement');
 });
+
+test('native chase tries a diagonal when both target offsets exceed ten units', () => {
+  const { state } = weapons(), actor = state.entities.find(item => item.id === 'enemy');
+  state.walls = []; state.sectors = [];
+  Object.assign(actor, { x: 0, y: 0, z: 0 });
+  Object.assign(state.player, { x: 200, y: 20, z: 0 });
+  moveEnemy(state, actor, 280, 1 / 35, state.player, { doomChase: true });
+  assert.ok(actor.x > 5 && actor.y > 5, `expected a diagonal step, got ${actor.x}, ${actor.y}`);
+});
+
 test('imp projectile attacks damage player after travel rather than instantly', () => {
   const source = createProject(); source.map.entities.push(enemy('imp', 0, 0, 3001));
   const project = installEngineScripts(source), state = createRuntime(project);

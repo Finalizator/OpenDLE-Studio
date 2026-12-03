@@ -172,8 +172,10 @@ decrements it or clears it when the target dies. Target switching respects the s
 the imported range, probability and reaction properties, including the deprecated missile-more
 flags; nightmare starts with instant reactions. `A_Chase` reads custom melee and missile labels
 in GZDoom order, checks attacks before moving, waits for its movement count before ordinary
-missile decisions, and pauses for a chase after a missile attack. Movement uses the actor's
-radius and height when checking walls and other monsters.
+missile decisions, and pauses for a chase after a missile attack. Normal monsters choose a new
+direction after an attack; fast monsters stay put. Native chase tries the source's diagonal,
+axis and fallback directions. Movement uses the actor's radius and height when checking walls and
+other monsters.
 
 Monster hitscan autoaim selects a nearby shootable enemy or player within the vertical aiming
 window and clips the window against sector portals and shaped wall apertures. Shotgun pellets
@@ -188,6 +190,11 @@ an immune solid target still stops the missile. Revenant missiles launch from th
 track the shooter's actual target and retain their horizontal speed while steering. Shootable
 decoration actors are promoted to live actors on import or when an older level is loaded.
 
+Generated editable enemy rules chase and face the monster that hurt them, including when their
+player-alert timer is not running. Older unmodified generated rule bodies are upgraded when a
+project is opened; edited bodies are left alone. The target-aware movement and alert conditions
+are available as event commands for custom rules.
+
 The source comparison is not proof of complete monster parity. Friendly target search and
 friendly-fire avoidance approximate GZDoom; master/minion relationships, level and TID hate rules,
 and several special flags are not fully reproduced. Autoaim does not clip its aiming window
@@ -198,6 +205,12 @@ differ from GZDoom, so tic-for-tic behavior is not guaranteed. Imported monsters
 editable enemy rules use those rules for looking, chasing and attack decisions instead of native
 `A_Chase`; the native chase timing improvements do not automatically apply to those rules.
 Missile spawn collision checks and the Revenant's extra initial horizontal step are also missing.
+
+The monster chase trace can be run without a window or sound on systems with SDL's offscreen
+driver: `env DISPLAY= WAYLAND_DISPLAY= SDL_VIDEODRIVER=offscreen npm run gzdoom:diff --
+actor-zombieman-chase`. It currently fails: the first watched-actor position differs at tic 0.
+The comparator returns a failure for watched-actor differences and missing samples, not only
+player differences.
 
 The classic hitscan actions use the source's damage dice and horizontal spread, and shootable
 living monsters intercept shots. Melee attacks damage their target directly, require line of sight,

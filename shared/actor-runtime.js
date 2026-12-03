@@ -1351,8 +1351,13 @@ export const ACTIONS = {
     }
     const speed = (entity.actorSpeed || actor.speed || 8) * TIC_RATE * (ctx.fast || state.settings?.fastMonsters ? 2 : 1);
     const fast = ctx.fast || state.settings?.fastMonsters;
-    const move = () => moveEnemy(state, entity, speed, 1 / TIC_RATE, targetPosition(state, entity), { doomChase: true });
-    if (runtime.justAttacked) { runtime.justAttacked = false; move(); return; }
+    const move = (newDirection = false) => moveEnemy(state, entity, speed, 1 / TIC_RATE,
+      targetPosition(state, entity), { doomChase: true, newDirection });
+    if (runtime.justAttacked) {
+      runtime.justAttacked = false;
+      if (!fast) move(true);
+      return;
+    }
     const meleeLabel = arg(ctx, 0) || 'Melee';
     const missileLabel = arg(ctx, 1) || 'Missile';
     const target = targetPosition(state, entity);

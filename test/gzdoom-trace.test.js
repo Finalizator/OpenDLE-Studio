@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseTrace } from '../tools/gzdoom/trace.mjs';
-import { compareTraces, report } from '../tools/gzdoom/compare.mjs';
+import { compareTraces, comparisonFailed, report } from '../tools/gzdoom/compare.mjs';
 import { compareActor, compareClip, readAnimation, frameLetter } from '../tools/gzdoom/animation.mjs';
+import { spawnWatched, watchLine } from '../tools/gzdoom/opendle-trace.mjs';
 
 const line = (tic, tag, fields) => `ODT ${tic} ${tag} cls=DoomPlayer ${Object.entries(fields).map(([key, value]) => `${key}=${value}`).join(' ')}`;
 
@@ -20,6 +21,16 @@ test('a trace is parsed into per-tic samples and a self-describing header', () =
   assert.equal(parsed.samples.length, 1);
   assert.equal(parsed.samples[0].x, -96, 'numbers are numbers, not strings');
   assert.equal(parsed.samples[0].health, 100);
+});
+
+test('watched actor angles convert between Doom and OpenDLE degrees', () => {
+  const project = { actors: [], map: { entities: [] } };
+  const entity = spawnWatched(project, { spawn: { class: 'Guard', x: 10, y: 20, angle: 90 } });
+  assert.equal(entity.angle, -90);
+  const sample = trace(watchLine(0, entity, { sectors: [] }, project)).samples[0];
+  assert.equal(sample.angle, 90);
+  entity.angle = 45;
+  assert.equal(trace(watchLine(1, entity, { sectors: [] }, project)).samples[0].angle, -45);
 });
 
 test('identical traces compare clean', () => {
@@ -58,6 +69,12 @@ test('floating point wobble under the tolerance is not a difference', () => {
   assert.equal(result.first, null);
 });
 
+test('equivalent headings compare equally across the full-turn boundary', () => {
+  const left = trace(line(0, 'watch', { angle: -315 }));
+  const right = trace(line(0, 'watch', { angle: 45 }));
+  assert.equal(compareTraces(left, right).first, null);
+});
+
 test('a field can be ignored, and a missing sample is reported rather than skipped', () => {
   const base = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, angle: 90, pitch: 0 };
   const left = trace(line(0, 'player', base), line(1, 'player', { ...base, pitch: 5 }));
@@ -65,7 +82,17 @@ test('a field can be ignored, and a missing sample is reported rather than skipp
   const ignoringPitch = compareTraces(left, right, { fields: ['x', 'y', 'z'] });
   assert.equal(ignoringPitch.first, null, 'pitch is not compared when it is not in the field list');
   assert.deepEqual(ignoringPitch.missing, ['1/player'], 'the tic the other trace lacks is listed');
+  assert.equal(comparisonFailed(ignoringPitch), true);
   assert.match(report(ignoringPitch), /unmatched: 1/);
+  assert.deepEqual(compareTraces(right, left, { fields: ['x', 'y', 'z'] }).missing, ['1/player']);
+});
+
+test('a watched actor divergence and an empty comparison fail the trace check', () => {
+  const left = trace(line(0, 'watch', { x: 1 }));
+  const right = trace(line(0, 'watch', { x: 2 }));
+  assert.equal(comparisonFailed(compareTraces(left, right)), true);
+  assert.equal(comparisonFailed(compareTraces(trace(), trace())), true);
+  assert.equal(comparisonFailed(compareTraces(left, left)), false);
 });
 
 test('event lines are kept as events, not mistaken for tics', () => {

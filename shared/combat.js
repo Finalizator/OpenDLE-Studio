@@ -491,7 +491,7 @@ function floatTowards(state, entity, target, distance, floor, dt) {
   return true;
 }
 
-export function moveEnemy(state, entity, speed, dt, target = state.player, { doomChase = false } = {}) {
+export function moveEnemy(state, entity, speed, dt, target = state.player, { doomChase = false, newDirection = false } = {}) {
   if (entity.health <= 0 || speed <= 0 || dt <= 0) return;
   const angle = Math.atan2(target.y - entity.y, target.x - entity.x);
   const distance = Math.hypot(target.x - entity.x, target.y - entity.y);
@@ -570,7 +570,7 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
     entity.x = x; entity.y = y; entity.angle = index * 45;
     // A step that happened is the answer the `enemyBlocked` condition asks for.
     state.enemyBlocked?.delete(entity.id);
-    state.enemyMoves.set(entity.id, { direction: index, remaining: previous?.direction === index && previous.remaining > 0
+    state.enemyMoves.set(entity.id, { direction: index, remaining: !newDirection && previous?.direction === index && previous.remaining > 0
       ? previous.remaining - step : doomChase ? speed / 35 * (randomDamage(state, 1, 16) - 1)
         : speed * (4 / 35) * randomDamage(state, 1, 16) });
     if (flying) {
@@ -589,11 +589,33 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
   };
   // Keep a direction that still has ground to cover, otherwise search from the way the
   // target lies, and try the opposite of the last direction last.
-  if (previous?.remaining > 0 && previous.direction !== reverse && walkable(previous.direction)) return;
-  for (const offset of ENEMY_SEARCH) {
-    const index = (toward + offset) % 8;
-    if (index === reverse) continue;
-    if (walkable(index)) return;
+  if (!newDirection && previous?.remaining > 0 && previous.direction !== reverse && walkable(previous.direction)) return;
+  if (doomChase) {
+    const dx = target.x - entity.x, dy = target.y - entity.y;
+    let horizontal = dx > 10 ? 0 : dx < -10 ? 4 : -1;
+    let vertical = dy > 10 ? 2 : dy < -10 ? 6 : -1;
+    const attempted = new Set();
+    const tryDirection = index => {
+      if (index < 0 || index === reverse || attempted.has(index)) return false;
+      attempted.add(index);
+      return walkable(index);
+    };
+    if (horizontal >= 0 && vertical >= 0) {
+      const diagonal = horizontal === 0 ? (vertical === 2 ? 1 : 7) : (vertical === 2 ? 3 : 5);
+      if (tryDirection(diagonal)) return;
+    }
+    if (randomDamage(state, 1, 256) - 1 > 200 || Math.abs(dy) > Math.abs(dx))
+      [horizontal, vertical] = [vertical, horizontal];
+    if (tryDirection(horizontal) || tryDirection(vertical) || (previous && tryDirection(previous.direction))) return;
+    const order = [0, 7, 6, 5, 4, 3, 2, 1];
+    if ((randomDamage(state, 1, 256) - 1) & 1) order.reverse();
+    for (const index of order) if (tryDirection(index)) return;
+  } else {
+    for (const offset of ENEMY_SEARCH) {
+      const index = (toward + offset) % 8;
+      if (index === reverse) continue;
+      if (walkable(index)) return;
+    }
   }
   if (reverse >= 0 && walkable(reverse)) return;
   // Every direction was refused: the monster is standing against something. A rule reads this to

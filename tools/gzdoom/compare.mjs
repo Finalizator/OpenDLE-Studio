@@ -18,6 +18,8 @@ const DEFAULT_FIELDS = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'angle', 'pitch'];
  */
 export function compareTraces(left, right, { fields = DEFAULT_FIELDS, tolerance = 0.01, tags = null } = {}) {
   const rightByKey = new Map(right.samples.map(sample => [`${sample.tic}/${sample.tag}`, sample]));
+  const leftKeys = new Set(left.samples.filter(sample => !tags || tags.includes(sample.tag))
+    .map(sample => `${sample.tic}/${sample.tag}`));
   const paired = [], missing = [];
   let first = null;
   let worst = { field: null, delta: 0, tic: null };
@@ -30,7 +32,7 @@ export function compareTraces(left, right, { fields = DEFAULT_FIELDS, tolerance 
     for (const field of fields) {
       const a = sample[field], b = other[field];
       if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
-      const delta = Math.abs(a - b);
+      const delta = field === 'angle' ? Math.abs(((a - b + 180) % 360 + 360) % 360 - 180) : Math.abs(a - b);
       deltas[field] = delta;
       if (delta > worst.delta) worst = { field, delta, tic: sample.tic };
       if (delta > tolerance && (!first || sample.tic < first.tic)) {
@@ -40,6 +42,11 @@ export function compareTraces(left, right, { fields = DEFAULT_FIELDS, tolerance 
     paired.push({ tic: sample.tic, tag: sample.tag, deltas, left: sample, right: other });
   }
 
+  for (const sample of right.samples) {
+    if (tags && !tags.includes(sample.tag)) continue;
+    const key = `${sample.tic}/${sample.tag}`;
+    if (!leftKeys.has(key)) missing.push(key);
+  }
   return { paired, missing, first, worst, tolerance };
 }
 
@@ -57,6 +64,8 @@ export function report(result) {
   if (result.worst.field) lines.push(`worst delta: ${result.worst.field} ${result.worst.delta.toFixed(4)} at tic ${result.worst.tic}`);
   return lines.join('\n');
 }
+
+export const comparisonFailed = result => Boolean(result.first || result.missing.length || !result.paired.length);
 
 function parseArgs(argv) {
   const options = { tolerance: 0.01, fields: DEFAULT_FIELDS, tags: null };
@@ -79,5 +88,5 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   }
   const result = compareTraces(readTrace(files[0]), readTrace(files[1]), options);
   console.log(report(result));
-  process.exitCode = result.first ? 1 : 0;
+  process.exitCode = comparisonFailed(result) ? 1 : 0;
 }

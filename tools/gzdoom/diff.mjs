@@ -9,7 +9,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { runScenario, scenarioPath, saveTrace } from './run.mjs';
-import { report, compareTraces } from './compare.mjs';
+import { report, compareTraces, comparisonFailed } from './compare.mjs';
 import { readTrace } from './trace.mjs';
 import { frameLetter } from './animation.mjs';
 import { traceScenario } from './opendle-trace.mjs';
@@ -130,9 +130,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   console.log(report(result));
   const actor = actorSummary(gzdoomTrace, opendleTrace);
   if (actor) console.log(actor);
-  // A watched actor's path cannot match tic by tic: Doom's A_Chase strafes at random, and its
-  // random number sequence is not reproduced here. The player comparison is what decides the
-  // exit code when an actor is present; the actor's own numbers are reported for reading.
-  const verdict = result.first && !actor ? 1 : (result.first && actor && result.first.tag !== 'watch' ? 1 : 0);
-  process.exitCode = verdict;
+  process.exitCode = comparisonFailed(result) ? 1 : 0;
 }

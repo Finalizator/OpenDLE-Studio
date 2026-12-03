@@ -167,7 +167,7 @@ function living(plan) {
  * starter sheet reads this one: see the player, stay alert, walk, then attack when the
  * distance roll allows and the last attack has finished.
  */
-export function enemyScriptRules(project, { sheetId, groupId, id = uniqueId(project) } = {}) {
+export function enemyScriptRules(project, { sheetId, groupId, id = uniqueId(project), legacy = false } = {}) {
   const events = [], skipped = [];
   for (const actor of project.actors || []) {
     if (actor?.flags?.MONSTER !== true && actor?.flags?.COUNTKILL !== true) continue;
@@ -198,9 +198,9 @@ export function enemyScriptRules(project, { sheetId, groupId, id = uniqueId(proj
         { type: 'startTimer', timer: 'alert', seconds: ALERT_SECONDS }] });
     // Chase: walk toward the player for as long as it remembers him.
     events.push({ id: id(`enemy_${suffix}_chase`), name: `${plan.name}: chases`,
-      ...base, condition: { type: 'enemyAlert', entityId: '$self' },
+      ...base, condition: { type: legacy ? 'enemyAlert' : 'enemyAlertOrTarget', entityId: '$self' },
       conditions: [...living(plan), ...notAttacking],
-      actions: [{ type: 'moveEnemy', entityId: '$self', speed: plan.speed },
+      actions: [{ type: legacy ? 'moveEnemy' : 'moveEnemyTarget', entityId: '$self', speed: plan.speed },
         { type: 'playActorState', entityId: '$self', state: 'See' }] });
     // Attack: the Doom distance roll decides, once a tic as Doom rolls it — not once a frame,
     // which on a fast machine made every monster attack more often than the game it came from.
@@ -208,29 +208,51 @@ export function enemyScriptRules(project, { sheetId, groupId, id = uniqueId(proj
     // every time the timer is ready held the monster in its firing pose for good, so it never
     // took a step again.
     events.push({ id: id(`enemy_${suffix}_attack`), name: `${plan.name}: attacks`,
-      ...base, condition: { type: 'enemyAlert', entityId: '$self' },
+      ...base, condition: { type: legacy ? 'enemyAlert' : 'enemyAlertOrTarget', entityId: '$self' },
       // `missile` and `melee` tell the rule what the actor's own states said, so the decision
       // does not have to guess from the thing number: a monster with no missile state never
       // rolls for one, and a monster that cannot melee does not get the closer-fire bonus.
       conditions: [...living(plan), ...notAttacking, { type: 'oncePerTic' },
         { type: 'enemyAttackChance', entityId: '$self', missile: Boolean(plan.missile), melee: Boolean(plan.melee) },
         { type: 'timerReady', timer }],
-      actions: [{ type: 'facePlayer', entityId: '$self' },
+      actions: [{ type: legacy ? 'facePlayer' : 'faceEnemyTarget', entityId: '$self' },
         { type: 'playActorState', entityId: '$self', state: attacking[0] },
         { type: 'startTimer', timer, seconds: plan.attackSeconds }] });
     // A melee-only monster closes the last few units itself, so it can reach a player
     // who stands right against it without waiting for the walk to end.
     if (plan.melee) {
       events.push({ id: id(`enemy_${suffix}_melee`), name: `${plan.name}: melee when close`,
-        ...base, condition: { type: 'enemyAlert', entityId: '$self' },
+        ...base, condition: { type: legacy ? 'enemyAlert' : 'enemyAlertOrTarget', entityId: '$self' },
         conditions: [...living(plan), ...notAttacking, { type: 'oncePerTic' },
-          { type: 'enemySeesPlayer', entityId: '$self', range: plan.meleeRange, fov: 360 },
+          ...(legacy ? [{ type: 'enemySeesPlayer', entityId: '$self', range: plan.meleeRange, fov: 360 }] :
+            [{ type: 'enemySeesTarget', entityId: '$self' },
+              { type: 'enemyTargetDistance', entityId: '$self', operator: '<=', distance: plan.meleeRange }]),
           { type: 'timerReady', timer }],
-        actions: [{ type: 'facePlayer', entityId: '$self' }, { type: 'playActorState', entityId: '$self', state: 'Melee' },
+        actions: [{ type: legacy ? 'facePlayer' : 'faceEnemyTarget', entityId: '$self' },
+          { type: 'playActorState', entityId: '$self', state: 'Melee' },
           { type: 'startTimer', timer, seconds: plan.attackSeconds }] });
     }
   }
   return { events, skipped };
+}
+
+/** Upgrade only generated rule bodies that still match their original defaults. */
+export function migrateGeneratedEnemyRules(project) {
+  const options = { id: name => name };
+  const oldRules = enemyScriptRules(project, { ...options, legacy: true }).events;
+  const newRules = enemyScriptRules(project, options).events;
+  const replacements = new Map(oldRules.map((rule, index) => [rule.name, [rule, newRules[index]]]));
+  const migrate = events => {
+    for (const event of events || []) {
+      const pair = replacements.get(event.name);
+      if (!pair || event.enemyActor !== pair[0].enemyActor || event.forEachType !== pair[0].forEachType) continue;
+      if (['condition', 'conditions', 'actions'].some(key => JSON.stringify(event[key]) !== JSON.stringify(pair[0][key]))) continue;
+      for (const key of ['condition', 'conditions', 'actions']) event[key] = structuredClone(pair[1][key]);
+    }
+  };
+  migrate(project.events);
+  for (const level of project.game?.levels || []) migrate(level.data?.events);
+  return project;
 }
 
 /** Ids that do not collide with the project's own. */

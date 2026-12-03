@@ -1755,6 +1755,10 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
         return Number.isFinite(speed) && compareValues(speed, condition.operator, condition.value);
       }
       if (condition.type === 'enemyAlert') return state.time < (state.timers.get(`${resolveEntityId(event, condition.entityId)}:alert`) || 0);
+      if (condition.type === 'enemyAlertOrTarget') {
+        const entity = findTarget(condition.entityId);
+        return Boolean(entity) && (state.time < (state.timers.get(`${entity.id}:alert`) || 0) || Boolean(huntingMonster(state, entity)));
+      }
       if (condition.type === 'enemyHearsPlayer') {
         const entity = findTarget(condition.entityId);
         return entity && canHearPlayer(state, entity);
@@ -2658,6 +2662,11 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
             case 'moveEnemy': {
               const entity = findTarget(action.entityId);
               if (entity && !actorStateBusy(entity)) moveEnemy(state, entity, action.speed, frame.dt);
+              break;
+            }
+            case 'moveEnemyTarget': {
+              const entity = findTarget(action.entityId);
+              if (entity && !actorStateBusy(entity)) moveEnemy(state, entity, action.speed, frame.dt, actorTarget(state, entity));
               break;
             }
             // ---- Enemy: the commands a hand-written monster needs ------------------------------

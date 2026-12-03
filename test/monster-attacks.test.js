@@ -482,6 +482,26 @@ test('reaction time blocks missiles but not melee or pain retaliation, and missi
   assert.equal(monster.actorState.reactionTime, 2);
 });
 
+test('after firing, a normal monster chooses a new direction while a fast monster stays put', () => {
+  for (const fast of [false, true]) {
+    const { project, state, monster } = room('ZombieMan', { distance: 300 });
+    state.walls = []; state.sectors = [];
+    state.settings.fastMonsters = fast;
+    state.enemyMoves.set(monster.id, { direction: 2, remaining: 100 });
+    actorStateOf(monster).justAttacked = true;
+    const start = { x: monster.x, y: monster.y };
+    runActions(project, state, monster, project.actors[0], [action('A_Chase')]);
+    assert.equal(monster.actorState.justAttacked, false);
+    if (fast) {
+      assert.equal(monster.x, start.x);
+      assert.equal(monster.y, start.y);
+    } else {
+      assert.ok(monster.x > start.x, 'the new direction points toward the target');
+      assert.equal(monster.y, start.y);
+    }
+  }
+});
+
 test('A_Chase reads custom melee and missile labels in GZDoom order', () => {
   const { project, state, monster } = room('Guard', { distance: 300 });
   const actor = project.actors[0];

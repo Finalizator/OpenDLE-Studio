@@ -5,7 +5,7 @@ import { installEngineScripts } from '../shared/engine-script.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
 import { buildVanillaActors } from '../shared/actors.js';
 import { AI_ACTIONS, explodeAt, hurtActor, setActorState } from '../shared/actor-runtime.js';
-import { analyseMonster, chaseStepTics, enemyEventActors, enemyScriptRules, propEventActors, stateSeconds } from '../shared/enemy-script.js';
+import { analyseMonster, chaseStepTics, enemyEventActors, enemyScriptRules, migrateGeneratedEnemyRules, propEventActors, stateSeconds } from '../shared/enemy-script.js';
 import { projectileEventActors } from '../shared/projectile-script.js';
 
 function imported() {
@@ -40,7 +40,7 @@ test('each imported monster archetype becomes rules that decide, not animate', (
   // The walk uses the actor's own speed *as `A_Chase` applies it*: 8 map units once per See
   // frame, and an imp's See frames last 3 tics — 8 × 35 / 3 = 93 a second, not 280.
   const chase = imp.find(rule => rule.name === 'DoomImp: chases');
-  assert.equal(chase.actions.find(action => action.type === 'moveEnemy').speed, 93);
+  assert.equal(chase.actions.find(action => action.type === 'moveEnemyTarget').speed, 93);
   // The attack goes through the actor's own state, which is where its attack lives.
   const attack = imp.find(rule => rule.name === 'DoomImp: attacks');
   assert.deepEqual(attack.actions.find(action => action.type === 'playActorState'), { type: 'playActorState', entityId: '$self', state: 'Missile' });
@@ -76,6 +76,59 @@ test('a translated monster wakes, walks and fires from its states', () => {
   assert.notEqual(enemy.stateLabel, 'Spawn', 'its states moved on from standing');
   // A wall-free test map lets it see the player, so it should eventually throw a ball.
   assert.ok(fired, 'the imp attacked through its own Missile state');
+});
+
+test('a translated monster retaliates and chases its attacker even without a player alert', () => {
+  const project = imported();
+  project.events = project.events.filter(event => !event.name?.endsWith(': attacks') &&
+    !event.name?.endsWith(': melee when close'));
+  const state = createRuntime(project);
+  state.walls = []; state.sectors = [];
+  state.player.x = 0; state.player.y = 0;
+  const victim = { id: 'victim', type: 'enemy', name: 'ZombieMan', actorName: 'ZombieMan',
+    x: 100, y: 0, z: 0, angle: 0, health: 100, radius: 20, height: 56, solid: true };
+  const attacker = { ...victim, id: 'attacker', x: 300 };
+  state.entities.push(victim, attacker);
+  hurtActor(project, state, victim, 1, attacker);
+  assert.equal(victim.targetId, attacker.id);
+  for (let tic = 0; tic < 20; tic++) stepRuntime(project, state, 1 / 35, new Set());
+  assert.ok(victim.x > 100, `victim should pursue attacker, not player (x=${victim.x})`);
+});
+
+test('a translated monster shoots its attacker rather than the player', () => {
+  const project = imported();
+  const state = createRuntime(project);
+  state.walls = []; state.sectors = [];
+  state.player.x = 0; state.player.y = 0;
+  const victim = { id: 'victim', type: 'enemy', name: 'ZombieMan', actorName: 'ZombieMan',
+    x: 100, y: 0, z: 0, angle: 0, health: 100, radius: 20, height: 56, solid: true };
+  const attacker = { ...victim, id: 'attacker', x: 200, health: 500 };
+  state.entities.push(victim, attacker);
+  hurtActor(project, state, victim, 1, attacker);
+  victim.justHit = true;
+  for (let tic = 0; tic < 70 && attacker.health === 500; tic++) stepRuntime(project, state, 1 / 35, new Set());
+  assert.ok(attacker.health < 500, 'the attacker takes the retaliatory shot');
+  assert.equal(state.playerStats.health, 100, 'the player is not the target');
+});
+
+test('legacy generated rules migrate without changing edited rules or other levels', () => {
+  const project = imported();
+  const sheet = project.eventSheets.find(entry => entry.name === 'Enemies');
+  const group = project.eventGroups.find(entry => entry.sheetId === sheet.id);
+  const legacy = enemyScriptRules(project, { sheetId: sheet.id, groupId: group.id, id: name => name, legacy: true }).events;
+  const imp = legacy.filter(event => event.enemyActor === 'DoomImp');
+  const edited = structuredClone(imp[1]);
+  edited.actions[0].speed = 17;
+  project.events = [structuredClone(imp[0]), edited, structuredClone(imp[2])];
+  project.game = { levels: [{ data: { events: [structuredClone(imp[1])] } }] };
+  migrateGeneratedEnemyRules(project);
+  assert.equal(project.events[1].actions[0].speed, 17, 'customized chase is unchanged');
+  assert.equal(project.events[1].actions[0].type, 'moveEnemy');
+  assert.equal(project.events[2].actions[0].type, 'faceEnemyTarget');
+  assert.equal(project.game.levels[0].data.events[0].actions[0].type, 'moveEnemyTarget');
+  const once = JSON.stringify(project);
+  migrateGeneratedEnemyRules(project);
+  assert.equal(JSON.stringify(project), once, 'migration is idempotent');
 });
 
 test('a monster flinches for its whole pain state before its own AI takes it back', () => {
@@ -209,6 +262,7 @@ test('a barrel is a shootable prop whose blast is a rule', () => {
     height: 32, angle: 0, solid: true, health: 20, maxHealth: 20 };
   state.entities.push(target);
   stepRuntime(project, state, 1 / 35, new Set());
+  state.playerStats.health = 200;
   hurtActor(project, state, target, 20);
   // In play `stepActors` moves a dead actor into its Death state; this map has no
   // geometry for that loop to walk, so the same state change is made directly.
@@ -216,8 +270,8 @@ test('a barrel is a shootable prop whose blast is a rule', () => {
   for (let tic = 0; tic < 30; tic++) stepRuntime(project, state, 1 / 35, new Set());
   assert.equal(target.stateLabel, 'Death');
   assert.equal(target.solid, false, 'the corpse stops blocking');
-  // 128 damage falls off over a 128 radius, so 40 units away is 88: one blast, not seven.
-  assert.equal(state.playerStats.health, 12);
+  // Blast distance is measured to the player's 16-unit radius: 128 - (40 - 16) = 104.
+  assert.equal(state.playerStats.health, 96);
 });
 
 test('a translated monster cannot restart its attack, and rolls the dice once a tic', () => {

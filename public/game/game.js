@@ -22,6 +22,7 @@ import { selectGameLevel, stripInactiveLevels } from '/shared/game-levels.js';
 import { installIntermission } from '/shared/intermission.js';
 import { installDroppedPickupRules } from '/shared/doom-hud.js';
 import { upgradeCrusherRules } from '/shared/doom-specials.js';
+import { migrateGeneratedEnemyRules } from '/shared/enemy-script.js';
 import { installGameDefaults } from './defaults.js';
 import { hydrateAssets } from './assets.js';
 import { captureGameSave, restoreGameSave } from '/shared/save-game.js';
@@ -113,6 +114,7 @@ async function loadProject() {
     project[key] = await readJson(`${root}${file}`);
   }
   if (!project.game) project.game = null;
+  migrateGeneratedEnemyRules(project);
   // A project that never went through the editor still gets the menus and HUD the engine expects, in
   // memory only — and a project that has them keeps them untouched.
   try { installGameDefaults(project); }

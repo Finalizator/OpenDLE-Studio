@@ -135,6 +135,7 @@ export const ENGINE_CONDITIONS = [
   // makes an infight, a scripted duel or a boss that only reacts to one attacker expressible.
   { type: 'enemyTargetsPlayer', label: 'Enemy: its target is the player', fields: [], target: true },
   { type: 'enemyTargetsMonster', label: 'Enemy: its target is another monster', fields: [], target: true },
+  { type: 'enemyAlertOrTarget', label: 'Enemy: alerted or fighting a monster', fields: [], target: true },
   { type: 'enemyTargetDistance', label: 'Enemy: compare distance to its target', target: true, fields: [
     comparison(), numeric('distance', 128, 0, 65536)] },
   { type: 'enemySeesTarget', label: 'Enemy: its target is in sight', fields: [], target: true },
@@ -416,6 +417,7 @@ export const ENGINE_ACTIONS = [
   { type: 'setGravityScale', label: 'Physics: set gravity scale', target: true, fields: [numeric('scale', 1, 0, 10)] },
   { type: 'setDamping', label: 'Physics: set linear damping', target: true, fields: [numeric('damping', .1, 0, 100)] },
   { type: 'moveEnemy', label: 'Enemy: move toward player with collision', fields: [numeric('speed', 80, 0, 1024)], target: true },
+  { type: 'moveEnemyTarget', label: 'Enemy: move toward its target with collision', fields: [numeric('speed', 80, 0, 1024)], target: true },
   // ---- Enemy: commands a custom monster needs ------------------------------------------------
   // The four generated rules cover Doom's own behaviour. These are for the rest: a monster that is
   // told who to hunt, woken by a script, sent somewhere, stopped, or made to attack on cue.

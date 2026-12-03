@@ -156,7 +156,7 @@ const toGzdoomAngle = radians => (Number.isFinite(radians) ? -(radians * 180) / 
  * player when the scenario asks for it, because GZDoom's trace handler turns it once for the
  * same reason: a monster with its back turned never sees the player.
  */
-function spawnWatched(project, scenario) {
+export function spawnWatched(project, scenario) {
   const spawn = scenario.spawn;
   const actors = project.actors || [];
   const actor = actors.find(entry => entry.name.toLowerCase() === String(spawn.class).toLowerCase());
@@ -168,7 +168,7 @@ function spawnWatched(project, scenario) {
     // OpenDLE stores the map with y flipped, and so does its angle.
     x: spawn.x,
     y: -spawn.y,
-    angle: -spawn.angle * Math.PI / 180,
+    angle: -spawn.angle,
     // Height is deliberately *not* carried: GZDoom places the actor mid-air and lets it fall,
     // and the headless runtime has no physics, so an actor started at that height never lands
     // — and a monster above its floor refuses every step (`moveEnemy` will not walk down more
@@ -205,7 +205,7 @@ function alignToFirstSample(entity, project, spawn) {
 }
 
 /** One line for the watched actor, in the same shape GZDoom's tracer prints. */
-function watchLine(tic, entity, state, project) {
+export function watchLine(tic, entity, state, project) {
   const velocity = entity.velocity || { x: 0, y: 0, z: 0 };
   // The sectors live on the runtime, not on the project: reading them from the project gave
   // a floor of zero, and the first divergence reported was that invented height.
@@ -215,7 +215,7 @@ function watchLine(tic, entity, state, project) {
   const frame = actor?.states?.frames?.[runtime.index ?? -1];
   return `ODT ${tic} watch cls=${entity.actorName || entity.name} x=${fixed(entity.x)} y=${fixed(toGzdoomY(entity.y))} z=${fixed(entity.z ?? floor)}`
     + ` vx=${fixed(velocity.x)} vy=${fixed(toGzdoomY(velocity.y))} vz=${fixed(velocity.z ?? 0)}`
-    + ` angle=${fixed(toGzdoomAngle(entity.angle ?? 0))} pitch=0.000`
+    + ` angle=${fixed(-(entity.angle ?? 0))} pitch=0.000`
     + ` health=${Math.round(entity.health ?? 0)} tics=${runtime.tics ?? -1}`
     + ` spr=0 frame=${frame?.letter?.charCodeAt?.(0) ?? -1}`;
 }

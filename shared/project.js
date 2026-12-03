@@ -1925,7 +1925,7 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
         if (!isExpression(command.fromPoint)) assert(Number.isInteger(command.fromPoint) && command.fromPoint >= 0 && command.fromPoint <= lastPoint, 'Path start waypoint is outside the route');
         if (!isExpression(command.toPoint)) assert(Number.isInteger(command.toPoint) && command.toPoint >= -1 && command.toPoint <= lastPoint, 'Path end waypoint is outside the route');
       }
-      if (['moveEnemy', 'enemySeesPlayer', 'enemyHitscan', 'enemyProjectile', 'enemyAlert', 'enemyAttackChance',
+      if (['moveEnemy', 'moveEnemyTarget', 'enemySeesPlayer', 'enemyHitscan', 'enemyProjectile', 'enemyAlert', 'enemyAlertOrTarget', 'enemyAttackChance',
         'enemyTargetsPlayer', 'enemyTargetsMonster', 'enemyTargetDistance', 'enemySeesTarget', 'enemyHealthPercent',
         'enemyBlocked', 'enemyPathBlocked', 'enemyFlag', 'enemyFlying', 'setEnemyTarget', 'wakeEnemy', 'sleepEnemy', 'startEnemyAttack',
         'stopEnemy', 'moveEnemyToward', 'moveEnemyAway', 'faceEnemyTarget', 'enemyPain'].includes(command.type)) {
