@@ -162,15 +162,10 @@ export function wallOpeningContains(openings, t, z) {
 }
 
 /**
- * Whether the holes leave the whole vertical span `[z0, z1]` open at `t`.
- *
- * Unlike `wallOpeningContains`, which answers for one point, this is the question a mover asks
- * when its body reaches a wall: an aperture that covers the body's height is a doorway, and one
- * that only covers part of it is not. Intervals are found with the same half-open crossing rule
- * `pointInPolygon` uses, so a vertex lying exactly on the line is counted once.
+ * The open vertical intervals at `t`, using the polygon's half-open crossing rule.
  */
-export function wallOpeningCovers(openings, t, z0, z1) {
-  if (!Array.isArray(openings) || !(z1 > z0)) return false;
+export function wallOpeningIntervals(openings, t) {
+  if (!Array.isArray(openings)) return [];
   const intervals = [];
   for (const opening of openings) {
     const points = opening?.points;
@@ -195,6 +190,13 @@ export function wallOpeningCovers(openings, t, z0, z1) {
     crossings.sort((a, b) => a - b);
     for (let index = 0; index + 1 < crossings.length; index += 2) intervals.push([crossings[index], crossings[index + 1]]);
   }
+  return intervals;
+}
+
+/** Whether the holes leave the whole vertical span `[z0, z1]` open at `t`. */
+export function wallOpeningCovers(openings, t, z0, z1) {
+  if (!(z1 > z0)) return false;
+  const intervals = wallOpeningIntervals(openings, t);
   if (!intervals.length) return false;
   intervals.sort((a, b) => a[0] - b[0]);
   let reached = z0;

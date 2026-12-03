@@ -165,12 +165,25 @@ missing features were in *how* an answered action behaved. Each row is a test in
 | Cacodemon | `A_SetFloorClip`/`A_UnSetFloorClip` unanswered |
 | CommanderKeen | `+SPAWNCEILING` ignored: he stood on the floor instead of hanging from the ceiling |
 
-The source comparison is not proof of complete monster parity. GZDoom retains a target while its
-retaliation threshold is nonzero unless `+QUICKTORETALIATE` is set; OpenDLE currently switches
-targets immediately. GZDoom's autoaim selects a shootable actor and accounts for openings before
-tracing each bullet; OpenDLE still aims at the intended target's midpoint, so vertically offset
-intervening actors and partial openings can differ. `+NOTARGET` targeting and other actor flags,
-friendly-fire rules, random streams and chase decisions are not completely reproduced.
+Damage now sets and refreshes the actor's `DefThreshold` (100 for older actor tables), and chase
+decrements it or clears it when the target dies. Target switching respects the supported
+`QUICKTORETALIATE`, `NOTARGETSWITCH`, `NEVERTARGET`, `NOTARGET`, `NOINFIGHTSPECIES`,
+`NOINFIGHTING`, `FORCEINFIGHTING`, `NOHATEPLAYERS` and friendly flags. Missile decisions use
+the imported range, probability and reaction properties, including the deprecated missile-more
+flags; nightmare starts with instant reactions. `A_Chase` reads custom melee and missile labels
+in GZDoom order and pauses for a chase after a missile attack.
+
+Monster hitscan autoaim selects a nearby shootable enemy or player within the vertical aiming
+window and clips the window against sector portals and shaped wall apertures. Shotgun pellets
+share the slope computed before the first shot; each still scatters and rolls damage separately.
+The final shot remains subject to the normal brush, terrain and sector geometry traces.
+
+The source comparison is not proof of complete monster parity. GZDoom also handles infighting
+groups, master/minion relationships, level and TID hate rules, friendly monster targeting and
+friendly-fire avoidance; these are not fully reproduced. Autoaim does not clip its aiming window
+around partially blocking brushes, terrain or 3D floors, and only considers enemy actors and the
+player, not every shootable object. Random streams, movement and chase decisions still differ
+from GZDoom, so tic-for-tic behavior is not guaranteed.
 
 The classic hitscan actions use the source's damage dice and horizontal spread, and shootable
 living monsters intercept shots. Melee attacks damage their target directly, require line of sight,

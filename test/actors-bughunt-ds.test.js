@@ -194,6 +194,7 @@ test('A_LookEx reads its arguments in GZDoom order: flags, distances, fov, seest
   actorTic(project, state, entity);
   assert.equal(entity.stateLabel, 'WakeUp',
     'fov (argument 5) must be read as the view angle and "WakeUp" (argument 6) as the target state');
+  assert.equal(entity.targetId, '$player', 'the waking monster remembers the player it saw');
 });
 
 test('A_Jump with chance 0 never jumps', () => {

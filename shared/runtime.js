@@ -318,7 +318,7 @@ export function createRuntime(project, { settings = {}, screen = 'playing', game
   const inventory = progress ? structuredClone(progress.inventory) : initialInventory();
   if (progress) inventory.keys.clear();
   const playerStats = progress ? structuredClone(progress.playerStats) : initialPlayerStats();
-  const entities = initialiseActorEntities(project, runtimeEntities(project, settings));
+  const entities = initialiseActorEntities(project, runtimeEntities(project, settings), { instantReaction: userSettings.difficulty === 5 });
   const sectors = sectorGeometry(project);
   // `+SPAWNCEILING` hangs a thing from the ceiling instead of standing it on the floor: it is
   // where CommanderKeen has to be, and Doom's `P_SpawnMapThing` puts it there.
@@ -487,7 +487,7 @@ export function createRuntime(project, { settings = {}, screen = 'playing', game
       forgetEntity(state, entity.id);
       state.entities = state.entities.filter(item => item.id !== entity.id);
     },
-    initialiseEntities: entities => initialiseActorEntities(project, entities),
+    initialiseEntities: entities => initialiseActorEntities(project, entities, { instantReaction: state.settings.difficulty === 5 }),
   });
   state.scripts?.restore(progress?.scriptState);
   // A level change carries the ACS globals and nothing else of the old level's interpreter: world
@@ -2232,7 +2232,7 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
               if (action.name) spawned.name = action.name.slice(0, 100);
               // A spawned enemy gets the same actor fields its authored copy has, or the save written
               // while it is alive would not load: the runtime shape is checked against the template.
-              initialiseActorEntities(project, [spawned]);
+              initialiseActorEntities(project, [spawned], { instantReaction: state.settings.difficulty === 5 });
               state.entities.push(spawned);
               if (spawned.animation?.autoPlay) state.animations.set(spawned.id,
                 { ...spawned.animation, playing: true, revision: 0 });

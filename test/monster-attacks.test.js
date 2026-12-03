@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { createProject, validateProject } from '../shared/project.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
 import { actorStateOf, hurtActor, runActions, setActorState } from '../shared/actor-runtime.js';
+import { monsterAimPitch, monsterShotTarget } from '../shared/combat.js';
 
 const action = name => ({ name, args: [], named: {} });
 const frame = (sprite, letter, duration, actions, label) => ({ kind: 'frame', sprite, letter, duration, bright: false, actions, label });
@@ -69,6 +70,56 @@ test('monster state hitscan strikes an intervening monster and starts infighting
   runActions(project, state, monster, project.actors[0], [action('A_PosAttack')]);
   assert.ok(blocker.health < 100);
   assert.equal(blocker.targetId, monster.id);
+  assert.equal(state.playerStats.health, 100);
+});
+
+test('autoaim picks the nearest shootable actor even when it is above the intended target', () => {
+  const { project, state, monster } = room('ZombieMan', { distance: 300 });
+  state.walls = []; state.sectors = [];
+  const blocker = { ...monster, id: 'blocker', x: -180, z: 35, height: 30, health: 100 };
+  state.entities.push(blocker);
+  const origin = { x: monster.x, y: monster.y, z: 36 };
+  const pitch = monsterAimPitch(state, monster, origin, 0, 2048, candidate => candidate.actorFlags?.SHOOTABLE !== false);
+  const direction = { x: Math.cos(pitch), y: 0, z: Math.sin(pitch) };
+  assert.equal(monsterShotTarget(state, monster, origin, direction, 2048), blocker);
+  blocker.actorFlags = { SHOOTABLE: false };
+  const playerPitch = monsterAimPitch(state, monster, origin, 0, 2048, candidate => candidate.actorFlags?.SHOOTABLE !== false);
+  assert.ok(playerPitch < pitch);
+  runActions(project, state, monster, project.actors[0], [action('A_PosAttack')]);
+  assert.ok(state.playerStats.health < 100);
+});
+
+test('autoaim clips precisely through narrow sector portals and shaped wall openings', () => {
+  const { state, monster } = room('ZombieMan', { distance: 200 });
+  const origin = { x: monster.x, y: monster.y, z: 36 };
+  const wall = { start: { x: -100, y: -64 }, end: { x: -100, y: 64 }, solid: true };
+  const direction = pitch => ({ x: Math.cos(pitch), y: 0, z: Math.sin(pitch) });
+  state.walls = [wall]; state.sectors = [];
+  assert.equal(monsterShotTarget(state, monster, origin, direction(monsterAimPitch(state, monster, origin, 0, 2048)), 2048), null);
+  wall.openings = [{ id: 'slit', points: [{ t: .4, z: 40 }, { t: .6, z: 40 }, { t: .6, z: 40.1 }, { t: .4, z: 40.1 }] }];
+  let pitch = monsterAimPitch(state, monster, origin, 0, 2048);
+  assert.ok(36 + Math.tan(pitch) * 100 > 40 && 36 + Math.tan(pitch) * 100 < 40.1);
+  assert.equal(monsterShotTarget(state, monster, origin, direction(pitch), 2048), state.player);
+  delete wall.openings;
+  state.player.z = 0;
+  state.sectors = [
+    { id: 'a', floorHeight: 0, ceilingHeight: 128, rings: [] },
+    { id: 'b', floorHeight: 40, ceilingHeight: 40.1, rings: [] },
+  ];
+  wall.right = { sectorId: 'a' }; wall.left = { sectorId: 'b' };
+  pitch = monsterAimPitch(state, monster, origin, 0, 2048);
+  assert.ok(36 + Math.tan(pitch) * 100 > 40 && 36 + Math.tan(pitch) * 100 < 40.1);
+  assert.equal(monsterShotTarget(state, monster, origin, direction(pitch), 2048), state.player);
+});
+
+test('shotgun pellets retain their initial aim after the intervening target dies', () => {
+  const { project, state, monster } = room('ZombieMan', { distance: 300 });
+  state.walls = []; state.sectors = [];
+  const blocker = { ...monster, id: 'blocker', x: -180, z: 35, height: 30, health: 1 };
+  state.entities.push(blocker);
+  state.randomSeed = 1234;
+  runActions(project, state, monster, project.actors[0], [action('A_SPosAttack')]);
+  assert.ok(blocker.health <= 0);
   assert.equal(state.playerStats.health, 100);
 });
 
@@ -149,6 +200,67 @@ test('a wounded monster retaliates at long range on its next chase decision', ()
   runActions(project, state, monster, actor, [action('A_Chase')]);
   assert.equal(monster.stateLabel, 'Missile');
   assert.equal(monster.justHit, false);
+});
+
+test('reaction time blocks missiles but not melee or pain retaliation, and missiles pause for one chase', () => {
+  const { project, state, monster } = room('ZombieMan', { distance: 300 });
+  const actor = project.actors[0];
+  actor.states.labels.Missile = actor.states.frames.length;
+  actor.states.frames.push(frame('TNT1', 'A', 1, [], 'Missile'));
+  state.walls = []; state.sectors = [];
+  monster.actorState = { ...actorStateOf(monster), reactionTime: 5 };
+  monster.justHit = true;
+  runActions(project, state, monster, actor, [action('A_Chase')]);
+  assert.equal(monster.stateLabel, 'Missile');
+  assert.equal(monster.actorState.reactionTime, 4);
+  monster.justHit = true;
+  runActions(project, state, monster, actor, [action('A_Chase')]);
+  assert.equal(monster.actorState.justAttacked, false);
+  assert.equal(monster.justHit, true);
+  actor.states.labels.Melee = actor.states.frames.length;
+  actor.states.frames.push(frame('TNT1', 'A', 1, [], 'Melee'));
+  monster.x = -20;
+  runActions(project, state, monster, actor, [action('A_Chase')]);
+  assert.equal(monster.stateLabel, 'Melee');
+  assert.equal(monster.actorState.reactionTime, 2);
+});
+
+test('A_Chase reads custom melee and missile labels in GZDoom order', () => {
+  const { project, state, monster } = room('Guard', { distance: 300 });
+  const actor = project.actors[0];
+  for (const label of ['CustomMelee', 'CustomMissile']) {
+    actor.states.labels[label] = actor.states.frames.length;
+    actor.states.frames.push(frame('TNT1', 'A', 1, [], label));
+  }
+  state.walls = []; state.sectors = [];
+  monster.justHit = true;
+  runActions(project, state, monster, actor, [{ name: 'A_Chase', args: ['CustomMelee', 'CustomMissile'] }]);
+  assert.equal(monster.stateLabel, 'CustomMissile');
+  monster.actorState.justAttacked = false; monster.x = -20;
+  runActions(project, state, monster, actor, [{ name: 'A_Chase', args: ['CustomMelee', 'CustomMissile'] }]);
+  assert.equal(monster.stateLabel, 'CustomMelee');
+});
+
+test('MISSILEMORE increases rather than reduces distant attack probability', () => {
+  const count = flags => {
+    const { project, state, monster } = room('Guard', { distance: 500 });
+    const actor = project.actors[0];
+    actor.states.labels.Missile = actor.states.frames.length;
+    actor.states.frames.push(frame('TNT1', 'A', 1, [], 'Missile'));
+    monster.actorFlags = flags;
+    state.walls = []; state.sectors = [];
+    state.randomSeed = 1234;
+    let attacks = 0;
+    for (let i = 0; i < 500; i++) {
+      monster.x = -500; monster.y = 0; actorStateOf(monster).justAttacked = false; monster.actorState.reactionTime = 0;
+      setActorState(project, monster, 'See', { restart: true });
+      runActions(project, state, monster, actor, [action('A_Chase')]);
+      if (monster.stateLabel === 'Missile') attacks++;
+    }
+    return attacks;
+  };
+  const normal = count({}), more = count({ MISSILEMORE: true }), evenMore = count({ MISSILEEVENMORE: true });
+  assert.ok(normal < more && more < evenMore, `${normal}, ${more}, ${evenMore}`);
 });
 
 test('A_SpidRefire stops firing at something it can no longer see', () => {

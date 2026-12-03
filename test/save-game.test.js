@@ -456,6 +456,10 @@ test('saving mid-fight with an imported actor table survives a reload', async ()
   // Run the actor clocks and the weapon machine so their runtime fields exist.
   for (let frame = 0; frame < 60; frame++) stepRuntime(project, state, 1 / 35, new Set(['Mouse0']));
   assert.ok(state.actorClock !== undefined && state.weaponSlot === 'pistol');
+  const imp = state.entities.find(entity => entity.id === 'imp1');
+  imp.actorState.threshold = 37;
+  imp.actorState.justAttacked = true;
+  imp.targetId = '$player';
   const identity = await gameSaveIdentity(project);
   const record = captureGameSave(project, state, identity);
   const text = JSON.stringify(record);
@@ -463,6 +467,10 @@ test('saving mid-fight with an imported actor table survives a reload', async ()
   assert.equal(text.includes('"weaponActor"'), false, 'the weapon machine is re-entered on load');
   const { runtime } = restoreGameSave(project, JSON.parse(text), identity);
   assert.equal(runtime.weaponSlot, 'pistol');
+  const restoredImp = runtime.entities.find(entity => entity.id === 'imp1');
+  assert.equal(restoredImp.actorState.threshold, 37);
+  assert.equal(restoredImp.actorState.justAttacked, true);
+  assert.equal(restoredImp.targetId, '$player');
   assert.ok(runtime.playerStats.bullets < 40, 'ammo spent before the save is kept');
   // The weapon state machine has to keep working after the load.
   const before = runtime.playerStats.bullets;

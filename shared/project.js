@@ -2080,6 +2080,10 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
       for (const key of ['health', 'speed', 'damage', 'painChance', 'radius', 'height', 'mass', 'reactionTime', 'fastSpeed']) {
         if (actor[key] !== undefined) number(actor[key], `Actor ${key}`, -1, 1e12);
       }
+      if (actor.defThreshold !== undefined) number(actor.defThreshold, 'Actor defThreshold', 0, 1000000);
+      for (const key of ['missileChanceMult', 'minMissileChance', 'maxTargetRange', 'meleeThreshold']) {
+        if (actor[key] !== undefined && actor[key] !== null) number(actor[key], `Actor ${key}`, 0, 1000000);
+      }
       object(actor.flags || {}, 'Actor flags');
       object(actor.sounds || {}, 'Actor sounds');
       object(actor.states, 'Actor states');

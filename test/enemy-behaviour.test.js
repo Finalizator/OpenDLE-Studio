@@ -163,7 +163,7 @@ test('damage from one monster makes the victim fight back instead of the player'
   hurtActor(project, state, guard, 5, rival);
   assert.equal(guard.targetId, 'rival', 'the guard now hunts the rival');
   hurtActor(project, state, guard, 5, state.player);
-  assert.equal(guard.targetId, '$player', 'a player hit wins the target back');
+  assert.equal(guard.targetId, 'rival', 'the threshold protects the current target');
   // A dead monster drops its target and stops blocking.
   guard.health = 1;
   guard.solid = true;
@@ -172,6 +172,66 @@ test('damage from one monster makes the victim fight back instead of the player'
   // gib state; going nine past zero is what a 10-damage hit on 1 health leaves.
   assert.equal(guard.health, -9);
   assert.equal(guard.solid, false);
+});
+
+test('retaliation threshold refreshes, expires on chase, and clears for a dead target', () => {
+  const { project, state } = room();
+  const guard = state.entities.find(entity => entity.id === 'guard');
+  const rival = { ...guard, id: 'rival', x: 260, health: 60 };
+  state.entities.push(rival);
+  const actor = actorOf(project, guard);
+  actor.defThreshold = 2;
+  hurtActor(project, state, guard, 1, rival);
+  runActions(project, state, guard, actor, [{ name: 'A_Chase', args: [] }]);
+  assert.equal(actorStateOf(guard).threshold, 1);
+  hurtActor(project, state, guard, 1, rival);
+  assert.equal(actorStateOf(guard).threshold, 2);
+  for (let i = 0; i < 2; i++) runActions(project, state, guard, actor, [{ name: 'A_Chase', args: [] }]);
+  hurtActor(project, state, guard, 1, state.player);
+  assert.equal(guard.targetId, '$player');
+  state.playerStats.health = 0;
+  runActions(project, state, guard, actor, [{ name: 'A_Chase', args: [] }]);
+  assert.equal(actorStateOf(guard).threshold, 0);
+});
+
+test('retaliation respects target-switch, infighting, friendship and shootability flags', () => {
+  const { project, state } = room();
+  const guard = state.entities.find(entity => entity.id === 'guard');
+  const rival = { ...guard, id: 'rival', x: 260, health: 60 };
+  state.entities.push(rival);
+  const cases = [
+    [{ QUICKTORETALIATE: true }, {}, '$player', 10, 'rival'],
+    [{ NOTARGETSWITCH: true }, {}, '$player', 0, '$player'],
+    [{ NOINFIGHTING: true }, {}, '$player', 0, '$player'],
+    [{ NOINFIGHTING: true, FORCEINFIGHTING: true }, {}, '$player', 0, 'rival'],
+    [{ NOINFIGHTSPECIES: true }, {}, '$player', 0, '$player'],
+    [{ FRIENDLY: true }, { FRIENDLY: true }, '$player', 0, '$player'],
+    [{}, { SHOOTABLE: false }, '$player', 0, '$player'],
+    [{}, { NEVERTARGET: true }, '$player', 0, '$player'],
+    [{}, { NOTARGET: true }, '$player', 0, '$player'],
+  ];
+  for (const [flags, sourceFlags, target, threshold, expected] of cases) {
+    guard.health = 60; guard.targetId = target; guard.actorFlags = flags;
+    rival.actorFlags = sourceFlags;
+    actorStateOf(guard).threshold = threshold;
+    hurtActor(project, state, guard, 1, rival);
+    assert.equal(guard.targetId, expected, JSON.stringify(flags) + JSON.stringify(sourceFlags));
+  }
+});
+
+test('actor imports preserve custom retaliation and missile-decision properties', () => {
+  const source = DECORATE.replace('ReactionTime 8', 'ReactionTime 8\n  DefThreshold 23\n  MissileChanceMult 0.125\n  MinMissileChance 160\n  MaxTargetRange 896\n  MeleeThreshold 196');
+  const imported = importActors({ sources: [{ name: 'threshold.dec', text: source }], warnings: [] });
+  const actor = imported.actors.find(actor => actor.name === 'Guard');
+  assert.deepEqual([actor.defThreshold, actor.missileChanceMult, actor.minMissileChance, actor.maxTargetRange, actor.meleeThreshold],
+    [23, .125, 160, 896, 196]);
+});
+
+test('imported monsters start with their reaction delay except on nightmare', () => {
+  const { project, state } = room();
+  assert.equal(actorStateOf(state.entities.find(entity => entity.id === 'guard')).reactionTime, 8);
+  const nightmare = createRuntime(project, { settings: { difficulty: 5 } });
+  assert.equal(actorStateOf(nightmare.entities.find(entity => entity.id === 'guard')).reactionTime, 0);
 });
 
 test('a monster takes the actor it is fighting as its target when it chases', () => {

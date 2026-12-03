@@ -2,7 +2,7 @@ import { sectorAt, entitySector, containsPoint } from './sectors.js';
 import { traceGrid, forEachCellAlong } from './trace-grid.js';
 import { volumeDistance } from './brush-trace.js';
 import { recordDamage } from './player-state.js';
-import { wallOpeningContains, wallOpeningCoversBody } from './wall-openings.js';
+import { wallOpeningContains, wallOpeningCoversBody, wallOpeningIntervals } from './wall-openings.js';
 
 /**
  * The id to sector map used by the traces below.
@@ -102,6 +102,72 @@ export function monsterShotTarget(state, shooter, origin, direction, range, canH
     if (hit !== null) { nearest = hit; target = candidate; }
   }
   return target;
+}
+
+/** Find the first shootable actor within the vertical aiming window of an unscattered shot. */
+export function monsterAimPitch(state, shooter, origin, angle, range, canHit = () => true) {
+  const dx = Math.cos(angle), dy = Math.sin(angle), limit = 35 * Math.PI / 180;
+  const candidates = [...state.entities.filter(entity => entity !== shooter && entity.type === 'enemy' && entity.health > 0 && canHit(entity)),
+    ...(state.playerStats.health > 0 ? [state.player] : [])];
+  const hits = [];
+  for (const candidate of candidates) {
+    const x = candidate.x - origin.x, y = candidate.y - origin.y;
+    const along = x * dx + y * dy, across = x * dy - y * dx;
+    const radius = candidate === state.player ? 16 : candidate.radius ?? 20;
+    if (Math.abs(across) >= radius) continue;
+    const distance = Math.max(1e-5, along - Math.sqrt(radius * radius - across * across));
+    if (along + radius <= 0 || distance >= range) continue;
+    hits.push({ candidate, distance });
+  }
+  if (!hits.length) return 0;
+  hits.sort((a, b) => a.distance - b.distance);
+  const walls = [], seen = new Set(), sectors = sectorMapOf(state);
+  const addWall = wall => {
+    if (seen.has(wall)) return;
+    seen.add(wall);
+    const sx = wall.end.x - wall.start.x, sy = wall.end.y - wall.start.y;
+    const cross = dx * sy - dy * sx;
+    if (Math.abs(cross) < 1e-9) return;
+    const qx = wall.start.x - origin.x, qy = wall.start.y - origin.y;
+    const distance = (qx * sy - qy * sx) / cross, t = (qx * dy - qy * dx) / cross;
+    if (distance > 1e-5 && distance < range && t >= 0 && t <= 1) walls.push({ wall, distance, t });
+  };
+  const grid = traceGrid(state);
+  if (origin.x >= grid.minX && origin.x <= grid.maxX && origin.y >= grid.minY && origin.y <= grid.maxY) {
+    forEachCellAlong(grid, origin.x, origin.y, dx, dy, range, cellWalls => {
+      for (const wall of cellWalls) addWall(wall);
+      return false;
+    });
+  } else {
+    for (const wall of state.walls) addWall(wall);
+  }
+  walls.sort((a, b) => a.distance - b.distance);
+  let windows = [[-limit, limit]], wallIndex = 0;
+  for (const { candidate, distance } of hits) {
+    while (wallIndex < walls.length && walls[wallIndex].distance < distance) {
+      const { wall, distance: wallDistance, t } = walls[wallIndex++];
+      const front = sectors.get(wall.right?.sectorId), back = sectors.get(wall.left?.sectorId);
+      if (!front && !back && !wall.solid) continue;
+      const openings = wallOpeningIntervals(wall.openings, t);
+      if (front && back) openings.push([Math.max(front.floorHeight, back.floorHeight), Math.min(front.ceilingHeight, back.ceilingHeight)]);
+      const allowed = openings.filter(([low, high]) => high > low)
+        .map(([low, high]) => [Math.atan2(low - origin.z, wallDistance), Math.atan2(high - origin.z, wallDistance)]);
+      windows = windows.flatMap(([low, high]) => allowed.map(([a, b]) => [Math.max(low, a), Math.min(high, b)])
+        .filter(([a, b]) => b > a));
+      if (!windows.length) return 0;
+    }
+    const bottom = floorAt(state, candidate), top = bottom + entityHeight(candidate);
+    const low = Math.atan2(bottom - origin.z, distance), high = Math.atan2(top - origin.z, distance);
+    for (const [a, b] of windows) {
+      const start = Math.max(a, low), end = Math.min(b, high);
+      if (end <= start) continue;
+      const pitch = (start + end) / 2, horizontal = Math.cos(pitch);
+      const direction = { x: dx * horizontal, y: dy * horizontal, z: Math.sin(pitch) };
+      const targetDistance = entityDistance(state, origin, direction, candidate, range, candidate === state.player ? 16 : candidate.radius ?? 20);
+      if (targetDistance !== null && geometryDistance(state, origin, direction, targetDistance + .01) >= targetDistance) return pitch;
+    }
+  }
+  return 0;
 }
 // Traces geometry in 3D so open portals do not behave like solid walls.
 export function geometryDistance(state, origin, direction, range, movement = false) {
@@ -367,7 +433,7 @@ export function enemyHitscan(state, entity, action, onDamage, canHit) {
   const origin = { x: entity.x, y: entity.y, z: floorAt(state, entity) + entityHeight(entity) / 2 + 8 };
   const dx = state.player.x - entity.x, dy = state.player.y - entity.y;
   const angle = Math.atan2(dy, dx);
-  const pitch = Math.atan2(floorAt(state, state.player) + 28 - origin.z, Math.hypot(dx, dy));
+  const pitch = monsterAimPitch(state, entity, origin, angle, action.range, canHit);
   for (let i = 0; i < (action.pellets ?? 1); i++) {
     // Doom's blur sphere: `P_LineAttack` fires a blurred target's attacker wide, which is what
     // makes the player hard to hit while the sphere runs.

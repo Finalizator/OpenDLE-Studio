@@ -1,7 +1,7 @@
 import { sectorAt } from './sectors.js';
 import { damagePlayer, floorAt, canSeePlayer, canSeeTarget, randomDamage, enemyHitscan, moveEnemy, geometryDistance,
   entityDistance, entityHeight, projectileSource, canHearPlayer, checkMeleeRange, sightEyeHeight, SIGHT_RANGE,
-  monsterShotTarget } from './combat.js';
+  monsterShotTarget, monsterAimPitch } from './combat.js';
 import { actorIndex, actorForThing, isBossBrainActor, NATIVE_EFFECT_ACTORS, dropItemNumber } from './actors.js';
 import { actorProjectileClips, actorEffectClip, setSpriteState, spriteFrameId, applyActorSpriteStates } from './sprite-animation.js';
 import { morphEntity, unmorphEntity, morphTarget } from './morph.js';
@@ -935,6 +935,25 @@ export function actorShootable(project, entity) {
   return actorFlag(actor, 'SHOOTABLE', entity);
 }
 
+function mayRetaliate(project, state, entity, actor, source, runtime) {
+  if (!source || source === entity) return false;
+  const player = source === state.player;
+  const sourceActor = player ? null : actorOf(project, source);
+  const friendly = actorFlag(actor, 'FRIENDLY', entity);
+  const sourceFriendly = player || actorFlag(sourceActor, 'FRIENDLY', source);
+  const hostile = friendly !== sourceFriendly;
+  if (!player && (!actorShootable(project, source) || actorFlag(sourceActor, 'NEVERTARGET', source) ||
+      (actorFlag(sourceActor, 'NOTARGET', source) && !hostile))) return false;
+  if (entity.targetId && actorFlag(actor, 'NOTARGETSWITCH', entity)) return false;
+  if (runtime.threshold > 0 && !actorFlag(actor, 'QUICKTORETALIATE', entity)) return false;
+  if (friendly && sourceFriendly) return false;
+  if (player && actorFlag(actor, 'NOHATEPLAYERS', entity)) return false;
+  if (!player && !hostile && actorFlag(actor, 'NOINFIGHTING', entity) && !actorFlag(actor, 'FORCEINFIGHTING', entity)) return false;
+  if (!player && actorFlag(actor, 'NOINFIGHTSPECIES', entity) && actor && sourceActor &&
+      String(actor.species || actor.name).toLowerCase() === String(sourceActor.species || sourceActor.name).toLowerCase()) return false;
+  return true;
+}
+
 /**
  * Applies damage the way Doom does: health, the pain roll, and — when a monster
  * hurt another monster — a target switch, which is what makes infighting happen.
@@ -1035,12 +1054,6 @@ export function hurtActor(project, state, entity, amount, source = null, damageT
   // Doom never clamps a corpse's health: `health < -SpawnHealth()` is exactly what makes a body
   // gib, so a shotgun that does 60 to a 20-health Zombieman has to leave it at -40.
   entity.health -= amount;
-  if (source && source !== state.player && source !== entity && !actorFlag(actor, 'NOINFIGHTING', entity)) {
-    // A monster remembers who shot it, so it fights back against its own kind.
-    entity.targetId = source.id;
-  } else if (source === state.player) {
-    entity.targetId = '$player';
-  }
   if (entity.health <= 0) {
     // The Death state runs from stepActors; the body stops blocking immediately.
     entity.solid = false;
@@ -1049,7 +1062,13 @@ export function hurtActor(project, state, entity, amount, source = null, damageT
     dropItems(project, state, entity, actor);
     return true;
   }
-  if (actor) actorStateOf(entity).reactionTime = 0;
+  const runtime = actorStateOf(entity);
+  runtime.reactionTime = 0;
+  const sourceId = source === state.player ? '$player' : source?.id;
+  if (sourceId && source !== entity && (sourceId === entity.targetId || mayRetaliate(project, state, entity, actor, source, runtime))) {
+    entity.targetId = sourceId;
+    runtime.threshold = actor?.defThreshold ?? 100;
+  }
   const typeChance = damageType ? (actor?.painChances?.[damageType] ?? actor?.painChances?.[String(damageType).toLowerCase()]) : undefined;
   const chance = Math.max(0, Math.min(256, typeChance ?? actor?.painChance ?? 0));
   const pain = chance > 0 && !actorFlag(actor, 'NOPAIN', entity) && randomDamage(state, 1, 256) <= chance;
@@ -1079,18 +1098,21 @@ function damageMeleeTarget(ctx, damage, diceSides) {
 }
 
 /** A monster's hitscan attack: aim at its target, roll damage, let walls stop it. */
-function monsterHitscan(ctx, damage, diceSides, spread = 0) {
+function monsterAim(ctx) {
   const { state, entity } = ctx;
-  if (entity.health <= 0) return;
   const target = targetPosition(state, entity);
   const origin = { x: entity.x, y: entity.y, z: floorAt(state, entity) + entityHeight(entity) / 2 + 8 };
   const aim = Math.atan2(target.y - entity.y, target.x - entity.x);
   const reach = 2048;
+  const pitch = monsterAimPitch(state, entity, origin, aim, reach, candidate => actorShootable(ctx.project, candidate));
+  return { origin, aim, pitch, reach };
+}
+
+function monsterHitscan(ctx, damage, diceSides, spread = 0, aiming = null) {
+  const { state, entity } = ctx;
+  if (entity.health <= 0) return;
+  const { origin, aim, pitch, reach } = aiming || monsterAim(ctx);
   const offset = spread ? (randomDamage(state, 1, 256) - randomDamage(state, 1, 256)) * spread / 256 * Math.PI / 180 : 0;
-  // Approximate GZDoom's autoaim by aiming at the target's middle; partial openings and a nearer
-  // actor at a different height can require a different slope.
-  const middle = floorAt(state, target) + (entityHeight(target) || 56) / 2;
-  const pitch = Math.atan2(middle - origin.z, Math.max(1e-6, Math.hypot(target.x - entity.x, target.y - entity.y)));
   const direction = { x: Math.cos(aim + offset) * Math.cos(pitch), y: Math.sin(aim + offset) * Math.cos(pitch), z: Math.sin(pitch) };
   const amount = randomDamage(state, damage, diceSides);
   const hit = monsterShotTarget(state, entity, origin, direction, reach, candidate => actorShootable(ctx.project, candidate));
@@ -1199,7 +1221,8 @@ export const ACTIONS = {
     const maxSeed = numArg(ctx, 2, 0);
     const fov = numArg(ctx, 4, 0) || 180;
     if (!canSeePlayer(state, entity, maxSeed > 0 ? maxSeed : SIGHT_RANGE, fov)) return;
-    if (minSeed > 0 && targetDistance(state, entity) <= minSeed) return;
+    if (minSeed > 0 && Math.hypot(state.player.x - entity.x, state.player.y - entity.y) <= minSeed) return;
+    setActorTarget(entity, state.player);
     saySound(state, actor.sounds?.see, entity);
     setActorState(ctx.project, entity, arg(ctx, 5) || 'See');
   },
@@ -1209,18 +1232,22 @@ export const ACTIONS = {
     // A charging Lost Soul is flown by `advanceSkullfly`, not walked by its AI.
     if (entity.skullfly) return;
     const runtime = actorStateOf(entity);
+    if (runtime.threshold > 0) {
+      const current = entity.targetId === '$player' ? state.playerStats : state.entities.find(item => item.id === entity.targetId);
+      runtime.threshold = current && current.health > 0 ? runtime.threshold - 1 : 0;
+    }
+    if (runtime.reactionTime > 0) runtime.reactionTime--;
     // Doom's chase ticks move the monster, then decide whether it may attack.
     const speed = (entity.actorSpeed || actor.speed || 8) * TIC_RATE * (ctx.fast || state.settings?.fastMonsters ? 2 : 1);
     moveEnemy(state, entity, speed, 1 / TIC_RATE, targetPosition(state, entity));
     if (randomDamage(state, 1, 256) < 4) saySound(state, actor.sounds?.active, entity);
-    if (runtime.reactionTime > 0) { runtime.reactionTime--; return; }
-    const missileLabel = arg(ctx, 0) || 'Missile';
-    const meleeLabel = arg(ctx, 1) || 'Melee';
+    if (runtime.justAttacked) { runtime.justAttacked = false; return; }
+    const meleeLabel = arg(ctx, 0) || 'Melee';
+    const missileLabel = arg(ctx, 1) || 'Missile';
     const target = targetPosition(state, entity);
     const distance = Math.hypot(target.x - entity.x, target.y - entity.y);
     if (meleeable(state, entity, actor)) {
       if (setActorState(ctx.project, entity, meleeLabel)) {
-        runtime.reactionTime = actor.reactionTime || 8;
         return;
       }
     }
@@ -1231,27 +1258,28 @@ export const ACTIONS = {
     if (!canSeeTarget(state, entity, target, SIGHT_RANGE)) return;
     if (entity.justHit) {
       entity.justHit = false;
-      if (setActorState(ctx.project, entity, missileLabel)) runtime.reactionTime = actor.reactionTime || 8;
+      if (setActorState(ctx.project, entity, missileLabel)) runtime.justAttacked = true;
       return;
     }
+    if (runtime.reactionTime > 0) return;
     // P_CheckMissileRange: "no melee attack, so fire more" — the 128 is subtracted only from a
     // monster that cannot punch, and subtracting it from all of them let every ranged-only type
     // (Zombieman, chaingunner, arachnotron, mancubus) open fire from twice the distance Doom allows.
-    let reach = Math.max(0, distance - 64);
-    if (labelIndex(actor, meleeLabel) === null) reach = Math.max(0, reach - 128);
-    if (actorFlag(actor, 'MISSILEMORE', entity)) reach += 100;
-    if (actorFlag(actor, 'MISSILEEVENMORE', entity)) reach += 200;
-    // The Archvile, Revenant, Cyberdemon, Spider and Lost Soul adjust the same distance: the
-    // Archvile refuses anything past 896 units, the Revenant halves it beyond its fist range, and
-    // the three heavy shooters halve it always.
+    let reach = distance - 64;
+    const hasMelee = labelIndex(actor, meleeLabel) !== null;
+    if (!hasMelee) reach -= 128;
+    // Older actor tables lack the GZDoom properties; preserve the classic defaults for them.
     const kind = String(entity.actorName || actor.name || '').toLowerCase();
-    if (kind.includes('archvile')) { if (reach > 14 * 64) return; }
-    else if (kind.includes('revenant')) { if (reach < 196) return; reach /= 2; }
-    if (kind.includes('cyberdemon') || kind.includes('spider') || kind.includes('lost')) reach /= 2;
-    if (reach > 200) reach = 200;
-    if (kind.includes('cyberdemon') && reach > 160) reach = 160;
-    if (randomDamage(state, 1, 256) < reach) return;
-    if (setActorState(ctx.project, entity, missileLabel)) runtime.reactionTime = actor.reactionTime || 8;
+    const maxRange = actor.maxTargetRange ?? (kind.includes('archvile') ? 896 : 0);
+    const meleeThreshold = actor.meleeThreshold ?? (kind.includes('revenant') ? 196 : 0);
+    if ((maxRange > 0 && reach > maxRange) || (hasMelee && reach < meleeThreshold)) return;
+    const more = actorFlag(actor, 'MISSILEMORE', entity), evenMore = actorFlag(actor, 'MISSILEEVENMORE', entity);
+    const classicMult = /revenant|cyberdemon|spider|lostsoul/.test(kind) ? .5 : 1;
+    const multiplier = actor.missileChanceMult ?? (more && evenMore ? .0625 : evenMore ? .125 : more ? .5 : classicMult);
+    reach *= multiplier;
+    const minChance = actor.minMissileChance ?? (kind.includes('cyberdemon') ? 160 : 200);
+    if (randomDamage(state, 1, 256) - 1 < Math.min(Math.trunc(reach), minChance)) return;
+    if (setActorState(ctx.project, entity, missileLabel)) runtime.justAttacked = true;
   },
   A_Wander(ctx) {
     const { state, entity, actor } = ctx;
@@ -1544,7 +1572,9 @@ export const ACTIONS = {
     saySound(ctx.state, 'DSPISTOL', ctx.entity, 90);
   },
   A_SPosAttack(ctx) {
-    for (let pellet = 0; pellet < 3; pellet++) monsterHitscan(ctx, 3, 5, 22.5);
+    if (ctx.entity.health <= 0) return;
+    const aim = monsterAim(ctx);
+    for (let pellet = 0; pellet < 3; pellet++) monsterHitscan(ctx, 3, 5, 22.5, aim);
     saySound(ctx.state, 'DSSHOTGN', ctx.entity, 90);
   },
   // GZDoom renamed the Spider Mastermind's attack and its states call the new name: the old one
@@ -2581,7 +2611,7 @@ export function stepThingGravity(project, state, dt, { levelGravity = SV_GRAVITY
  * collision size and speed come from the actor definition, so a monster behaves
  * like the game defines even when no scripted rule ever touched it.
  */
-export function initialiseActorEntities(project, entities) {
+export function initialiseActorEntities(project, entities, { instantReaction = false } = {}) {
   if (!project.actors?.length) return entities;
   const index = projectActorIndex(project);
   for (const entity of entities) {
@@ -2599,6 +2629,8 @@ export function initialiseActorEntities(project, entities) {
     if (!actor) continue;
     entity.actorId = actor.id;
     entity.actorName = actor.name;
+    if (!entity.actorState) actorStateOf(entity).reactionTime =
+      instantReaction || actorFlag(actor, 'ALWAYSFAST', entity) ? 0 : actor.reactionTime ?? 8;
     // `MF_FLOAT` is what makes a Cacodemon or a Lost Soul fly: the movement path reads this
     // rather than the actor table, which combat.js cannot import without a cycle.
     entity.floating = actorFlag(actor, 'FLOAT', entity);
