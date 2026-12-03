@@ -267,11 +267,13 @@ test('imported monsters start with their reaction delay except on nightmare', ()
 test('a monster takes the actor it is fighting as its target when it chases', () => {
   const { project, state } = room();
   const guard = state.entities.find(entity => entity.id === 'guard');
-  const rival = { id: 'rival', type: 'enemy', name: 'Rival', x: 260, y: 0, elevation: 0, angle: 180, health: 60,
+  const rival = { id: 'rival', type: 'enemy', name: 'Rival', x: 340, y: 0, elevation: 0, angle: 180, health: 60,
     actorName: guard.actorName };
   state.entities.push(rival);
   setActorState(project, guard, 'See');
   hurtActor(project, state, guard, 1, rival);
+  guard.justHit = false;
+  actorStateOf(guard).reactionTime = 100;
   const startX = guard.x;
   for (let tic = 0; tic < 30; tic++) actorTic(project, state, guard);
   assert.ok(guard.x > startX, 'the guard walked towards its rival, not the player');

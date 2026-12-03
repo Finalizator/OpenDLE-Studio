@@ -53,13 +53,13 @@ test('the Mancubus throws two shots per attack, fanned by FATSPREAD', { skip }, 
   const { project, state, monster, actor } = room('Fatso');
   monster.targetId = '$player';
   monster.angle = 180;
-  for (const [name, expected] of [['A_FatAttack1', [11.25, 22.5]], ['A_FatAttack2', [-11.25, -22.5]],
+  for (const [name, expected] of [['A_FatAttack1', [0, 11.25]], ['A_FatAttack2', [0, -11.25]],
     ['A_FatAttack3', [-5.625, 5.625]]]) {
     state.projectiles.length = 0;
     ACTIONS[name](ctxFor(project, state, monster, actor));
     assert.equal(state.projectiles.length, 2, `${name} throws Doom's two FatShots`);
-    // The angle is a rotation of the Mancubus's own facing, which `A_FaceTarget` has just set.
-    const facing = monster.angle * Math.PI / 180;
+    // SpawnMissile aims at the target independently of the Mancubus's facing.
+    const facing = Math.atan2(state.player.y - monster.y, state.player.x - monster.x);
     const offsets = state.projectiles.map(shot => {
       const delta = Math.atan2(shot.dy, shot.dx) - facing;
       return Math.atan2(Math.sin(delta), Math.cos(delta)) * 180 / Math.PI;
@@ -179,10 +179,10 @@ test('the Archvile fire tracks the player and bursts on them', { skip }, () => {
   state.player.y += 64;
   run(project, state, 2);
   assert.equal(Math.round(monster.vileFire.y), Math.round(state.player.y));
-  // 20 straight down the line of sight, then 70 in a 70-unit radius at 24 units from the player.
+  // The blast is 24 units away, less the player's 16-unit radius.
   const before = state.playerStats.health;
   ACTIONS.A_VileAttack(ctxFor(project, state, monster, actor));
-  assert.equal(before - state.playerStats.health, 66, '20 direct plus 46 of blast');
+  assert.equal(before - state.playerStats.health, 82, '20 direct plus 62 of blast');
   assert.equal(monster.vileFire, null, 'the flame is spent');
 });
 

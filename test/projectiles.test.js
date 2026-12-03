@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createProject } from '../shared/project.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
 import { importActors } from '../shared/actors.js';
+import { homeMissile } from '../shared/actor-runtime.js';
 
 const SOURCE = `
 class TestSteam : Actor
@@ -180,6 +181,21 @@ test('A_Tracer homes a seeking missile onto its target', () => {
   const after = Math.atan2(live.dy, live.dx);
   assert.ok(after > before, `the tracer turned toward the target (${before.toFixed(3)} -> ${after.toFixed(3)})`);
   assert.ok(state.impacts.some(effect => effect.clipId === 'clip_actor_actor_bulletpuff_effect'), 'and left smoke');
+});
+
+test('tracer steering uses missile height for short targets and preserves horizontal speed', () => {
+  const { project, state, enemy } = fixture();
+  const target = { ...enemy('short', 300, 200), z: 30, height: 20 };
+  state.entities.push(target);
+  const missile = { actorId: 'actor_testtracer', tracerId: target.id, x: 0, y: 0, z: 40,
+    dx: .8, dy: 0, dz: 0, speed: 350 };
+  homeMissile(project, state, missile, { everyTics: 1 });
+  assert.ok(Math.abs(Math.hypot(missile.dx, missile.dy) - 1) < 1e-10);
+  assert.ok(Math.abs(missile.dz + .0125) < 1e-10, 'missile descends toward the source-defined aim point');
+  missile.tracerId = null;
+  const before = [missile.dx, missile.dy, missile.dz];
+  homeMissile(project, state, missile, { everyTics: 1 });
+  assert.deepEqual([missile.dx, missile.dy, missile.dz], before, 'a missile with no tracer does not seek the player');
 });
 
 test('A_BFGSpray sweeps its cone and damages what the rays reach', () => {

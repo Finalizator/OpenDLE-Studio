@@ -1345,7 +1345,11 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
   advanceProjectiles(state, dt, projectile => runProjectileDeath(project, state, projectile),
     (entity, amount, source, damageType) => hurtActor(project, state, entity, amount, source, damageType),
     (entity, source) => canProjectileHurt(project, state, entity, source),
-    entity => entity === state.player || actorShootable(project, entity) || actorFlag(actorOf(project, entity), 'SOLID', entity));
+    entity => {
+      if (entity === state.player) return true;
+      const actor = actorOf(project, entity);
+      return (entity.type === 'enemy' && actorShootable(project, entity)) || actorFlag(actor, 'SOLID', entity);
+    });
   stage('projectiles');
   applySectorDamage(state, dt);
   activateWallTriggers(state);

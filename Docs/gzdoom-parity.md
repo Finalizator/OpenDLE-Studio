@@ -156,10 +156,10 @@ missing features were in *how* an answered action behaved. Each row is a test in
 | monster | what was missing |
 | --- | --- |
 | Archvile | `A_VileChase` was `A_Chase`: no corpse ever stood up, and the Heal state was unreachable. `P_CheckForResurrection` is implemented now — a body in reach whose class has a Raise state returns at full health, blocking again through a rebuilt collider, and the Archvile spends Heal doing it |
-| Archvile | `A_VileStart` and `A_VileTarget` were empty stubs and `A_VileAttack` was a plain 20-damage hitscan. The flame is dropped on the target, follows the player while the Archvile holds sight, and bursts for 20 direct plus 70 in a 70-unit radius — 66 damage at the 24 units Doom places it |
-| Mancubus | one shot per attack instead of two, with no `FATSPREAD` fan: every volley did half damage |
-| Lost Soul | `A_SkullAttack` wrote an `entity.charge` that nothing read, so the lunge was silent. It is a real flight at `DEFSKULLSPEED` (20 units a tic) that slams for `3 * (1..8)` on contact |
-| Pain Elemental | the spit appeared at the Elemental's own centre with no target and no charge. It spawns `4 + (r1+r2)*1.5` ahead, is sent at the player and charges on the tic it appears, with Doom's ceiling check and 21-skull limit |
+| Archvile | `A_VileStart` and `A_VileTarget` were empty stubs and `A_VileAttack` was a plain 20-damage hitscan. The flame follows its original target while the Archvile holds sight; the attack damages its current target and, when a flame exists, bursts for 70 in a 70-unit radius |
+| Mancubus | one shot per attack instead of two: each missile is aimed at the target, and the source's `FATSPREAD` rotations fan the appropriate shots |
+| Lost Soul | `A_SkullAttack` wrote an `entity.charge` that nothing read. It now charges at `DEFSKULLSPEED` (20 units a tic), aims at the target's middle and checks vertical overlap before slamming |
+| Pain Elemental | the spit appeared at the Elemental's own centre with no target and no charge. It spawns `4 + (r1+r2)*1.5` ahead, inherits the target and friendliness, and charges on the tic it appears. An explicit limit is respected; the optional GZDoom compatibility limit is not modeled |
 | Cyberdemon, Spider Mastermind | `+NORADIUSDMG` was ignored, so a rocket at their feet hurt them |
 | Zombieman, Shotgun Guy, Chaingunner, Imp, Wolfenstein SS | health was clamped at zero, so `XDeath` could never be chosen and nothing ever gibbed |
 | Cacodemon | `A_SetFloorClip`/`A_UnSetFloorClip` unanswered |
@@ -171,7 +171,9 @@ decrements it or clears it when the target dies. Target switching respects the s
 `NOINFIGHTING`, `FORCEINFIGHTING`, `NOHATEPLAYERS` and friendly flags. Missile decisions use
 the imported range, probability and reaction properties, including the deprecated missile-more
 flags; nightmare starts with instant reactions. `A_Chase` reads custom melee and missile labels
-in GZDoom order and pauses for a chase after a missile attack.
+in GZDoom order, checks attacks before moving, waits for its movement count before ordinary
+missile decisions, and pauses for a chase after a missile attack. Movement uses the actor's
+radius and height when checking walls and other monsters.
 
 Monster hitscan autoaim selects a nearby shootable enemy or player within the vertical aiming
 window and clips the window against sector portals and shaped wall apertures. Shotgun pellets
@@ -182,15 +184,20 @@ targets perturb monster aim; `SEEINVISIBLE` suppresses this unless `SHADOWAIM` i
 Monster retaliation honors imported infighting groups and can recover a previous living enemy.
 Friendly monsters can acquire hostile monsters and avoid normal shots through allies. Projectile
 groups, inherited species and friendship determine whether a direct missile hit damages a monster;
-an immune solid target still stops the missile. Seeking missiles track the shooter's actual target.
+an immune solid target still stops the missile. Revenant missiles launch from the raised source,
+track the shooter's actual target and retain their horizontal speed while steering. Shootable
+decoration actors are promoted to live actors on import or when an older level is loaded.
 
 The source comparison is not proof of complete monster parity. Friendly target search and
 friendly-fire avoidance approximate GZDoom; master/minion relationships, level and TID hate rules,
 and several special flags are not fully reproduced. Autoaim does not clip its aiming window
-around partially blocking brushes, terrain or 3D floors, and projectile and hitscan collision only
-consider enemy actors and the player, not every shootable object. Shadow-blocking actors and
+around partially blocking brushes, terrain or 3D floors; shootable pickups and other non-decoration
+objects are not all represented as combat actors. Shadow-blocking actors and
 custom shadow penalty factors are not modeled. Random streams, movement and chase decisions still
-differ from GZDoom, so tic-for-tic behavior is not guaranteed.
+differ from GZDoom, so tic-for-tic behavior is not guaranteed. Imported monsters with generated
+editable enemy rules use those rules for looking, chasing and attack decisions instead of native
+`A_Chase`; the native chase timing improvements do not automatically apply to those rules.
+Missile spawn collision checks and the Revenant's extra initial horizontal step are also missing.
 
 The classic hitscan actions use the source's damage dice and horizontal spread, and shootable
 living monsters intercept shots. Melee attacks damage their target directly, require line of sight,

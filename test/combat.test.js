@@ -220,6 +220,23 @@ test('enemy movement honors blocking flags on open portals and keeps its radius 
   for (let i = 0; i < 5; i++) moveEnemy(state, entity, 80, .05);
   assert.ok(Math.hypot(entity.x + 50, entity.y - 10) >= 16, 'cannot clip around a wall endpoint');
 });
+
+test('enemy movement uses actor radius and height for walls and other monsters', () => {
+  const { state } = weapons(), actor = state.entities.find(item => item.id === 'enemy');
+  state.sectors = [];
+  state.walls = [{ start: { x: 0, y: -200 }, end: { x: 0, y: 200 }, solid: true }];
+  Object.assign(actor, { x: -40, y: 0, z: 0, radius: 32, height: 80 });
+  Object.assign(state.player, { x: 200, y: 0, z: 0 });
+  moveEnemy(state, actor, 350, 1 / 35);
+  assert.ok(actor.x <= -32, `wide monster crossed the wall (x=${actor.x})`);
+  state.walls = [];
+  actor.x = 0; actor.y = 0; actor.radius = 20;
+  state.enemyMoves.clear();
+  const other = { ...enemy('overhead', 30), z: 100, radius: 20, height: 56 };
+  state.entities.push(other);
+  moveEnemy(state, actor, 350, 1 / 35);
+  assert.ok(actor.x > 0, 'a monster above does not block horizontal movement');
+});
 test('imp projectile attacks damage player after travel rather than instantly', () => {
   const source = createProject(); source.map.entities.push(enemy('imp', 0, 0, 3001));
   const project = installEngineScripts(source), state = createRuntime(project);

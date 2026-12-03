@@ -335,7 +335,7 @@ function actorRoleOf(actor, byName) {
   const chain = [], flags = {};
   for (let current = actor, depth = 0; current && depth < 12; depth++) {
     chain.push(current);
-    for (const [flag, on] of Object.entries(current.flags || {})) if (on) flags[flag] = true;
+    for (const [flag, on] of Object.entries(current.flags || {})) if (!(flag in flags)) flags[flag] = Boolean(on);
     current = current.parent ? byName.get(String(current.parent).toLowerCase()) || null : null;
   }
   const names = new Set(chain.map(item => String(item.name).toLowerCase()));
@@ -354,6 +354,7 @@ function actorRoleOf(actor, byName) {
   // no cubes, no monsters out of them and no way to end. Their states say what they are.
   if (isBossBrainActor(actor)) return 'enemy';
   if (names.has('inventory') || names.has('pickup') || names.has('custominventory')) return 'pickup';
+  if (flags.SHOOTABLE) return 'enemy';
   return 'decoration';
 }
 

@@ -391,7 +391,6 @@ const hasInventory = (project, runtime, item, amount) => {
   return amount > 0 ? held >= amount : held >= (inventoryMaxAmount(project, item) ?? 1);
 };
 
-const clampUnit = value => Math.max(-1, Math.min(1, value));
 const wrapRadians = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
 
 /** Who a spray or explosion counts as the shooter: a missile's owner, else the player. */
@@ -407,7 +406,8 @@ function sprayOrigin(state, entity) {
 
 /** The thing a seeking missile is locked onto. */
 function tracerTarget(state, entity) {
-  if (entity?.tracerId === '$player' || (!entity?.tracerId && entity?.type !== 'player')) return state.player;
+  if (entity?.tracerId === '$player') return state.player;
+  if (!entity?.tracerId) return null;
   return state.entities.find(candidate => candidate.id === entity?.tracerId) || null;
 }
 
@@ -417,7 +417,7 @@ function tracerTarget(state, entity) {
  * tic, so a revenant tracer curves in instead of snapping onto the target.
  */
 function tracerStep(ctx, turn) {
-  const { state, entity } = ctx;
+  const { project, state, entity } = ctx;
   if (!entity || !(entity.speed > 0)) return;
   const target = tracerTarget(state, entity);
   if (!target) return;
@@ -438,15 +438,14 @@ function tracerStep(ctx, turn) {
   }
   const horizontal = Math.max(1, Math.hypot(target.x - entity.x, target.y - entity.y));
   const height = target.height ?? 56;
-  const aimZ = floorAt(state, target) + (height >= 56 ? 40 : height * 2 / 3);
+  const missileHeight = projectileActor(project, entity)?.height ?? entity.height ?? 56;
+  const aimZ = floorAt(state, target) + (height >= 56 ? 40 : missileHeight * 2 / 3);
   const slope = (aimZ - entity.z) / Math.max(1, horizontal / Math.max(.001, perTic));
   let climb = entity.dz * perTic;
   climb += slope < climb ? -0.125 : 0.125;
-  const pitch = Math.atan2(climb, perTic);
-  const ring = Math.cos(pitch);
-  entity.dx = Math.cos(heading) * ring;
-  entity.dy = Math.sin(heading) * ring;
-  entity.dz = clampUnit(Math.sin(pitch));
+  entity.dx = Math.cos(heading);
+  entity.dy = Math.sin(heading);
+  entity.dz = climb / perTic;
   entity.angle = heading * 180 / Math.PI;
 }
 
@@ -677,6 +676,16 @@ export function installActorProjectileSprites(project) {
   }
 }
 
+function blastDistance(state, origin, target, oldRadius) {
+  const horizontal = Math.max(Math.abs(target.x - origin.x), Math.abs(target.y - origin.y));
+  const radius = target === state.player ? 16 : target.radius ?? 20;
+  const edge = Math.max(0, horizontal - radius);
+  if (oldRadius) return edge;
+  const bottom = floorAt(state, target), top = bottom + entityHeight(target), z = floorAt(state, origin);
+  const vertical = z < bottom ? bottom - z : z >= top ? z - top : 0;
+  return Math.hypot(edge, vertical);
+}
+
 /**
  * A blast at a point, for an `A_Explode` frame or a rule's `explodeArea` action.
  *
@@ -684,9 +693,12 @@ export function installActorProjectileSprites(project) {
  * between them shelters the thing behind it.
  */
 export function explodeAt(project, state, entity, damage = 128, radius = 128, damageType = null) {
-  const falloff = distance => Math.max(0, Math.round(damage * (1 - distance / radius)));
+  if (!(radius > 0)) return;
+  const oldRadius = actorFlag(actorOf(project, entity), 'OLDRADIUSDMG', entity);
+  const distanceTo = target => blastDistance(state, entity, target, oldRadius);
+  const falloff = distance => Math.max(0, Math.trunc(damage * (1 - distance / radius)));
   const reaches = target => canSeeTarget(state, entity, target, Infinity);
-  const playerDistance = Math.hypot(state.player.x - entity.x, state.player.y - entity.y);
+  const playerDistance = distanceTo(state.player);
   if (playerDistance < radius && reaches(state.player)) damagePlayer(state, falloff(playerDistance));
   for (const other of state.entities) {
     if (other === entity || other.type !== 'enemy' || other.health <= 0) continue;
@@ -694,7 +706,7 @@ export function explodeAt(project, state, entity, damage = 128, radius = 128, da
     // beside one does nothing at all. Without it a rocket at their feet killed them, which is the
     // one thing Doom deliberately makes impossible.
     if (actorFlag(actorOf(project, other), 'NORADIUSDMG', other)) continue;
-    const distance = Math.hypot(other.x - entity.x, other.y - entity.y);
+    const distance = distanceTo(other);
     if (!(distance < radius) || !reaches(other)) continue;
     const amount = falloff(distance);
     hurtActor(project, state, other, amount, blastSource(state, entity), damageType);
@@ -811,27 +823,31 @@ export function bfgSpray(project, state, entity, { spray: sprayType = 'BFGExtra'
 export function homeMissile(project, state, missile, { turn = 16.875, everyTics = 4 } = {}) {
   if (everyTics > 1 && (Math.round((state.time || 0) * TIC_RATE) % everyTics)) return false;
   spawnEffect(project, state, 'BulletPuff', { x: missile.x, y: missile.y, z: missile.z });
-  spawnEffect(project, state, 'RevenantTracerSmoke', { x: missile.x, y: missile.y, z: missile.z, vz: 1 });
+  spawnEffect(project, state, 'RevenantTracerSmoke', {
+    x: missile.x - missile.dx * missile.speed / TIC_RATE,
+    y: missile.y - missile.dy * missile.speed / TIC_RATE, z: missile.z, vz: 1 });
   return tracerStep({ project, state, entity: missile }, turn);
 }
 
 /**
- * One Mancubus attack: two FatShots thrown `spread` steps off the aim.
- *
- * The angle is a rotation of the *shooter's* facing, not the aim line, exactly as GZDoom's
- * `Angle += FATSPREAD; SpawnMissile(...)` reads.
+ * One Mancubus attack: spawn each missile at the target, then turn the specified shots.
  */
 function mancubusVolley(ctx, first, second) {
   const { project, state, entity } = ctx;
-  const spread = 90 / 8;                       // FATSPREAD, in degrees
+  const spread = 90 / 8;
   for (const offset of [first, second]) {
-    const angle = ((entity.angle || 0) + spread * offset) * Math.PI / 180;
-    spawnActorProjectile(project, state, entity, actorMissile(ctx, 'FatShot'), { angle });
+    spawnActorProjectile(project, state, entity, actorMissile(ctx, 'FatShot'));
+    if (offset) {
+      const missile = state.projectiles.at(-1);
+      const angle = Math.atan2(missile.dy, missile.dx) + spread * offset * Math.PI / 180;
+      missile.dx = Math.cos(angle);
+      missile.dy = Math.sin(angle);
+    }
   }
 }
 
 /** Spawns a projectile actor owned by an enemy, aimed at its target. */
-export function spawnActorProjectile(project, state, owner, projectileName, { speed = 0, damage = null, angle = null } = {}) {
+export function spawnActorProjectile(project, state, owner, projectileName, { speed = 0, damage = null, angle = null, sourceHeightOffset = 0, seekTarget = false } = {}) {
   const aim = actorTarget(state, owner);
   const index = projectilesByName(project);
   const actor = index.byName.get(String(projectileName).toLowerCase()) ||
@@ -840,7 +856,7 @@ export function spawnActorProjectile(project, state, owner, projectileName, { sp
   const missileSpeed = speed || actor?.speed || 10;
   const damageValue = damage ?? actor?.damage ?? 0;
   const radians = (angle ?? Math.atan2(aim.y - owner.y, aim.x - owner.x)) + shadowOffset(project, state, owner, aim, 22.5);
-  const originZ = floorAt(state, owner) + 32;
+  const originZ = floorAt(state, owner) + sourceHeightOffset + 32;
   const targetZ = floorAt(state, aim) + Math.min(32, entityHeight(aim));
   const horizontal = Math.hypot(aim.x - owner.x, aim.y - owner.y);
   const pitch = Math.atan2(targetZ - originZ, Math.max(1, horizontal));
@@ -853,7 +869,7 @@ export function spawnActorProjectile(project, state, owner, projectileName, { sp
     speed: missileSpeed * TIC_RATE, damage: damageValue, diceSides: 8, radius: 0,
     damageType: actor?.damageType || null,
     age: 0, color: '#ff8833', clipId: clips.fly, impactClipId: clips.impact,
-    tracerId: actor?.flags?.SEEKERMISSILE === true ? (aim === state.player ? '$player' : aim.id) : null,
+    tracerId: seekTarget ? (aim === state.player ? '$player' : aim.id) : null,
   });
   return actor;
 }
@@ -981,6 +997,7 @@ export function canProjectileHurt(project, state, victim, source) {
 
 function findFriendlyEnemy(project, state, entity, range = SIGHT_RANGE) {
   return state.entities.find(other => other !== entity && other.type === 'enemy' && other.health > 0 &&
+    (!actorOf(project, other) || actorFlag(actorOf(project, other), 'MONSTER', other)) &&
     !other.dormant && actorShootable(project, other) && !actorFlag(actorOf(project, other), 'NEVERTARGET', other) &&
     !actorFriends(project, state, entity, other) && canSeeTarget(state, entity, other, range));
 }
@@ -1332,11 +1349,10 @@ export const ACTIONS = {
       if (!enemy) { setActorTarget(entity, null); return; }
       setActorTarget(entity, enemy);
     }
-    // Doom's chase ticks move the monster, then decide whether it may attack.
     const speed = (entity.actorSpeed || actor.speed || 8) * TIC_RATE * (ctx.fast || state.settings?.fastMonsters ? 2 : 1);
-    moveEnemy(state, entity, speed, 1 / TIC_RATE, targetPosition(state, entity));
-    if (randomDamage(state, 1, 256) < 4) saySound(state, actor.sounds?.active, entity);
-    if (runtime.justAttacked) { runtime.justAttacked = false; return; }
+    const fast = ctx.fast || state.settings?.fastMonsters;
+    const move = () => moveEnemy(state, entity, speed, 1 / TIC_RATE, targetPosition(state, entity), { doomChase: true });
+    if (runtime.justAttacked) { runtime.justAttacked = false; move(); return; }
     const meleeLabel = arg(ctx, 0) || 'Melee';
     const missileLabel = arg(ctx, 1) || 'Missile';
     const target = targetPosition(state, entity);
@@ -1350,35 +1366,33 @@ export const ACTIONS = {
     // more likely to shoot. Doom clamps the distance to 200 *before* the roll — without the clamp
     // every monster further than 392 units fired on every single chase tic, which turned the
     // Zombiemen of a big room into a firing squad. The MISSILEMORE flags bias the same roll.
-    if (!canSeeTarget(state, entity, target, SIGHT_RANGE)) return;
-    if (entity.justHit) {
-      entity.justHit = false;
-      if (actorFriends(project, state, entity, target) &&
-          ((target !== state.player && target.justHit) || randomDamage(state, 1, 256) - 1 <= 128)) return;
-      if (setActorState(ctx.project, entity, missileLabel)) runtime.justAttacked = true;
-      return;
-    }
-    if (runtime.reactionTime > 0) return;
-    if (actorFriends(project, state, entity, target) ||
-        (actorFlag(actor, 'FRIENDLY', entity) && friendlyShotBlocked(project, state, entity, target))) return;
-    // P_CheckMissileRange: "no melee attack, so fire more" — the 128 is subtracted only from a
-    // monster that cannot punch, and subtracting it from all of them let every ranged-only type
-    // (Zombieman, chaingunner, arachnotron, mancubus) open fire from twice the distance Doom allows.
-    let reach = distance - 64;
-    const hasMelee = labelIndex(actor, meleeLabel) !== null;
-    if (!hasMelee) reach -= 128;
-    // Older actor tables lack the GZDoom properties; preserve the classic defaults for them.
-    const kind = String(entity.actorName || actor.name || '').toLowerCase();
-    const maxRange = actor.maxTargetRange ?? (kind.includes('archvile') ? 896 : 0);
-    const meleeThreshold = actor.meleeThreshold ?? (kind.includes('revenant') ? 196 : 0);
-    if ((maxRange > 0 && reach > maxRange) || (hasMelee && reach < meleeThreshold)) return;
-    const more = actorFlag(actor, 'MISSILEMORE', entity), evenMore = actorFlag(actor, 'MISSILEEVENMORE', entity);
-    const classicMult = /revenant|cyberdemon|spider|lostsoul/.test(kind) ? .5 : 1;
-    const multiplier = actor.missileChanceMult ?? (more && evenMore ? .0625 : evenMore ? .125 : more ? .5 : classicMult);
-    reach *= multiplier;
-    const minChance = actor.minMissileChance ?? (kind.includes('cyberdemon') ? 160 : 200);
-    if (randomDamage(state, 1, 256) - 1 < Math.min(Math.trunc(reach), minChance)) return;
-    if (setActorState(ctx.project, entity, missileLabel)) runtime.justAttacked = true;
+    const canMissile = () => {
+      if (labelIndex(actor, missileLabel) === null || !canSeeTarget(state, entity, target, SIGHT_RANGE)) return false;
+      if (!fast && (state.enemyMoves.get(entity.id)?.remaining ?? 0) > 0) return false;
+      if (entity.justHit) {
+        entity.justHit = false;
+        return !actorFriends(project, state, entity, target) ||
+          !((target !== state.player && target.justHit) || randomDamage(state, 1, 256) - 1 <= 128);
+      }
+      if (runtime.reactionTime > 0 || actorFriends(project, state, entity, target) ||
+          (actorFlag(actor, 'FRIENDLY', entity) && friendlyShotBlocked(project, state, entity, target))) return false;
+      let reach = distance - 64;
+      const hasMelee = labelIndex(actor, meleeLabel) !== null;
+      if (!hasMelee) reach -= 128;
+      const kind = String(entity.actorName || actor.name || '').toLowerCase();
+      const maxRange = actor.maxTargetRange ?? (kind.includes('archvile') ? 896 : 0);
+      const meleeThreshold = actor.meleeThreshold ?? (kind.includes('revenant') ? 196 : 0);
+      if ((maxRange > 0 && reach > maxRange) || (hasMelee && reach < meleeThreshold)) return false;
+      const more = actorFlag(actor, 'MISSILEMORE', entity), evenMore = actorFlag(actor, 'MISSILEEVENMORE', entity);
+      const classicMult = /revenant|cyberdemon|spider|lostsoul/.test(kind) ? .5 : 1;
+      const multiplier = actor.missileChanceMult ?? (more && evenMore ? .0625 : evenMore ? .125 : more ? .5 : classicMult);
+      reach *= multiplier;
+      const minChance = actor.minMissileChance ?? (kind.includes('cyberdemon') ? 160 : 200);
+      return randomDamage(state, 1, 256) - 1 >= Math.min(Math.trunc(reach), minChance);
+    };
+    if (canMissile() && setActorState(project, entity, missileLabel)) { runtime.justAttacked = true; return; }
+    move();
+    if (randomDamage(state, 1, 256) < 4) saySound(state, actor.sounds?.active, entity);
   },
   A_Wander(ctx) {
     const { state, entity, actor } = ctx;
@@ -1806,7 +1820,9 @@ export const ACTIONS = {
     saySound(ctx.state, 'DSPLASMA', ctx.entity, 70);
   },
   A_SkelMissile(ctx) {
-    spawnActorProjectile(ctx.project, ctx.state, ctx.entity, actorMissile(ctx, 'RevenantTracer'));
+    ACTIONS.A_FaceTarget(ctx);
+    spawnActorProjectile(ctx.project, ctx.state, ctx.entity, actorMissile(ctx, 'RevenantTracer'),
+      { sourceHeightOffset: 16, seekTarget: true });
     saySound(ctx.state, 'DSPISTOL', ctx.entity, 60);
   },
   // Homing, from the missile's own state: GZDoom turns 16.875 degrees every fourth
@@ -1840,12 +1856,14 @@ export const ACTIONS = {
   // every Mancubus volley in the game and cost it the fan that makes the attack readable.
   A_FatAttack1(ctx) {
     ACTIONS.A_FaceTarget(ctx);
-    mancubusVolley(ctx, 1, 2);
+    ctx.entity.angle += 90 / 8;
+    mancubusVolley(ctx, 0, 1);
     saySound(ctx.state, 'DSFIRSHT', ctx.entity);
   },
   A_FatAttack2(ctx) {
     ACTIONS.A_FaceTarget(ctx);
-    mancubusVolley(ctx, -1, -2);
+    ctx.entity.angle -= 90 / 8;
+    mancubusVolley(ctx, 0, -1);
   },
   A_FatAttack3(ctx) {
     ACTIONS.A_FaceTarget(ctx);
@@ -1857,13 +1875,14 @@ export const ACTIONS = {
   // hitbox — with no target and no charge, so the attack did nothing at all.
   A_PainAttack(ctx) {
     ACTIONS.A_FaceTarget(ctx);
-    painShootSkull(ctx, 0);
+    painShootSkull(ctx, numArg(ctx, 1, 0), String(arg(ctx, 0) || 'LostSoul'), numArg(ctx, 3, -1));
   },
   // A_DualPainAttack: the MBF version, two souls thrown wide to either side.
   A_DualPainAttack(ctx) {
     ACTIONS.A_FaceTarget(ctx);
-    painShootSkull(ctx, 45);
-    painShootSkull(ctx, -45);
+    const name = String(arg(ctx, 0) || 'LostSoul');
+    painShootSkull(ctx, 45, name);
+    painShootSkull(ctx, -45, name);
   },
   // A_SkullAttack: the Lost Soul's charge. GZDoom sets `MF_SKULLFLY`, points the thing at its
   // target with `VelFromAngle(20)` and gives it the vertical speed that arrives at the target's
@@ -1876,13 +1895,13 @@ export const ACTIONS = {
     // `DEFSKULLSPEED`: Doom charges at 20 units a tic whatever the actor's walking speed is, which
     // is why a Lost Soul crosses a room faster than anything else in the game.
     const speed = 20;
-    const angle = Math.atan2(target.y - entity.y, target.x - entity.x);
+    ACTIONS.A_FaceTarget(ctx);
+    const angle = entity.angle * Math.PI / 180;
     const tics = Math.max(1, distance / speed);
-    entity.angle = angle * 180 / Math.PI;
     entity.skullfly = {
       vx: Math.cos(angle) * speed * TIC_RATE,
       vy: Math.sin(angle) * speed * TIC_RATE,
-      vz: (sightEyeHeight(state, target) - (entity.z ?? floorAt(state, entity))) / tics * TIC_RATE,
+      vz: (floorAt(state, target) + entityHeight(target) / 2 - floorAt(state, entity)) / tics * TIC_RATE,
       tics: 0,
     };
     saySound(state, actor?.sounds?.attack || 'DSSKLATK', entity);
@@ -1896,14 +1915,15 @@ export const ACTIONS = {
     ACTIONS.A_Chase({ ...ctx, args: [], named: {} });
   },
   // The Archvile's fire. `A_VileStart` is the wind-up sound, `A_VileTarget` drops the flame on the
-  // target, and the flame follows the player while the Archvile keeps sight of them (`A_Fire`).
+  // target, and the flame follows that target while the Archvile keeps sight of it (`A_Fire`).
   A_VileStart(ctx) { saySound(ctx.state, 'vile/start', ctx.entity); },
   A_VileTarget(ctx) {
     const { project, state, entity } = ctx;
     ACTIONS.A_FaceTarget(ctx);
     const target = targetPosition(state, entity);
     if (!canSeeTarget(state, entity, target, SIGHT_RANGE)) return;
-    entity.vileFire = { x: target.x, y: target.y, z: floorAt(state, target) };
+    entity.vileFire = { x: target.x, y: target.y, z: floorAt(state, target),
+      targetId: target === state.player ? '$player' : target.id };
     spawnEffect(project, state, 'ArchvileFire', { ...entity.vileFire });
   },
   // The fire actor's own frames. Here the flame is the Archvile's `vileFire` point, drawn by the
@@ -1918,14 +1938,16 @@ export const ACTIONS = {
     ACTIONS.A_FaceTarget(ctx);
     saySound(state, 'vile/stop', entity);
     // 20 damage straight down the Archvile's line of sight, then the flame — moved to 24 units in
-    // front of the player — bursts for 70 in a 70-unit radius. This is why standing in the fire
+    // front of the target — bursts for 70 in a 70-unit radius. This is why standing in the fire
     // is fatal and why breaking line of sight is the only answer.
-    damagePlayer(state, 20);
-    const fire = entity.vileFire || { x: target.x, y: target.y, z: floorAt(state, target) };
-    const angle = Math.atan2(entity.y - target.y, entity.x - target.x);
-    const blast = { x: target.x + Math.cos(angle) * 24, y: target.y + Math.sin(angle) * 24,
-      z: floorAt(state, target), name: 'ArchvileFire' };
-    explodeAt(project, state, blast, 70, 70, 'Fire');
+    if (target === state.player) damagePlayer(state, 20);
+    else hurtActor(project, state, target, 20, entity);
+    if (entity.vileFire) {
+      const angle = Math.atan2(entity.y - target.y, entity.x - target.x);
+      const blast = { x: target.x + Math.cos(angle) * 24, y: target.y + Math.sin(angle) * 24,
+        z: floorAt(state, target), name: 'ArchvileFire', type: 'projectile', ownerId: entity.id };
+      explodeAt(project, state, blast, 70, 70, 'Fire');
+    }
     entity.vileFire = null;
     saySound(state, 'DSVILATK', entity);
   },
@@ -2338,32 +2360,32 @@ function raiseCorpse(ctx) {
 
 /**
  * `A_PainShootSkull`: spawn a Lost Soul `prestep` units away at `offset` degrees and send it at
- * the player.
+ * its summoner's target.
  *
  * The distance matters: Doom spawns `4 + (radius + soulradius) * 1.5` ahead so the new thing is
  * outside the Elemental's own body, and it checks the ceiling first, because a soul spawned into
  * a ceiling is a soul stuck in the floor.
  */
-function painShootSkull(ctx, offset) {
+function painShootSkull(ctx, offset, name = 'LostSoul', limit = -1) {
   const { project, state, entity } = ctx;
   const index = projectilesByName(project);
-  const soulActor = index.byName.get('lostsoul');
+  const soulActor = index.byName.get(name.toLowerCase());
   if (!soulActor) return null;
   const height = Number(entity.height ?? actorOf(project, entity)?.height ?? 56);
   const z = entity.z ?? floorAt(state, entity);
   const sector = state.sectors.length ? sectorAt(state.sectors, entity.x, entity.y) : null;
   if (sector && z + height + 8 > sector.ceilingHeight) return null;
-  // Doom's `COMPATF_LIMITPAIN`: twenty-one skulls is the most a level holds.
-  if (state.entities.filter(candidate => !candidate.removed && candidate.actorName === soulActor.name).length >= 21) return null;
+  if (limit > 0 && state.entities.filter(candidate => !candidate.removed && candidate.actorName === soulActor.name).length >= limit) return null;
   const radius = Number(entity.radius ?? actorOf(project, entity)?.radius ?? 20);
   const prestep = 4 + (radius + Number(soulActor.radius ?? 16)) * 1.5;
   const angle = ((entity.angle || 0) + offset) * Math.PI / 180;
   const soul = spawnLiveActor(project, state, soulActor.name,
     { x: entity.x + Math.cos(angle) * prestep, y: entity.y + Math.sin(angle) * prestep, z: z + 8 });
   if (!soul) return null;
-  setActorTarget(soul, state.player);
+  setActorTarget(soul, targetPosition(state, entity));
+  soul.actorFlags = { ...soul.actorFlags, FRIENDLY: actorFlag(actorOf(project, entity), 'FRIENDLY', entity) };
   setActorState(project, soul, 'See');
-  // `other.A_SkullAttack()` — the soul is already flying at the player on the tic it appears.
+  // `other.A_SkullAttack()` — the soul is already flying at its target on the tic it appears.
   ACTIONS.A_SkullAttack({ project, state, entity: soul, actor: soulActor, args: [], named: {} });
   return soul;
 }
@@ -2388,19 +2410,25 @@ function advanceSkullfly(project, state, entity) {
   };
   // A thing in the charge's path takes the slam; the charge ends on it, as `PIT_CheckThing` does.
   const victim = () => {
-    if (Math.hypot(state.player.x - entity.x, state.player.y - entity.y) <= radius + 16) return state.player;
+    const overlaps = target => floorAt(state, target) <= floorAt(state, entity) + entityHeight(entity) &&
+      floorAt(state, target) + entityHeight(target) >= floorAt(state, entity);
+    if (state.playerStats.health > 0 && overlaps(state.player) &&
+        Math.hypot(state.player.x - entity.x, state.player.y - entity.y) <= radius + 16) return state.player;
     for (const other of state.entities) {
       if (other === entity || other.removed || other.type !== 'enemy' || (other.health ?? 0) <= 0) continue;
-      if (Math.hypot(other.x - entity.x, other.y - entity.y) <= radius + (Number(other.radius) || 20)) return other;
+      if (!actorShootable(project, other) && !actorFlag(actorOf(project, other), 'SOLID', other)) continue;
+      if (overlaps(other) && Math.hypot(other.x - entity.x, other.y - entity.y) <= radius + (Number(other.radius) || 20)) return other;
     }
     return null;
   };
   const slam = () => {
     const target = victim();
     if (!target) return false;
-    const damage = randomDamage(state, 3, 8);
-    if (target === state.player) damagePlayer(state, damage);
-    else hurtActor(project, state, target, damage, entity, null);
+    if (target === state.player || actorShootable(project, target)) {
+      const damage = randomDamage(state, 3, 8);
+      if (target === state.player) damagePlayer(state, damage);
+      else hurtActor(project, state, target, damage, entity, null);
+    }
     return true;
   };
   if (slam()) { stop(); return; }
@@ -2413,8 +2441,7 @@ function advanceSkullfly(project, state, entity) {
   const next = (entity.z ?? ground) + stepZ;
   entity.z = Math.max(ground, Math.min(ceiling - (Number(entity.height) || 56), next));
   state.physics?.teleport(entity.id, entity.x, entity.y, entity.z);
-  // A charge that hits nothing at all runs out, and one that ground itself stops there.
-  if (fly.tics > 40 || (next < ground && stepZ < 0)) stop();
+  if ((next < ground && stepZ < 0) || (next > ceiling - (Number(entity.height) || 56) && stepZ > 0)) fly.vz = -fly.vz;
 }
 
 /** One tic of a cube's flight between the spitter and its spot. */
@@ -2543,13 +2570,15 @@ export function stepActors(project, state, dt) {
         } else setActorState(project, entity, 'Death');
       }
       if (entity.skullfly) advanceSkullfly(project, state, entity);
-      // The Archvile's flame burns where the player is while the Archvile can see them (A_Fire),
+      // The Archvile's flame follows its original target while the Archvile can see it (A_Fire),
       // and is drawn by repeating its two-tic frame — there is no fire actor to tick.
       if (entity.vileFire) {
-        if (canSeeTarget(state, entity, state.player, SIGHT_RANGE)) {
-          entity.vileFire.x = state.player.x;
-          entity.vileFire.y = state.player.y;
-          entity.vileFire.z = floorAt(state, state.player);
+        const target = entity.vileFire.targetId && entity.vileFire.targetId !== '$player'
+          ? state.entities.find(item => item.id === entity.vileFire.targetId) : state.player;
+        if (target && canSeeTarget(state, entity, target, SIGHT_RANGE)) {
+          entity.vileFire.x = target.x;
+          entity.vileFire.y = target.y;
+          entity.vileFire.z = floorAt(state, target);
         }
         spawnEffect(project, state, 'ArchvileFire', { ...entity.vileFire });
       }
@@ -2716,12 +2745,18 @@ export function initialiseActorEntities(project, entities, { instantReaction = f
   const index = projectActorIndex(project);
   for (const entity of entities) {
     if (entity.actorResolved) continue;
-    const actor = (entity.doomType !== undefined && index.byDoomed.get(entity.doomType)) ||
+    const actor = (entity.actorId && index.byId.get(entity.actorId)) ||
+      (entity.doomType !== undefined && index.byDoomed.get(entity.doomType)) ||
       (entity.actorName && index.byName.get(String(entity.actorName).toLowerCase())) || null;
     // A level imported before the Icon of Sin's classes were promoted stores its head and its
     // spitter as decorations. Their states are the fight, so they become live actors here too —
     // otherwise an existing campaign could never reach its own ending without a re-import.
     if (actor && entity.type !== 'enemy' && isBossBrainActor(actor)) entity.type = 'enemy';
+    if (actor && entity.type === 'decoration' && actorFlag(actor, 'SHOOTABLE', entity)) entity.type = 'enemy';
+    if (actor && entity.type === 'decoration' && actorFlag(actor, 'SOLID', entity)) {
+      entity.radius ??= actor.radius;
+      entity.height ??= actor.height;
+    }
     // Anything that is not an actor keeps its shape: a pickup the level placed is data, and
     // stamping an actor field on it changes what a save compares against its template.
     if (entity.type !== 'enemy') continue;

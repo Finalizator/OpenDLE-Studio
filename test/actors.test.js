@@ -669,9 +669,9 @@ test('a mod thing is mapped through its DECORATE class, not left as a grey place
     lines.writeUInt16LE(65535, i * 14 + 12);
   }
   const sector = Buffer.alloc(26); sector.writeInt16LE(128, 2);
-  const things = Buffer.alloc(10 * 4);
-  // player start, a custom monster, a custom decoration, a GZDoom dynamic light
-  [[1, 0], [10003, 100], [10002, 200], [9500, 300]].forEach(([type, x], index) => {
+  const things = Buffer.alloc(10 * 5);
+  // player start, a custom monster, a decoration, a dynamic light, and a shootable prop
+  [[1, 0], [10003, 100], [10002, 200], [9500, 300], [10004, 400]].forEach(([type, x], index) => {
     things.writeUInt16LE(x, index * 10); things.writeUInt16LE(0, index * 10 + 2);
     things.writeUInt16LE(type, index * 10 + 6); things.writeUInt16LE(7, index * 10 + 8);
   });
@@ -682,6 +682,8 @@ test('a mod thing is mapped through its DECORATE class, not left as a grey place
     'actor ModCandle 10002', '{', '  Radius 16', '  Height 32', '  States', '  {',
     '  Spawn:', '    POSS B 4', '    Loop', '  }', '}',
     'actor ModLight 9500 : DynamicLight', '{', '  Radius 16', '  Height 16', '  +INVISIBLE', '}',
+    'actor ModTarget 10004', '{', '  Health 30', '  +SHOOTABLE', '  States', '  {',
+    '  Spawn:', '    POSS B 4', '    Loop', '  Death:', '    POSS C 4', '    Stop', '  }', '}',
   ].join('\n'), 'latin1');
   const read = readWad(wad([['DECORATE', decorate], ['MAP01', Buffer.alloc(0)], ['THINGS', things],
     ['LINEDEFS', lines], ['SIDEDEFS', Buffer.alloc(30)], ['VERTEXES', vertices], ['SECTORS', sector]]));
@@ -696,6 +698,8 @@ test('a mod thing is mapped through its DECORATE class, not left as a grey place
   const candle = byDoomType.get(10002);
   assert.equal(candle.type, 'decoration', 'a decoration with no artwork of its own is still placed');
   assert.equal(candle.name, 'ModCandle');
+  assert.equal(byDoomType.get(10004).type, 'enemy', 'shootable props run their actor states');
+  assert.equal(byDoomType.get(10004).health, 30);
   assert.equal(byDoomType.has(9500), false, 'an invisible dynamic light is not a grey box on the map');
   assert.match(warnings.join('\n'), /1 marker things that draw nothing/);
 });
@@ -861,6 +865,25 @@ test('a save taken while monster AI is running loads again', async () => {
   const saved = captureGameSave(project, state, identity);
   const restored = restoreGameSave(project, JSON.parse(JSON.stringify(saved)), identity).runtime;
   assert.ok(restored.entities.some(entity => entity.id === 'zombie1'), 'the monster came back');
+});
+
+test('a promoted shootable decoration survives a save round trip', async () => {
+  const project = createProject();
+  project.events = [];
+  project.actors = buildVanillaActors();
+  project.map.entities.push({ id: 'target', name: 'ExplosiveBarrel', type: 'decoration',
+    doomType: 2035, x: 100, y: 0, angle: 0 });
+  validateProject(project);
+  const state = createRuntime(project);
+  state.hasGame = true;
+  const target = state.entities.find(item => item.id === 'target');
+  assert.equal(target.type, 'enemy');
+  hurtActor(project, state, target, 5, state.player);
+  const identity = await gameSaveIdentity(project);
+  const record = JSON.parse(JSON.stringify(captureGameSave(project, state, identity)));
+  const restored = restoreGameSave(project, record, identity).runtime.entities.find(item => item.id === 'target');
+  assert.equal(restored.type, 'enemy');
+  assert.equal(restored.health, target.health);
 });
 
 test('a dropped item can be taken on a level that never places one', () => {

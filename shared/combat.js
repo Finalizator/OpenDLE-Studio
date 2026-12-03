@@ -50,6 +50,7 @@ export function floorAt(state, position) {
 export function entityHeight(entity) {
   return entity.type === 'player' ? 56 : entity.height ?? (entity.physics?.body !== 'none' ? entity.physics?.height : undefined) ?? 56;
 }
+
 /**
  * Sector floor directly under a position, ignoring the height the thing occupies.
  *
@@ -490,11 +491,13 @@ function floatTowards(state, entity, target, distance, floor, dt) {
   return true;
 }
 
-export function moveEnemy(state, entity, speed, dt, target = state.player) {
+export function moveEnemy(state, entity, speed, dt, target = state.player, { doomChase = false } = {}) {
   if (entity.health <= 0 || speed <= 0 || dt <= 0) return;
   const angle = Math.atan2(target.y - entity.y, target.x - entity.x);
   const distance = Math.hypot(target.x - entity.x, target.y - entity.y);
-  const step = Math.min(speed * dt, Math.max(0, distance - 36));
+  const radius = entity.radius ?? 16;
+  const targetRadius = target === state.player ? 16 : target.radius ?? 20;
+  const step = Math.min(speed * dt, Math.max(0, distance - radius - targetRadius));
   if (!step) return;
   // Every monster is moved every frame, so this stays allocation-free apart from one
   // small origin object: no candidate arrays, no Sets and no sector scans per wall.
@@ -516,7 +519,7 @@ export function moveEnemy(state, entity, speed, dt, target = state.player) {
   const sectors = sectorMapOf(state);
   const walkable = index => {
     const direction = ENEMY_DIRECTIONS[index];
-    if (geometryDistance(state, origin, direction, step + 16, true) < step + 16) return false;
+    if (geometryDistance(state, origin, direction, step + radius, true) < step + radius) return false;
     const x = entity.x + direction.x * step, y = entity.y + direction.y * step;
     const sector = sectorAt(state.sectors, x, y);
     if (state.sectors.length) {
@@ -533,18 +536,21 @@ export function moveEnemy(state, entity, speed, dt, target = state.player) {
       if (Math.abs(ground - entityFloor) > 24) return false;
     }
     for (const other of state.entities) {
-      if (other !== entity && other.type === 'enemy' && other.health > 0 && Math.hypot(other.x - x, other.y - y) < 32) return false;
+      if (other !== entity && other.type === 'enemy' && other.health > 0 && other.solid !== false &&
+          floorAt(state, other) < floor + bodyHeight && floorAt(state, other) + entityHeight(other) > floor &&
+          Math.abs(other.x - x) < radius + (other.radius ?? 16) &&
+          Math.abs(other.y - y) < radius + (other.radius ?? 16)) return false;
     }
     for (const wall of state.walls) {
       const dx = wall.end.x - wall.start.x, dy = wall.end.y - wall.start.y;
       const t = Math.max(0, Math.min(1, ((x - wall.start.x) * dx + (y - wall.start.y) * dy) / (dx * dx + dy * dy)));
       const distance = Math.hypot(x - wall.start.x - t * dx, y - wall.start.y - t * dy);
-      if (distance >= 16) continue;
+      if (distance >= radius) continue;
       // A hole that covers the body's whole height is a doorway the monster walks through; a
       // hole that covers only part of it is not. Every check below is about this line being a
       // wall at this spot, so a doorway skips all of them.
       if (wall.openings?.length && wallOpeningCoversBody(wall.openings, t,
-        Math.sqrt(16 ** 2 - distance ** 2) / Math.hypot(dx, dy), floor, floor + bodyHeight)) continue;
+        Math.sqrt(radius ** 2 - distance ** 2) / Math.hypot(dx, dy), floor, floor + bodyHeight)) continue;
       if (wall.flags & 2) {
         // ML_BLOCKMONSTERS: stop a step that crosses the line or closes in on it, but let a
         // monster that starts beside one walk away.
@@ -555,8 +561,8 @@ export function moveEnemy(state, entity, speed, dt, target = state.player) {
       }
       const front = sectors.get(wall.right?.sectorId), back = sectors.get(wall.left?.sectorId);
       if (!wall.solid && front && back && (flying
-        ? Math.min(front.ceilingHeight, back.ceilingHeight) - floor >= 56
-        : Math.min(front.ceilingHeight, back.ceilingHeight) - Math.max(front.floorHeight, back.floorHeight) >= 56 &&
+        ? Math.min(front.ceilingHeight, back.ceilingHeight) - floor >= bodyHeight
+        : Math.min(front.ceilingHeight, back.ceilingHeight) - Math.max(front.floorHeight, back.floorHeight) >= bodyHeight &&
           Math.max(front.floorHeight, back.floorHeight) - entityFloor <= 24)) continue;
       if (!wall.solid && !front && !back) continue;
       return false;
@@ -565,7 +571,8 @@ export function moveEnemy(state, entity, speed, dt, target = state.player) {
     // A step that happened is the answer the `enemyBlocked` condition asks for.
     state.enemyBlocked?.delete(entity.id);
     state.enemyMoves.set(entity.id, { direction: index, remaining: previous?.direction === index && previous.remaining > 0
-      ? previous.remaining - step : speed * (4 / 35) * randomDamage(state, 1, 16) });
+      ? previous.remaining - step : doomChase ? speed / 35 * (randomDamage(state, 1, 16) - 1)
+        : speed * (4 / 35) * randomDamage(state, 1, 16) });
     if (flying) {
       // A flyer keeps its own height; teleporting it to the sector floor is what pinned it
       // to the ground and made it walk through a level it was supposed to fly over.
@@ -642,7 +649,8 @@ function lockOn(state) {
  * Moves every projectile. `onDeath` runs where a shot lands: the actor runtime
  * passes its Death-state handler so a missile explodes from its own definition.
  */
-export function advanceProjectiles(state, dt, onDeath, onDamage, canDamage = () => true, canCollide = () => true) {
+export function advanceProjectiles(state, dt, onDeath, onDamage, canDamage = () => true,
+  canCollide = entity => entity.type === 'enemy' || entity === state.player) {
   // `onDamage(entity, amount, source, damageType)` lets the actor runtime apply
   // pain, infighting and damage-type factors; without it the engine still lowers health.
   const hurt = (entity, amount, source, damageType) => {
@@ -658,10 +666,9 @@ export function advanceProjectiles(state, dt, onDeath, onDamage, canDamage = () 
     // A player missile hits monsters; a monster missile hits the player and other
     // monsters, which is how a stray rocket starts an infight.
     const fromPlayer = !projectile.ownerId || projectile.ownerId === '$player';
-    const targets = fromPlayer
-      ? state.entities.filter(entity => entity.type === 'enemy' && entity.health > 0)
-      : [...state.entities.filter(entity => entity.type === 'enemy' && entity.health > 0 && entity.id !== projectile.ownerId),
-        ...(state.playerStats.health > 0 ? [state.player] : [])];
+    const targets = state.entities.filter(entity => entity.type !== 'player' && !entity.removed &&
+      entity.id !== projectile.ownerId && (entity.type !== 'enemy' || entity.health > 0));
+    if (!fromPlayer && state.playerStats.health > 0) targets.push(state.player);
     for (const entity of targets) {
       if (!canCollide(entity)) continue;
       const distance = entityDistance(state, projectile, { x: projectile.dx, y: projectile.dy, z: projectile.dz }, entity, nearest);
