@@ -1,0 +1,16 @@
+{
+  "name": "actor-cacodemon-chase-invulnerable",
+  "description": "A Cacodemon chases an invulnerable stationary player across MAP01's steps.",
+  "iwad": "Projects/Doom2.wad",
+  "map": "MAP01",
+  "skill": 3,
+  "tics": 260,
+  "action": "aim",
+  "angle": 90,
+  "face": true,
+  "spawnActor": "Cacodemon",
+  "spawnDistance": 160,
+  "spawnFloor": true,
+  "soloMonsters": true,
+  "playerInvulnerable": true
+}

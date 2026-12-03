@@ -202,7 +202,7 @@ export function monsterAimPitch(state, shooter, origin, angle, range, canHit = (
   return 0;
 }
 // Traces geometry in 3D so open portals do not behave like solid walls.
-export function geometryDistance(state, origin, direction, range, movement = false) {
+export function geometryDistance(state, origin, direction, range, movement = false, { ignoreWalls = false } = {}) {
   let nearest = range;
   const sectors = sectorMapOf(state);
   const vertical = direction.z || 0;
@@ -259,7 +259,7 @@ export function geometryDistance(state, origin, direction, range, movement = fal
   if (inside) {
     const visited = vertical ? new Set() : null;
     forEachCellAlong(grid, origin.x, origin.y, direction.x, direction.y, range, (walls, cellSectors, exit, cellBrushes) => {
-      for (let index = 0; index < walls.length; index++) testWall(walls[index]);
+      if (!ignoreWalls) for (let index = 0; index < walls.length; index++) testWall(walls[index]);
       if (visited) for (let index = 0; index < cellSectors.length; index++) {
         const sector = cellSectors[index];
         if (visited.has(sector)) continue;
@@ -277,7 +277,7 @@ export function geometryDistance(state, origin, direction, range, movement = fal
     testTerrain();
     return nearest;
   }
-  for (let index = 0; index < state.walls.length; index++) testWall(state.walls[index]);
+  if (!ignoreWalls) for (let index = 0; index < state.walls.length; index++) testWall(state.walls[index]);
   if (Math.abs(vertical) > 1e-9) for (const sector of state.sectors) testSector(sector);
   for (const brush of state.brushTrace || []) testBrush(brush);
   testTerrain();
@@ -522,6 +522,19 @@ function floatTowards(state, entity, target, distance, floor, dt) {
   return true;
 }
 
+export function advanceDoomFloat(state, entity, target) {
+  if (!entity.doomFloatChase || !enemyFloats(entity) || entity.inFloat || entity.skullfly || !target) return;
+  const sectors = sectorMapOf(state);
+  const ground = Math.max(sectorAt(state.sectors, entity.x, entity.y)?.floorHeight ?? 0,
+    ...(entity.doomFloorSectors || []).map(id => sectors.get(id)?.floorHeight ?? -Infinity));
+  const z = floorAt(state, entity);
+  if (z === ground) return;
+  const moved = floatTowards(state, entity, target, Math.hypot(target.x - entity.x, target.y - entity.y), z, 1 / 35);
+  if (entity.z < ground) entity.z = ground;
+  if (moved || entity.z !== z)
+    state.physics?.teleport(entity.id, entity.x, entity.y, entity.z);
+}
+
 function segmentBoxInterval(start, end, x, y, radius) {
   let near = 0, far = 1;
   for (const [origin, delta, min, max] of [
@@ -546,14 +559,15 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
   const distance = Math.hypot(target.x - entity.x, target.y - entity.y);
   const radius = entity.radius ?? 16;
   const targetRadius = target === state.player ? 16 : target.radius ?? 20;
-  const step = Math.min(speed * dt, Math.max(0, distance - radius - targetRadius));
+  const step = doomChase ? speed * dt : Math.min(speed * dt, Math.max(0, distance - radius - targetRadius));
   if (!step) return;
   // Every monster is moved every frame, so this stays allocation-free apart from one
   // small origin object: no candidate arrays, no Sets and no sector scans per wall.
   const flying = enemyFloats(entity);
   if (flying && !Number.isFinite(entity.z)) entity.z = floorAt(state, entity);
+  if (flying && doomChase) entity.doomFloatChase = true;
   const entityFloor = floorAt(state, entity);
-  const hovered = flying && floatTowards(state, entity, target, distance, entityFloor, dt);
+  const hovered = flying && !doomChase && floatTowards(state, entity, target, distance, entityFloor, dt);
   // A flyer's own height is what its body occupies; a walker's is the floor it stands on.
   const floor = flying ? entity.z : entityFloor;
   // Doom refuses a step into an opening smaller than the thing itself (`P_CheckPosition`:
@@ -566,16 +580,30 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
   const toward = ((Math.round(angle / (Math.PI / 4)) % 8) + 8) % 8;
   const reverse = previous ? (previous.direction + 4) % 8 : -1;
   const sectors = sectorMapOf(state);
+  const bodyBlocked = (x, y, bottom) => {
+    for (const other of state.entities) {
+      if (other !== entity && other.type === 'enemy' && other.health > 0 && other.solid !== false &&
+          floorAt(state, other) < bottom + bodyHeight && floorAt(state, other) + entityHeight(other) > bottom &&
+          Math.abs(other.x - x) < radius + (other.radius ?? 16) &&
+          Math.abs(other.y - y) < radius + (other.radius ?? 16)) return true;
+    }
+    return doomChase && state.playerStats?.health > 0 &&
+      floorAt(state, state.player) < bottom + bodyHeight && floorAt(state, state.player) + entityHeight(state.player) > bottom &&
+      Math.abs(state.player.x - x) < radius + 16 && Math.abs(state.player.y - y) < radius + 16;
+  };
   const walkable = index => {
     const direction = ENEMY_DIRECTIONS[index];
-    if (geometryDistance(state, origin, direction, step + radius, true) < step + radius) return false;
+    if (geometryDistance(state, origin, direction, step + radius, true,
+      { ignoreWalls: flying && doomChase }) < step + radius) return false;
     const x = entity.x + direction.x * step, y = entity.y + direction.y * step;
     const sector = sectorAt(state.sectors, x, y);
+    let openingFloor = sector?.floorHeight ?? floor, openingCeiling = sector?.ceilingHeight ?? Infinity;
+    const floorSectors = flying && doomChase ? new Set(sector ? [sector.id] : []) : null;
     if (state.sectors.length) {
       if (!sector) return false;
       // A walker needs a room it fits in and no step it cannot climb. A flyer only needs the
       // air it occupies: the pit under it and the floor on the far side are not in its way.
-      if (flying ? sector.ceilingHeight - floor < bodyHeight
+      if (flying ? !doomChase && sector.ceilingHeight - floor < bodyHeight
         : sector.ceilingHeight - sector.floorHeight < bodyHeight || Math.abs(sector.floorHeight - entityFloor) > 24) return false;
     }
     // The next step's ground is the higher of the sector and any model surface over it, so a
@@ -584,12 +612,7 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
       const ground = floorAt(state, { x, y });
       if (Math.abs(ground - entityFloor) > 24) return false;
     }
-    for (const other of state.entities) {
-      if (other !== entity && other.type === 'enemy' && other.health > 0 && other.solid !== false &&
-          floorAt(state, other) < floor + bodyHeight && floorAt(state, other) + entityHeight(other) > floor &&
-          Math.abs(other.x - x) < radius + (other.radius ?? 16) &&
-          Math.abs(other.y - y) < radius + (other.radius ?? 16)) return false;
-    }
+    if (bodyBlocked(x, y, floor)) return false;
     for (const wall of state.walls) {
       const dx = wall.end.x - wall.start.x, dy = wall.end.y - wall.start.y;
       let t = Math.max(0, Math.min(1, ((x - wall.start.x) * dx + (y - wall.start.y) * dy) / (dx * dx + dy * dy)));
@@ -613,6 +636,12 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
         if (Math.sign(before) !== Math.sign(after) || Math.abs(after) < Math.abs(before)) return false;
       }
       const front = sectors.get(wall.right?.sectorId), back = sectors.get(wall.left?.sectorId);
+      if (flying && doomChase && !wall.solid && front && back) {
+        openingFloor = Math.max(openingFloor, front.floorHeight, back.floorHeight);
+        openingCeiling = Math.min(openingCeiling, front.ceilingHeight, back.ceilingHeight);
+        floorSectors.add(front.id); floorSectors.add(back.id);
+        continue;
+      }
       if (!wall.solid && front && back && (flying
         ? Math.min(front.ceilingHeight, back.ceilingHeight) - floor >= bodyHeight
         : Math.min(front.ceilingHeight, back.ceilingHeight) - Math.max(front.floorHeight, back.floorHeight) >= bodyHeight &&
@@ -620,7 +649,24 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
       if (!wall.solid && !front && !back) continue;
       return false;
     }
-    entity.x = x; entity.y = y;
+    if (flying && doomChase) {
+      if (openingCeiling - openingFloor < bodyHeight) return false;
+      if (openingFloor - floor > 24 || openingCeiling - floor < bodyHeight) {
+        const next = floor + (floor < openingFloor ? 4 : -4);
+        const currentSector = sectorAt(state.sectors, entity.x, entity.y);
+        if (next < (currentSector?.floorHeight ?? -Infinity) ||
+            next + bodyHeight > (currentSector?.ceilingHeight ?? Infinity) ||
+            bodyBlocked(entity.x, entity.y, next)) return false;
+        entity.z = next;
+        entity.inFloat = true;
+      } else {
+        entity.inFloat = false;
+        entity.doomFloorSectors = [...floorSectors];
+        entity.x = x; entity.y = y;
+      }
+    } else {
+      entity.x = x; entity.y = y;
+    }
     if (!doomChase) entity.angle = index * 45;
     // A step that happened is the answer the `enemyBlocked` condition asks for.
     state.enemyBlocked?.delete(entity.id);
@@ -630,7 +676,7 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
     if (flying) {
       // A flyer keeps its own height; teleporting it to the sector floor is what pinned it
       // to the ground and made it walk through a level it was supposed to fly over.
-      state.physics?.teleport(entity.id, x, y, entity.z);
+      state.physics?.teleport(entity.id, entity.x, entity.y, entity.z);
     } else {
       // A walker stands on the ground where it arrived, which is the higher of the sector floor
       // and any model surface there. Writing `sector.floorHeight` here put every monster that

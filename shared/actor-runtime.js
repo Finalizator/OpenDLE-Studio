@@ -1,7 +1,7 @@
 import { sectorAt } from './sectors.js';
 import { damagePlayer, floorAt, canSeePlayer, canSeeTarget, randomDamage, enemyHitscan, moveEnemy, geometryDistance,
   entityDistance, entityHeight, projectileSource, canHearPlayer, checkMeleeRange, sightEyeHeight, SIGHT_RANGE,
-  monsterShotTarget, monsterAimPitch } from './combat.js';
+  monsterShotTarget, monsterAimPitch, advanceDoomFloat } from './combat.js';
 import { actorIndex, actorForThing, isBossBrainActor, NATIVE_EFFECT_ACTORS, dropItemNumber } from './actors.js';
 import { actorProjectileClips, actorEffectClip, setSpriteState, spriteFrameId, applyActorSpriteStates } from './sprite-animation.js';
 import { morphEntity, unmorphEntity, morphTarget } from './morph.js';
@@ -2574,6 +2574,7 @@ export function stepActors(project, state, dt, onAIAction = null) {
   for (let tic = 0; tic < tics; tic++) {
     for (const entity of state.entities) {
       if (entity.type !== 'enemy' || entity.removed) continue;
+      if (entity.targetId) advanceDoomFloat(state, entity, actorTarget(state, entity));
       // A dead monster finishes its Death state and then rests on its corpse
       // frame; it must keep ticking until the state machine ends.
       if (entity.health <= 0 && !entity.actorDeadHandled) {
