@@ -75,6 +75,7 @@ export async function traceScenario(scenario, { log = () => {} } = {}) {
     screen: 'playing',
     gameMode: true,
   });
+  state.doomRandom = { seed: (scenario.rngSeed ?? 1) >>> 0, streams: new Map() };
   settleGroundActors(state);
   // The runtime builds its entities from the map, so the object pushed above is not the one
   // that ticks: the spawned actor has to be looked up again or the trace reports a frozen

@@ -280,7 +280,7 @@ test('a monster takes the actor it is fighting as its target when it chases', ()
 });
 
 test('a step of gameplay lets a guard shoot the player it sees', () => {
-  const { project, state } = room(project => { project.map.entities[1].angle = 180; });
+  const { project, state } = room(project => { project.map.entities[1].angle = 180; project.map.entities[1].x = 70; });
   const guard = state.entities.find(entity => entity.id === 'guard');
   setActorState(project, guard, 'Missile');
   const before = state.playerStats.health;

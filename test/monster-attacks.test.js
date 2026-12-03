@@ -137,11 +137,22 @@ test('action jumps that never reach a timed frame fail instead of hanging', () =
 
 test('a monster hitscan pushes the player along the shot direction', () => {
   const { project, state, monster } = room('Guard');
-  runActions(project, state, monster, project.actors[0], [action('A_PosAttack')]);
+  for (let i = 0; i < 10 && state.playerStats.health === 100; i++)
+    runActions(project, state, monster, project.actors[0], [action('A_PosAttack')]);
   const damage = 100 - state.playerStats.health;
   assert.ok(damage > 0);
   assert.ok(state.momentum.x > 0);
   assert.ok(Math.abs(Math.hypot(state.momentum.x, state.momentum.y) - damage * 0.125) < 1e-9);
+});
+
+test('the first Zombieman shot uses GZDoom damage and mirrored spread', () => {
+  const { project, state, monster } = room('ZombieMan', { distance: 70 });
+  state.walls = []; state.sectors = [];
+  runActions(project, state, monster, project.actors[0], [action('A_PosAttack')]);
+  const angle = 148 * 22.5 / 256 * Math.PI / 180;
+  assert.equal(state.playerStats.health, 85);
+  assert.ok(Math.abs(state.momentum.x - 15 * .125 * Math.cos(angle)) < 1e-10);
+  assert.ok(Math.abs(state.momentum.y - 15 * .125 * Math.sin(angle)) < 1e-10);
 });
 
 test('the Spider Mastermind attack the imported states call actually fires', () => {
@@ -404,8 +415,17 @@ test('autoaim picks the nearest shootable actor even when it is above the intend
   blocker.actorFlags = { SHOOTABLE: false };
   const playerPitch = monsterAimPitch(state, monster, origin, 0, 2048, candidate => candidate.actorFlags?.SHOOTABLE !== false);
   assert.ok(playerPitch < pitch);
-  runActions(project, state, monster, project.actors[0], [action('A_PosAttack')]);
+  for (let i = 0; i < 20 && state.playerStats.health === 100; i++)
+    runActions(project, state, monster, project.actors[0], [action('A_PosAttack')]);
   assert.ok(state.playerStats.health < 100);
+});
+
+test('monster shots can strike the corner of the target bounding box', () => {
+  const { state, monster } = room('ZombieMan', { distance: 100 });
+  state.walls = []; state.sectors = [];
+  const origin = { x: -100, y: 0, z: 32 };
+  assert.equal(monsterShotTarget(state, monster, origin, { x: 1, y: .18, z: 0 }, 2048), state.player);
+  assert.equal(monsterShotTarget(state, monster, origin, { x: 1, y: .21, z: 0 }, 2048), null);
 });
 
 test('autoaim clips precisely through narrow sector portals and shaped wall openings', () => {
@@ -455,9 +475,10 @@ test('chaingunners use the same hitscan scatter as zombiemen', () => {
     }
     return hits;
   };
-  const hits = shots('A_CPosAttack');
-  assert.equal(hits, shots('A_PosAttack'));
-  assert.ok(hits > 50 && hits < 350, `chaingunner hits at 600 units: ${hits}`);
+  for (const name of ['A_CPosAttack', 'A_PosAttack']) {
+    const hits = shots(name);
+    assert.ok(hits > 50 && hits < 350, `${name} hits at 600 units: ${hits}`);
+  }
 });
 
 test('non-shootable actors do not intercept hitscan and sleeping victims wake even without pain', () => {

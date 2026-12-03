@@ -105,13 +105,35 @@ export function entityDistance(state, origin, direction, entity, range, radius =
   return nearest < range ? nearest : null;
 }
 
+function monsterTargetDistance(state, origin, direction, candidate, range, horizontalOnly = false) {
+  const radius = candidate === state.player ? 16 : candidate.radius ?? 20;
+  const bottom = floorAt(state, candidate);
+  const axes = [
+    [origin.x, direction.x, candidate.x - radius, candidate.x + radius],
+    [origin.y, direction.y, candidate.y - radius, candidate.y + radius],
+  ];
+  if (!horizontalOnly) axes.push([origin.z, direction.z, bottom, bottom + entityHeight(candidate)]);
+  let near = 0, far = range;
+  for (const [start, velocity, min, max] of axes) {
+    if (Math.abs(velocity) < 1e-12) {
+      if (start < min || start > max) return null;
+      continue;
+    }
+    const a = (min - start) / velocity, b = (max - start) / velocity;
+    near = Math.max(near, Math.min(a, b));
+    far = Math.min(far, Math.max(a, b));
+    if (far < near) return null;
+  }
+  return far > 0 && near < range ? Math.max(1e-5, near) : null;
+}
+
 /** The first living combatant on a monster's shot, before solid geometry. */
 export function monsterShotTarget(state, shooter, origin, direction, range, canHit = () => true) {
   let nearest = geometryDistance(state, origin, direction, range), target = null;
   const candidates = [...state.entities.filter(entity => entity !== shooter && entity.type === 'enemy' && entity.health > 0 && canHit(entity)),
     ...(state.playerStats.health > 0 ? [state.player] : [])];
   for (const candidate of candidates) {
-    const hit = entityDistance(state, origin, direction, candidate, nearest, candidate === state.player ? 16 : candidate.radius ?? 20);
+    const hit = monsterTargetDistance(state, origin, direction, candidate, nearest);
     if (hit !== null) { nearest = hit; target = candidate; }
   }
   return target;
@@ -124,12 +146,8 @@ export function monsterAimPitch(state, shooter, origin, angle, range, canHit = (
     ...(state.playerStats.health > 0 ? [state.player] : [])];
   const hits = [];
   for (const candidate of candidates) {
-    const x = candidate.x - origin.x, y = candidate.y - origin.y;
-    const along = x * dx + y * dy, across = x * dy - y * dx;
-    const radius = candidate === state.player ? 16 : candidate.radius ?? 20;
-    if (Math.abs(across) >= radius) continue;
-    const distance = Math.max(1e-5, along - Math.sqrt(radius * radius - across * across));
-    if (along + radius <= 0 || distance >= range) continue;
+    const distance = monsterTargetDistance(state, origin, { x: dx, y: dy }, candidate, range, true);
+    if (distance === null) continue;
     hits.push({ candidate, distance });
   }
   if (!hits.length) return 0;
@@ -176,7 +194,7 @@ export function monsterAimPitch(state, shooter, origin, angle, range, canHit = (
       if (end <= start) continue;
       const pitch = (start + end) / 2, horizontal = Math.cos(pitch);
       const direction = { x: dx * horizontal, y: dy * horizontal, z: Math.sin(pitch) };
-      const targetDistance = entityDistance(state, origin, direction, candidate, range, candidate === state.player ? 16 : candidate.radius ?? 20);
+      const targetDistance = monsterTargetDistance(state, origin, direction, candidate, range);
       if (targetDistance !== null && geometryDistance(state, origin, direction, targetDistance + .01) >= targetDistance) return pitch;
     }
   }

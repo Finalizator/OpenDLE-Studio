@@ -622,7 +622,7 @@ function handleRequests(runtime) {
     }
     if (request?.type === 'level') {
       const carried = request.carryProgress
-        ? { playerStats: runtime.playerStats, inventory: runtime.inventory,
+        ? { playerStats: runtime.playerStats, inventory: runtime.inventory, doomRandom: runtime.doomRandom,
           scriptGlobals: runtime.scripts?.globals?.() ?? null } : null;
       void playLevel(request.levelId, { progress: carried });
       return;

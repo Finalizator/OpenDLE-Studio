@@ -374,6 +374,7 @@ export function createRuntime(project, { settings = {}, screen = 'playing', game
     // campaign carry-over: entering with 50 health is not 50 damage.
     hudState: createHUDState(project, playerStats),
     randomSeed: 1,
+    ...(progress?.doomRandom ? { doomRandom: structuredClone(progress.doomRandom) } : {}),
     sounds: [],
     // Rumbles a rule asked for this frame, drained by whatever is holding the controllers.
     rumbles: [],

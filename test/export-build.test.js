@@ -176,10 +176,10 @@ test('a build is the game and its data, with no editor in it', async () => {
   const entries = await readZip(result.bytes);
   const slug = 'my-first-opendle-world';
   for (const required of ['launch.cmd', 'launch.sh', 'README.md', 'LICENSE', 'version.ini', 'build.json',
-    'data/project.json', 'licenses/three-LICENSE.txt', 'licenses/THIRD-PARTY-NOTICES.txt',
+    'data/project.json', 'licenses/three-LICENSE.txt', 'licenses/sfmt.txt', 'licenses/THIRD-PARTY-NOTICES.txt',
     'index.html', 'game.js', 'game.css', 'assets.js', 'defaults.js', 'defaults-model.js', 'server/game-serve.js',
     'render.js', 'audio.js', 'hud-view.js', 'renderer-backend.js',
-    'shared/project.js', 'shared/runtime.js', 'shared/game-levels.js', 'shared/game-settings.js',
+    'shared/project.js', 'shared/runtime.js', 'shared/gzdoom-random.js', 'shared/game-levels.js', 'shared/game-settings.js',
     'vendor/three/three.webgpu.js', 'vendor/three/three.core.js', 'vendor/three/three.module.js',
     'vendor/rapier/rapier.mjs', 'vendor/three-addons/transpiler/Transpiler.js']) {
     assert.ok(entries.has(`${slug}/${required}`), `build contains ${required}`);

@@ -8,6 +8,7 @@ import { createPhysics, pairKey, FIXED_STEP, physicsEntityIds } from '../shared/
 import { assembleGameLevels, selectGameLevel } from '../shared/game-levels.js';
 import { captureGameSave, restoreGameSave, gameSaveIdentity } from '../shared/save-game.js';
 import * as saves from '../public/game-saves.js';
+import { doomRandom32 } from '../shared/gzdoom-random.js';
 
 await R.init();
 const triangulate = (outer, holes) => ShapeUtils.triangulateShape(
@@ -32,6 +33,35 @@ function fixture() {
   project.events = [];
   return { project, state: createRuntime(project) };
 }
+
+test('named monster RNG streams survive saves and reject malformed state', () => {
+  const { project, state } = fixture();
+  for (let i = 0; i < 19; i++) doomRandom32(state, 'PosAttack');
+  doomRandom32(state, 'SPosAttack');
+  const record = captureGameSave(project, state, 'id');
+  const restored = restoreGameSave(project, json(record), 'id').runtime;
+  for (let i = 0; i < 25; i++) {
+    assert.equal(doomRandom32(restored, 'PosAttack'), doomRandom32(state, 'PosAttack'));
+    assert.equal(doomRandom32(restored, 'SPosAttack'), doomRandom32(state, 'SPosAttack'));
+  }
+  state.doomRandom.streams.get('PosAttack').index = 21;
+  assert.throws(() => captureGameSave(project, state, 'id'), /invalid Doom RNG/);
+  const old = json(record);
+  old.snapshot.value = old.snapshot.value.filter(([key]) => key !== 'doomRandom');
+  assert.doesNotThrow(() => restoreGameSave(project, resign(old), 'id'));
+});
+
+test('named monster RNG streams continue across carried level progress', () => {
+  const { project, state } = fixture();
+  doomRandom32(state, 'PosAttack');
+  const next = createRuntime(project, { progress: {
+    playerStats: state.playerStats, inventory: state.inventory, doomRandom: state.doomRandom,
+  } });
+  assert.equal(doomRandom32(next, 'PosAttack'), doomRandom32(state, 'PosAttack'));
+  doomRandom32(next, 'PosAttack');
+  assert.notDeepEqual(next.doomRandom, state.doomRandom, 'level runtimes do not share mutable RNG state');
+  assert.equal(createRuntime(project).doomRandom, undefined, 'a new game starts fresh streams');
+});
 
 test('identity covers all content, uses stable object order and ignores active campaign selection', async () => {
   const a = createProject(), b = createProject();

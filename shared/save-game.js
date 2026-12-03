@@ -90,7 +90,7 @@ const legacyDiscarded = new Set(['rendererStatus']);
 const optional = new Set(['areaEntries', 'intervals', 'decalCounter', 'lastShot', 'playerNoise', 'soundFlood', 'menuHistory', 'bunnyhop', 'spawnSequence',
   // A boss death is a latch the game keeps, and an ACS HudMessage is a caption with a hold time, so
   // both are carried rather than dropped — unlike the transients above.
-  'bossDefeated', 'acsMessages',
+  'bossDefeated', 'acsMessages', 'doomRandom',
   // Where the Icon of Sin is in its fight: the spots it has woken, which one it aims at next and
   // whether this is the shot an easy skill skips. Without it a save reloaded mid-fight restarts
   // the sequence from the first spot.
@@ -250,6 +250,15 @@ function validateRuntime(project, state, baseline) {
     state.intermission !== null || state.hudState.cursor !== false ||
     state.menuRequests.length || state.bindingKey !== null) fail('save is not a resumable living game');
   if (state.time < 0 || !Number.isInteger(state.randomSeed) || state.randomSeed < 0 || state.randomSeed > 0xffffffff) fail('invalid clock or RNG');
+  if (state.doomRandom !== undefined) {
+    const random = state.doomRandom;
+    const uint32 = value => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
+    if (!plain(random) || !uint32(random.seed) || !(random.streams instanceof Map) ||
+      [...random.streams].some(([name, stream]) =>
+        !['PosAttack', 'SPosAttack', 'CPosAttack'].includes(name) || !plain(stream) ||
+        !Number.isInteger(stream.index) || stream.index < 0 || stream.index > 20 ||
+        !Array.isArray(stream.words) || stream.words.length !== 20 || !stream.words.every(uint32))) fail('invalid Doom RNG');
+  }
   for (const key of ['x', 'y', 'angle', 'pitch']) if (!Number.isFinite(state.player[key])) fail(`invalid player ${key}`);
   if (state.player.z !== undefined && !Number.isFinite(state.player.z)) fail('invalid player z');
   const entities = new Map(baseline.entities.map(entity => [entity.id, entity])), seen = new Set();

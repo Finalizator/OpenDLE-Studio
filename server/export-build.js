@@ -495,6 +495,9 @@ three.js (r180) - MIT License
 StillWaterPool and OceanClearwater water shaders - MIT License
   License texts: licenses/threejs-water.txt and licenses/clearwater.txt
 
+SFMT random number generator - BSD 3-Clause License
+  License text: licenses/sfmt.txt
+
 Rapier 3D (@dimforge/rapier3d-compat 0.19.3) - Apache License 2.0
   Source: https://github.com/dimforge/rapier.js
   Bundled files: vendor/rapier/rapier.mjs (WebAssembly module embedded)
@@ -612,6 +615,7 @@ export async function createPortableBuild({
   add('licenses/three-LICENSE.txt', readSource(join(nodeModules, 'three', 'LICENSE')));
   add('licenses/threejs-water.txt', readSource(join(root, 'Docs', 'licenses', 'threejs-water.txt')));
   add('licenses/clearwater.txt', readSource(join(root, 'Docs', 'licenses', 'clearwater.txt')));
+  add('licenses/sfmt.txt', readSource(join(root, 'Docs', 'licenses', 'sfmt.txt')));
   add('licenses/THIRD-PARTY-NOTICES.txt', noticeText());
   add('version.ini', gameVersionFile({ engine: engineVersion, game: gameRelease }));
   add('LICENSE', readSource(join(root, 'LICENSE')));

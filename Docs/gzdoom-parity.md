@@ -23,17 +23,19 @@ and records what happened:
 | `animation.mjs` | turns a trace into an animation table, and diffs it against OpenDLE's actors (`--all`) |
 | `measure-actors.mjs` | measures every classic monster and writes `shared/vanilla-animations.js` |
 
-```
-
 For silent, windowless traces on Linux, run for example:
 
 ```
 env DISPLAY= WAYLAND_DISPLAY= SDL_VIDEODRIVER=offscreen npm run gzdoom:diff -- actor-zombieman-chase
 ```
 
-The floor-aligned Zombieman chase scenario matches the compared fields through tic 87.
-It first diverges at tic 88 when the first shot deals different random damage and imparts
-different player momentum. The trace is not a parity pass.
+The floor-aligned Zombieman chase scenario matches the compared fields through tic 88,
+including the first shot's damage and momentum. It first diverges at tic 89 on the
+player's position after knockback. The trace is not a parity pass.
+
+Other tracing commands:
+
+```
 npm run gzdoom:fetch
 npm run gzdoom:diff -- map01-idle
 ```
@@ -190,6 +192,7 @@ other monsters.
 Monster hitscan autoaim selects a nearby shootable enemy or player within the vertical aiming
 window and clips the window against sector portals and shaped wall apertures. Shotgun pellets
 share the slope computed before the first shot; each still scatters and rolls damage separately.
+Monster shots intersect the target's axis-aligned bounding box, including its corners.
 The final shot remains subject to the normal brush, terrain and sector geometry traces. Shadowed
 targets perturb monster aim; `SEEINVISIBLE` suppresses this unless `SHADOWAIM` is also set.
 
@@ -212,7 +215,10 @@ Native decisions pursue the monster that caused infighting and run only on autho
 Actor state jumps, action-driven transitions and zero-duration frames advance without an extra
 tic; a cycle without a timed frame raises an error rather than hanging. Fallback monster attack
 frames use the actions and refire jumps from GZDoom's actor definitions. Hitscan attacks now
-impart player momentum in the shot direction, before armor absorption.
+impart player momentum in the shot direction, before armor absorption. Zombiemen, shotgun
+guys and chaingunners use separate GZDoom SFMT-607 random streams for spread and damage;
+their states survive a save and reload and carry across level transitions. Other actions still
+use OpenDLE's RNG.
 
 The source comparison is not proof of complete monster parity. Friendly target search and
 friendly-fire avoidance approximate GZDoom; master/minion relationships, level and TID hate rules,
@@ -226,7 +232,7 @@ Missile spawn collision checks and the Revenant's extra initial horizontal step 
 
 The monster chase trace can be run without a window or sound on systems with SDL's offscreen
 driver: `env DISPLAY= WAYLAND_DISPLAY= SDL_VIDEODRIVER=offscreen npm run gzdoom:diff --
-actor-zombieman-chase`. It currently fails at the first shot's player momentum on tic 88.
+actor-zombieman-chase`. It currently fails on player displacement after the first shot at tic 89.
 The comparator returns a failure for watched-actor differences and missing samples, not only
 player differences.
 
@@ -454,8 +460,8 @@ What the comparison can and cannot say is now explicit in `diff.mjs`:
 | the watched actor, every tic | must match; a divergence fails the run |
 | the watched actor, aggregate | distance closed and the number of frame changes, printed side by side |
 
-With the seed pinned, the latest floor-aligned trace matches movement and facing until the first
-shot at tic 88. The random damage and shot spread still use different random streams.
+With the seed pinned, the latest floor-aligned trace matches the compared fields through the first
+shot at tic 88. The following player displacement still differs, and the full chase remains unequal.
 
 ### Phase 2 — actor movement and combat
 

@@ -8,6 +8,7 @@ import { morphEntity, unmorphEntity, morphTarget } from './morph.js';
 import { actorFunctionSource, runActorFunction } from './actor-functions.js';
 import { floorHeightAt } from './three-d-floors.js';
 import { doomThings } from './doom-assets.js';
+import { doomRandom2, doomRandom32 } from './gzdoom-random.js';
 
 /**
  * Actor runtime.
@@ -1198,13 +1199,15 @@ function monsterAim(ctx) {
   return { origin, aim, pitch, reach };
 }
 
-function monsterHitscan(ctx, damage, diceSides, spread = 0, aiming = null) {
+function monsterHitscan(ctx, damage, diceSides, spread = 0, aiming = null, stream = null) {
   const { state, entity } = ctx;
   if (entity.health <= 0) return;
   const { origin, aim, pitch, reach } = aiming || monsterAim(ctx);
-  const offset = spread ? (randomDamage(state, 1, 256) - randomDamage(state, 1, 256)) * spread / 256 * Math.PI / 180 : 0;
+  // Imported Doom maps reverse Y, so GZDoom's angular scatter reverses too.
+  const offset = spread ? (stream ? -doomRandom2(state, stream) :
+    randomDamage(state, 1, 256) - randomDamage(state, 1, 256)) * spread / 256 * Math.PI / 180 : 0;
   const direction = { x: Math.cos(aim + offset) * Math.cos(pitch), y: Math.sin(aim + offset) * Math.cos(pitch), z: Math.sin(pitch) };
-  const amount = randomDamage(state, damage, diceSides);
+  const amount = stream ? damage * (1 + doomRandom32(state, stream) % diceSides) : randomDamage(state, damage, diceSides);
   const hit = monsterShotTarget(state, entity, origin, direction, reach, candidate => actorShootable(ctx.project, candidate));
   if (!hit) return;
   if (hit === state.player) damagePlayer(state, amount, 'front', direction);
@@ -1696,13 +1699,13 @@ export const ACTIONS = {
   // so every zombie, chaingunner and spider hit for the wrong amount, and the Archvile's flat 20
   // was rolled as 20 with eight sides — up to 160 damage from one attack.
   A_PosAttack(ctx) {
-    monsterHitscan(ctx, 3, 5, 22.5);
+    monsterHitscan(ctx, 3, 5, 22.5, null, 'PosAttack');
     saySound(ctx.state, 'DSPISTOL', ctx.entity, 90);
   },
   A_SPosAttack(ctx) {
     if (ctx.entity.health <= 0) return;
     const aim = monsterAim(ctx);
-    for (let pellet = 0; pellet < 3; pellet++) monsterHitscan(ctx, 3, 5, 22.5, aim);
+    for (let pellet = 0; pellet < 3; pellet++) monsterHitscan(ctx, 3, 5, 22.5, aim, 'SPosAttack');
     saySound(ctx.state, 'DSSHOTGN', ctx.entity, 90);
   },
   // GZDoom renamed the Spider Mastermind's attack and its states call the new name: the old one
@@ -1741,7 +1744,7 @@ export const ACTIONS = {
   A_BabyMetal(ctx) { saySound(ctx.state, 'baby/walk', ctx.entity); ACTIONS.A_Chase(ctx); },
   A_Hoof(ctx) { saySound(ctx.state, 'cyber/hoof', ctx.entity); ACTIONS.A_Chase(ctx); },
   A_CPosAttack(ctx) {
-    monsterHitscan(ctx, 3, 5, 22.5);
+    monsterHitscan(ctx, 3, 5, 22.5, null, 'CPosAttack');
     saySound(ctx.state, 'DSPISTOL', ctx.entity, 80);
   },
   A_CPosRefire(ctx) {
