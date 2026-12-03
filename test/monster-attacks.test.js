@@ -9,7 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createProject, validateProject } from '../shared/project.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
-import { actorStateOf, canProjectileHurt, explodeAt, hurtActor, runActions, setActorState, spawnActorProjectile } from '../shared/actor-runtime.js';
+import { actorStateOf, actorTic, canProjectileHurt, explodeAt, hurtActor, runActions, setActorState, spawnActorProjectile } from '../shared/actor-runtime.js';
 import { advanceProjectiles, monsterAimPitch, monsterShotTarget } from '../shared/combat.js';
 
 const action = name => ({ name, args: [], named: {} });
@@ -47,6 +47,67 @@ function room(monsterName, { distance = 120, actions = ['A_Look'] } = {}) {
   const tick = (count = 1) => { for (let index = 0; index < count; index++) stepRuntime(project, state, 1 / 35, new Set()); };
   return { project, state, monster, tick };
 }
+
+test('actor state jumps do not consume an extra tic', () => {
+  const { project, state, monster } = room('Guard');
+  const actor = project.actors[0];
+  actor.states.frames = [
+    frame('TNT1', 'A', 1, [], 'Spawn'),
+    { kind: 'goto', target: 'See', label: 'Spawn' },
+    frame('TNT1', 'B', 4, [], 'See'),
+  ];
+  actor.states.labels = { Spawn: 0, See: 2 };
+  actorTic(project, state, monster);
+  actorTic(project, state, monster);
+  assert.equal(monster.stateLabel, 'See');
+  assert.equal(monster.actorState.tics, 3, 'the first See tic ran immediately after the jump');
+});
+
+test('zero-duration actor frames run their actions and advance in the same tic', () => {
+  const { project, state, monster } = room('Guard');
+  const actor = project.actors[0];
+  actor.sounds.active = 'guard/active';
+  actor.states.frames = [
+    frame('TNT1', 'A', 0, [action('A_FaceTarget')], 'Spawn'),
+    frame('TNT1', 'B', 4, [action('A_ActiveSound')], 'Spawn'),
+  ];
+  actor.states.labels = { Spawn: 0 };
+  monster.angle = 90;
+  actorTic(project, state, monster);
+  assert.equal(monster.angle, 0);
+  assert.equal(monster.actorState.index, 1);
+  assert.equal(monster.actorState.tics, 3);
+  assert.equal(state.sounds[0]?.name, 'guard/active');
+});
+
+test('zero-duration state cycles fail rather than hanging the game', () => {
+  const { project, state, monster } = room('Guard');
+  const actor = project.actors[0];
+  actor.states.frames = [frame('TNT1', 'A', 0, [], 'Spawn'), { kind: 'loop', label: 'Spawn' }];
+  actor.states.labels = { Spawn: 0 };
+  assert.throws(() => actorTic(project, state, monster), /state transition loop without a timed frame/);
+});
+
+test('zero-duration states reach null without waiting another tic', () => {
+  const { project, state, monster } = room('Guard');
+  const actor = project.actors[0];
+  actor.states.frames = [frame('TNT1', 'A', 0, [], 'Spawn'), { kind: 'null' }];
+  actor.states.labels = { Spawn: 0 };
+  actorTic(project, state, monster);
+  assert.equal(monster.actorState.index, null);
+  assert.equal(monster.actorState.gone, true);
+});
+
+test('an action jumping back to its own frame does not advance past it', () => {
+  const { project, state, monster } = room('Guard');
+  const actor = project.actors[0];
+  actor.states.frames = [frame('TNT1', 'A', 1, [{ name: 'A_Jump', args: [256, 'Spawn'], named: {} }], 'Spawn'),
+    frame('TNT1', 'B', 4, [], 'Spawn')];
+  actor.states.labels = { Spawn: 0 };
+  actorTic(project, state, monster);
+  assert.equal(monster.actorState.index, 0);
+  assert.equal(monster.actorState.entered, false);
+});
 
 test('the Spider Mastermind attack the imported states call actually fires', () => {
   for (const name of ['A_SPosAttackUseAtkSound', 'A_SposAttackUseAtkSound']) {

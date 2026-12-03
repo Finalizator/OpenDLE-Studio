@@ -209,57 +209,51 @@ export function actorTic(project, state, entity, moveTarget = true) {
     return;
   }
   const frames = actor.states.frames;
-  const frame = frames[runtime.index];
-  if (!frame) return;
-  // The sprite follows the state the machine is in, every tic. It used to be set only when
-  // the machine landed on a `goto` or a label, which meant a state entered by that `goto`
-  // never showed: a monster's pain clip stayed on screen after it had gone back to See, and
-  // a barrel kept its standing frame through the whole explosion.
-  syncActorSprite(project, state, entity, actor, runtime);
-  if (frame.kind === 'frame') {
+  let frame = frames[runtime.index], transitions = 0;
+  while (frame) {
+    if (frame.kind !== 'frame') {
+      if (++transitions > frames.length) throw new Error(`Actor "${actor.name}" has a state transition loop without a timed frame`);
+      runtime.entered = false;
+      if (frame.kind === 'stop') { runtime.index = null; runtime.stopped = true; return; }
+      if (frame.kind === 'null') { runtime.index = null; runtime.stopped = true; runtime.gone = true; return; }
+      if (frame.kind === 'wait') return;
+      if (frame.kind === 'goto' || frame.kind === 'loop') {
+        const target = frame.kind === 'loop' ? frame.label : frame.target;
+        let resolved = labelIndex(actor, target);
+        if (resolved === null && Number.isInteger(frame.targetIndex) && frame.targetIndex !== runtime.index) {
+          resolved = frame.targetIndex;
+        }
+        runtime.index = resolved;
+        if (resolved === null) return;
+        entity.stateLabel = String(target);
+      } else runtime.index++;
+      frame = frames[runtime.index];
+      continue;
+    }
+    // Keep the displayed sprite synchronized with the current state on every tic.
+    syncActorSprite(project, state, entity, actor, runtime);
     if (runtime.tics <= 0) runtime.tics = Math.max(0, frame.duration);
-    // Actions execute once, when the frame is entered.
     if (!runtime.entered) {
       runtime.entered = true;
       const enteredIndex = runtime.index;
       runActions(project, state, entity, actor, frame.actions, { moveTarget });
-      // An action may have moved the machine (A_Jump, A_Look, A_Chase, Pain, ...).
-      // The new state's first frame must run from the top on the next tic, not be
-      // skipped by this frame's own countdown and advance.
-      if (runtime.index !== enteredIndex) return;
+      // An action may have moved the machine; do not advance the old frame.
+      if (runtime.index !== enteredIndex || !runtime.entered) return;
     }
     if (frame.duration < 0) return;
+    if (frame.duration === 0) {
+      if (++transitions > frames.length) throw new Error(`Actor "${actor.name}" has a state transition loop without a timed frame`);
+      runtime.entered = false;
+      runtime.index++;
+      frame = frames[runtime.index];
+      continue;
+    }
     runtime.tics--;
     if (runtime.tics > 0) return;
     runtime.entered = false;
     runtime.index++;
     return;
   }
-  // Non-frame records immediately move the machine.
-  runtime.entered = false;
-  if (frame.kind === 'stop') { runtime.index = null; runtime.stopped = true; return; }
-  // Doom's S_NULL: the state does not hold a frame, the thing leaves the level. A barrel's
-  // blast ends this way, which is why a destroyed barrel is gone rather than standing on the
-  // last picture of its own explosion.
-  if (frame.kind === 'null') { runtime.index = null; runtime.stopped = true; runtime.gone = true; return; }
-  if (frame.kind === 'goto' || frame.kind === 'loop') {
-    const target = frame.kind === 'loop' ? frame.label : frame.target;
-    let resolved = labelIndex(actor, target);
-    // A relative target (`Goto Missile+2`) or one inherited through `Super::X` is not a label of
-    // this actor, so the lookup returned null and the state machine stopped dead mid-fight. The
-    // importer had already worked the destination out and stored it as `targetIndex`, and nothing
-    // ever read that number. The self-index it falls back to is refused, because following it
-    // would spin the same tic for ever instead of freezing the actor.
-    if (resolved === null && Number.isInteger(frame.targetIndex) && frame.targetIndex !== runtime.index) {
-      resolved = frame.targetIndex;
-    }
-    runtime.index = resolved === null ? null : resolved;
-    // A rule asks which state an actor is in; a `goto` back into a label counts.
-    if (resolved !== null) entity.stateLabel = String(target);
-    return;
-  }
-  if (frame.kind === 'wait') return;
-  runtime.index++;
 }
 
 /** Runs a frame's action list; unknown actions are counted for diagnostics. */

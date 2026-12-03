@@ -131,6 +131,7 @@ class OpenDLETrace : StaticEventHandler
 		string name = nameCvar ? nameCvar.GetString() : "";
 		CVar distanceCvar = CVar.GetCVar('odt_spawn_distance');
 		double distance = distanceCvar ? distanceCvar.GetFloat() : 96.0;
+		CVar floorCvar = CVar.GetCVar('odt_spawn_floor');
 		Actor player = players[0].mo;
 		if (player == null || name == "") return;
 		// A vector is built from a bare parenthesised triple in ZScript, not by calling a
@@ -138,7 +139,8 @@ class OpenDLETrace : StaticEventHandler
 		vector3 placement = player.pos;
 		placement.x += cos(player.angle) * distance;
 		placement.y += sin(player.angle) * distance;
-		placement.z += 8;
+		if (floorCvar && floorCvar.GetInt()) placement.z = Actor.ONFLOORZ;
+		else placement.z += 8;
 
 		if (name == "ZombieMan") spawned = Actor.Spawn("ZombieMan", placement);
 		else if (name == "ShotgunGuy") spawned = Actor.Spawn("ShotgunGuy", placement);

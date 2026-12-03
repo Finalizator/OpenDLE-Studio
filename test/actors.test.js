@@ -285,13 +285,37 @@ test('imported actors drive enemy behaviour: see, chase and fire', () => {
   const actor = actorOf(project, imp);
   assert.equal(actor.name, 'DoomImp');
   assert.equal(imp.health, 60);
-  // Wake the monster and run two seconds of tics.
+  // Wake the monster and run four seconds of tics.
   setActorState(project, imp, 'See');
   const start = { x: imp.x, y: imp.y };
-  for (let tic = 0; tic < 70; tic++) actorTic(project, state, imp);
+  let attacked = false;
+  for (let tic = 0; tic < 140; tic++) {
+    actorTic(project, state, imp);
+    attacked ||= state.projectiles.length > 0 || ['Missile', 'Melee'].includes(imp.stateLabel);
+  }
   assert.ok(Math.hypot(imp.x - start.x, imp.y - start.y) > 16, 'the imp closes distance towards the player');
-  assert.ok(state.projectiles.length > 0 || imp.stateLabel === 'Missile', 'the imp attacks with its own missile state');
+  assert.ok(attacked, 'the imp attacks with its own states');
   assert.ok(state.sounds.length > 0, 'actor sounds are emitted');
+});
+
+test('a fallback zombieman uses its missile attack at close range', () => {
+  const project = createProject();
+  project.actors = buildVanillaActors();
+  const state = createRuntime(project);
+  const guard = { id: 'guard', type: 'enemy', name: 'ZombieMan', doomType: 3004,
+    x: state.player.x + 45, y: state.player.y, health: 20, elevation: 0, angle: 180, justHit: true };
+  state.entities.push(guard);
+  initialiseActorEntities(project, state.entities);
+  setActorState(project, guard, 'See');
+  actorTic(project, state, guard);
+  assert.equal(guard.stateLabel, 'Missile');
+});
+
+test('fallback melee-only monsters do not acquire a missile attack', () => {
+  const demon = buildVanillaActors().find(actor => actor.name === 'Demon');
+  assert.ok(demon);
+  assert.ok(Object.hasOwn(demon.states.labels, 'Melee'));
+  assert.equal(Object.hasOwn(demon.states.labels, 'Missile'), false);
 });
 
 test('actor deaths run the Death state and stop at its end', () => {

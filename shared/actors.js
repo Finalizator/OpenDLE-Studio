@@ -395,12 +395,10 @@ function measuredStates(actor, measured) {
   for (let index = 0; index < see.length; index++) see[index].actions = [{ name: actor.walkAction, args: [], named: {} }];
   push('See', see.length ? [...see, { kind: 'loop', target: 'See' }] : []);
 
-  // Melee and Missile are the same block in Doom; the attack lands on the last frame.
   const attack = withAction(framesOf('Missile'), (measured.Missile || []).length - 1, actor.missileAction);
-  const melee = withAction(framesOf('Melee'), (measured.Melee || []).length - 1,
-    actor.meleeAction && actor.meleeAction !== actor.missileAction ? actor.meleeAction : null);
-  push('Melee', [...(measured.Melee ? melee : attack.map(entry => ({ ...entry }))), { kind: 'goto', target: 'See' }]);
-  push('Missile', [...attack, { kind: 'goto', target: 'See' }]);
+  const melee = withAction(framesOf('Melee'), (measured.Melee || []).length - 1, actor.meleeAction);
+  if (measured.Melee) push('Melee', [...melee, { kind: 'goto', target: 'See' }]);
+  if (measured.Missile) push('Missile', [...attack, { kind: 'goto', target: 'See' }]);
 
   // Pain interrupts and returns to See; the measured block already has Doom's frame count.
   push('Pain', [...withAction(framesOf('Pain'), (measured.Pain || []).length - 1, 'A_Pain', false),

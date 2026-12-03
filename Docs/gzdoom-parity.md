@@ -24,6 +24,17 @@ and records what happened:
 | `measure-actors.mjs` | measures every classic monster and writes `shared/vanilla-animations.js` |
 
 ```
+
+For silent, windowless traces on Linux, run for example:
+
+```
+env DISPLAY= WAYLAND_DISPLAY= SDL_VIDEODRIVER=offscreen npm run gzdoom:diff -- actor-zombieman-chase
+```
+
+The floor-aligned Zombieman chase scenario currently diverges at tic 0: OpenDLE's
+generated editable rules move the actor before GZDoom leaves its Spawn state. The rules
+also make chase and attack decisions independently of the authored frame cadence, so
+this trace is not a parity pass.
 npm run gzdoom:fetch
 npm run gzdoom:diff -- map01-idle
 ```
@@ -195,6 +206,12 @@ player-alert timer is not running. Older unmodified generated rule bodies are up
 project is opened; edited bodies are left alone. The target-aware movement and alert conditions
 are available as event commands for custom rules. Attack-state facing and chaingunner refire
 checks continue to run even when editable rules own the look and chase decisions.
+
+Actor state jumps and zero-duration frames now advance without an extra tic; a cycle without a
+timed frame raises an error rather than hanging. Measured fallback monsters only receive the
+melee and missile states present in their measured tables, including the Imp's melee action.
+State changes made by an action still enter their new frame on the next OpenDLE tic, so their
+timing remains a separate parity gap.
 
 The source comparison is not proof of complete monster parity. Friendly target search and
 friendly-fire avoidance approximate GZDoom; master/minion relationships, level and TID hate rules,

@@ -10,5 +10,6 @@
   "face": true,
   "spawnActor": "ZombieMan",
   "spawnDistance": 160,
+  "spawnFloor": true,
   "soloMonsters": true
 }
