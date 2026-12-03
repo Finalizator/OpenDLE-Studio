@@ -459,6 +459,7 @@ test('saving mid-fight with an imported actor table survives a reload', async ()
   const imp = state.entities.find(entity => entity.id === 'imp1');
   imp.actorState.threshold = 37;
   imp.actorState.justAttacked = true;
+  imp.actorState.lastEnemyId = '$player';
   imp.targetId = '$player';
   const identity = await gameSaveIdentity(project);
   const record = captureGameSave(project, state, identity);
@@ -470,6 +471,7 @@ test('saving mid-fight with an imported actor table survives a reload', async ()
   const restoredImp = runtime.entities.find(entity => entity.id === 'imp1');
   assert.equal(restoredImp.actorState.threshold, 37);
   assert.equal(restoredImp.actorState.justAttacked, true);
+  assert.equal(restoredImp.actorState.lastEnemyId, '$player');
   assert.equal(restoredImp.targetId, '$player');
   assert.ok(runtime.playerStats.bullets < 40, 'ammo spent before the save is kept');
   // The weapon state machine has to keep working after the load.

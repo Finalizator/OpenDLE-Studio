@@ -144,6 +144,8 @@ export function compileActorRecord(actor, { knownActors = new Map(), index = 0 }
     mass: clamp(numberProp(properties, 'Mass', 100), 0, 1e12),
     reactionTime: clamp(numberProp(properties, 'ReactionTime', 8), 0, 1000),
     defThreshold: clamp(numberProp(properties, 'DefThreshold', 100), 0, 1000000),
+    infightingGroup: clamp(numberProp(properties, 'InfightingGroup', 0), 0, 1000000),
+    projectileGroup: clamp(numberProp(properties, 'ProjectileGroup', 0), -1, 1000000),
     missileChanceMult: prop(properties, 'MissileChanceMult') === undefined ? null : clamp(numberProp(properties, 'MissileChanceMult', 1), 0, 1000),
     minMissileChance: prop(properties, 'MinMissileChance') === undefined ? null : clamp(numberProp(properties, 'MinMissileChance', 200), 0, 1000000),
     maxTargetRange: prop(properties, 'MaxTargetRange') === undefined ? null : clamp(numberProp(properties, 'MaxTargetRange', 0), 0, 1000000),
@@ -810,7 +812,7 @@ export function applyDehacked(actors, changes, warnings = []) {
     const name = thingName(doomedNum);
     const target = actors.find(actor => actor.name.toLowerCase() === String(name || '').toLowerCase()) || byDoomed.get(doomedNum);
     if (!target) { warnings.push(`DEHACKED Thing ${doomedNum}${name ? ` (${name})` : ''} has no matching actor in this project.`); continue; }
-    for (const key of ['health', 'speed', 'painChance', 'radius', 'height', 'mass', 'damage', 'reactionTime']) {
+    for (const key of ['health', 'speed', 'painChance', 'radius', 'height', 'mass', 'damage', 'reactionTime', 'infightingGroup', 'projectileGroup']) {
       if (change[key] !== undefined && change[key] !== null) target[key] = change[key];
     }
     for (const [soundKey, field] of [['seeSound', 'see'], ['painSound', 'pain'], ['deathSound', 'death'],

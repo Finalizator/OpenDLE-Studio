@@ -257,6 +257,23 @@ test('enemy hitscan uses deterministic Doom-style scatter: misses increase with 
   enemyHitscan(state, shooter, { damage: 100, diceSides: 1, range: 2048, spread: 0, pellets: 3 });
   assert.equal(state.playerStats.health, 100);
 });
+
+test('scripted shotgun pellets share the invisible target aim penalty', () => {
+  const { state } = weapons(), shooter = state.entities.find(e => e.id === 'enemy');
+  state.walls = []; state.sectors = [];
+  shooter.x = 0; shooter.y = 0; state.player.x = 600; state.player.y = 0; state.player.z = 0;
+  state.playerStats.invisible = 100;
+  let hits = 0;
+  for (let i = 0; i < 1000; i++) {
+    state.playerStats.health = 100;
+    enemyHitscan(state, shooter, { damage: 1, diceSides: 1, range: 2048, spread: 0, pellets: 3 });
+    const damage = 100 - state.playerStats.health;
+    assert.ok(damage === 0 || damage === 3);
+    if (damage) hits++;
+  }
+  assert.ok(hits > 0 && hits < 100, `invisible hits ${hits}`);
+});
+
 test('enemy hitscan stops at the nearest living monster and continues after it dies', () => {
   const { state } = weapons(), shooter = state.entities.find(e => e.id === 'enemy');
   state.walls = []; state.sectors = [];

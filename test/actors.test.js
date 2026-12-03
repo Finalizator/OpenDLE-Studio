@@ -199,7 +199,7 @@ test('DEHACKED patches bind through mobjinfo indexes and editor numbers', () => 
   assert.equal(thingName(999999), null);
   const patch = parseDehacked([
     'Patch File for DeHackEd v3.0', 'Doom version = 21', 'Patch format = 6', '',
-    'Thing 12 (Imp)', 'Hit points = 999', 'Pain chance = 0', 'Speed = 20', '',
+    'Thing 12 (Imp)', 'Hit points = 999', 'Pain chance = 0', 'Speed = 20', 'Infighting group = 7', 'Projectile group = 2', '',
     '[CODEPTR]', 'Frame 100 = A_Look', '',
     'Misc', 'Initial Health = 150',
   ].join('\n'));
@@ -213,6 +213,8 @@ test('DEHACKED patches bind through mobjinfo indexes and editor numbers', () => 
   applyDehacked(actors, merged, warnings);
   const imp = actors.find(actor => actor.name === 'DoomImp');
   assert.equal(imp.health, 999);
+  assert.equal(imp.infightingGroup, 7);
+  assert.equal(imp.projectileGroup, 2);
   assert.equal(imp.speed, 20);
   assert.equal(imp.painChance, 0);
   assert.equal(imp.dehacked, true);

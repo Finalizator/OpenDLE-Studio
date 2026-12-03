@@ -12,7 +12,7 @@ import { postFxParamDefault } from './post-fx.js';
 import { TIC_RATE, stepActors, advanceThrusts, stepThingGravity, stepProjectiles, runProjectileDeath, beginWeapon, weaponTic, playWeaponState,
   initialiseActorEntities, installActorProjectileSprites, missileProjectile, saySound, hurtActor,
   setActorState, actorStateBusy, explodeAt, homeMissile, bfgSpray, projectileActor, labelIndex,
-  actorTarget, setActorTarget, actorFlag, actorShootable, projectActorIndex } from './actor-runtime.js';
+  actorTarget, setActorTarget, actorFlag, actorOf, actorShootable, projectActorIndex, canProjectileHurt } from './actor-runtime.js';
 import { SLOW_TURN_RATIO, SLOW_TURN_TICS, TURN_SPEED, ZERO_MOMENTUM, advanceMomentum, bamPerDegreePerSecond, bobFor,
   momentumSpeed, resetMomentum, thrustFor, thrustTowards, turnStep } from './player-motion.js';
 import { HL2_MOVEMENT, clampHorizontal, horizontalStep, measuredVelocity } from './source-motion.js';
@@ -1343,7 +1343,9 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
   stepProjectiles(project, state, dt);
   settleGroundActors(state);
   advanceProjectiles(state, dt, projectile => runProjectileDeath(project, state, projectile),
-    (entity, amount, source, damageType) => hurtActor(project, state, entity, amount, source, damageType));
+    (entity, amount, source, damageType) => hurtActor(project, state, entity, amount, source, damageType),
+    (entity, source) => canProjectileHurt(project, state, entity, source),
+    entity => entity === state.player || actorShootable(project, entity) || actorFlag(actorOf(project, entity), 'SOLID', entity));
   stage('projectiles');
   applySectorDamage(state, dt);
   activateWallTriggers(state);

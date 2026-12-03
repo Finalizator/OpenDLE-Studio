@@ -830,7 +830,7 @@ function mancubusVolley(ctx, first, second) {
   }
 }
 
-/** Spawns a projectile actor owned by an enemy, aimed at the player. */
+/** Spawns a projectile actor owned by an enemy, aimed at its target. */
 export function spawnActorProjectile(project, state, owner, projectileName, { speed = 0, damage = null, angle = null } = {}) {
   const aim = actorTarget(state, owner);
   const index = projectilesByName(project);
@@ -839,9 +839,9 @@ export function spawnActorProjectile(project, state, owner, projectileName, { sp
   const clips = actor ? actorProjectileClips(project, actor) : { fly: null, impact: null };
   const missileSpeed = speed || actor?.speed || 10;
   const damageValue = damage ?? actor?.damage ?? 0;
-  const radians = angle ?? Math.atan2(aim.y - owner.y, aim.x - owner.x);
-  const originZ = floorAt(state, owner) + Math.min(32, (owner.height || 56) * .5);
-  const targetZ = floorAt(state, aim) + 32;
+  const radians = (angle ?? Math.atan2(aim.y - owner.y, aim.x - owner.x)) + shadowOffset(project, state, owner, aim, 22.5);
+  const originZ = floorAt(state, owner) + 32;
+  const targetZ = floorAt(state, aim) + Math.min(32, entityHeight(aim));
   const horizontal = Math.hypot(aim.x - owner.x, aim.y - owner.y);
   const pitch = Math.atan2(targetZ - originZ, Math.max(1, horizontal));
   state.projectiles.push({
@@ -853,7 +853,7 @@ export function spawnActorProjectile(project, state, owner, projectileName, { sp
     speed: missileSpeed * TIC_RATE, damage: damageValue, diceSides: 8, radius: 0,
     damageType: actor?.damageType || null,
     age: 0, color: '#ff8833', clipId: clips.fly, impactClipId: clips.impact,
-    tracerId: actor?.flags?.SEEKERMISSILE === true ? '$player' : null,
+    tracerId: actor?.flags?.SEEKERMISSILE === true ? (aim === state.player ? '$player' : aim.id) : null,
   });
   return actor;
 }
@@ -910,8 +910,11 @@ const targetDistance = (state, entity) => {
   const target = targetPosition(state, entity);
   return Math.hypot(target.x - entity.x, target.y - entity.y);
 };
-const meleeable = (state, entity, actor) => checkMeleeRange(state, entity, targetPosition(state, entity),
-  { ignoreVertical: actorFlag(actor, 'NOVERTICALMELEERANGE', entity) });
+const meleeable = ({ project, state, entity, actor }) => {
+  const target = targetPosition(state, entity);
+  return !actorFriends(project, state, entity, target) && checkMeleeRange(state, entity, target,
+    { ignoreVertical: actorFlag(actor, 'NOVERTICALMELEERANGE', entity) });
+};
 
 /**
  * A DECORATE actor flag, with a per-entity override (`A_ChangeFlag`) taking precedence.
@@ -935,6 +938,65 @@ export function actorShootable(project, entity) {
   return actorFlag(actor, 'SHOOTABLE', entity);
 }
 
+function actorFriends(project, state, entity, other) {
+  return actorFlag(actorOf(project, entity), 'FRIENDLY', entity) &&
+    (other === state.player || actorFlag(actorOf(project, other), 'FRIENDLY', other));
+}
+
+function shadowOffset(project, state, entity, target, spread) {
+  const actor = actorOf(project, entity);
+  const shadowed = target === state.player ? state.playerStats.invisible > 0 : actorFlag(actorOf(project, target), 'SHADOW', target);
+  if (!shadowed || (actorFlag(actor, 'SEEINVISIBLE', entity) && !actorFlag(actor, 'SHADOWAIM', entity))) return 0;
+  return (randomDamage(state, 1, 256) - randomDamage(state, 1, 256)) * spread / 256 * Math.PI / 180;
+}
+
+function actorSpecies(project, actor) {
+  if (!actor) return null;
+  if (actor.species) return String(actor.species).toLowerCase();
+  const index = projectActorIndex(project), seen = new Set();
+  let current = actor;
+  while (current.parent && !seen.has(current.name.toLowerCase())) {
+    seen.add(current.name.toLowerCase());
+    const parent = index.byName.get(String(current.parent).toLowerCase());
+    if (!parent || !actorFlag(parent, 'MONSTER')) break;
+    current = parent;
+  }
+  return String(current.name).toLowerCase();
+}
+
+/** Whether a direct monster projectile may hurt its victim under normal Doom infighting rules. */
+export function canProjectileHurt(project, state, victim, source) {
+  if (victim === state.player) return true;
+  if (!actorShootable(project, victim)) return false;
+  if (source === state.player || !source) return true;
+  const targetActor = actorOf(project, victim), sourceActor = actorOf(project, source);
+  if (!targetActor || !sourceActor) return true;
+  if (actorFriends(project, state, victim, source)) return actorFlag(sourceActor, 'HARMFRIENDS', source);
+  if (actorFlag(targetActor, 'FRIENDLY', victim) !== actorFlag(sourceActor, 'FRIENDLY', source)) return true;
+  const group = targetActor.projectileGroup ?? 0;
+  if (group === -1) return true;
+  if (group !== 0) return group !== (sourceActor.projectileGroup ?? 0);
+  return actorFlag(targetActor, 'DOHARMSPECIES', victim) || actorSpecies(project, targetActor) !== actorSpecies(project, sourceActor);
+}
+
+function findFriendlyEnemy(project, state, entity, range = SIGHT_RANGE) {
+  return state.entities.find(other => other !== entity && other.type === 'enemy' && other.health > 0 &&
+    !other.dormant && actorShootable(project, other) && !actorFlag(actorOf(project, other), 'NEVERTARGET', other) &&
+    !actorFriends(project, state, entity, other) && canSeeTarget(state, entity, other, range));
+}
+
+function friendlyShotBlocked(project, state, entity, target) {
+  const distance = Math.hypot(target.x - entity.x, target.y - entity.y);
+  if (!(distance > 0)) return false;
+  const origin = { x: entity.x, y: entity.y, z: floorAt(state, entity) + entityHeight(entity) / 2 + 8 };
+  const angle = Math.atan2(target.y - entity.y, target.x - entity.x);
+  const canHit = candidate => actorShootable(project, candidate);
+  const pitch = monsterAimPitch(state, entity, origin, angle, distance, canHit);
+  const direction = { x: Math.cos(angle) * Math.cos(pitch), y: Math.sin(angle) * Math.cos(pitch), z: Math.sin(pitch) };
+  const hit = monsterShotTarget(state, entity, origin, direction, distance, canHit);
+  return Boolean(hit && hit !== target && actorFriends(project, state, entity, hit));
+}
+
 function mayRetaliate(project, state, entity, actor, source, runtime) {
   if (!source || source === entity) return false;
   const player = source === state.player;
@@ -945,12 +1007,13 @@ function mayRetaliate(project, state, entity, actor, source, runtime) {
   if (!player && (!actorShootable(project, source) || actorFlag(sourceActor, 'NEVERTARGET', source) ||
       (actorFlag(sourceActor, 'NOTARGET', source) && !hostile))) return false;
   if (entity.targetId && actorFlag(actor, 'NOTARGETSWITCH', entity)) return false;
+  if (actor?.infightingGroup && actor.infightingGroup === sourceActor?.infightingGroup) return false;
   if (runtime.threshold > 0 && !actorFlag(actor, 'QUICKTORETALIATE', entity)) return false;
   if (friendly && sourceFriendly) return false;
   if (player && actorFlag(actor, 'NOHATEPLAYERS', entity)) return false;
   if (!player && !hostile && actorFlag(actor, 'NOINFIGHTING', entity) && !actorFlag(actor, 'FORCEINFIGHTING', entity)) return false;
   if (!player && actorFlag(actor, 'NOINFIGHTSPECIES', entity) && actor && sourceActor &&
-      String(actor.species || actor.name).toLowerCase() === String(sourceActor.species || sourceActor.name).toLowerCase()) return false;
+      actorSpecies(project, actor) === actorSpecies(project, sourceActor)) return false;
   return true;
 }
 
@@ -1066,6 +1129,10 @@ export function hurtActor(project, state, entity, amount, source = null, damageT
   runtime.reactionTime = 0;
   const sourceId = source === state.player ? '$player' : source?.id;
   if (sourceId && source !== entity && (sourceId === entity.targetId || mayRetaliate(project, state, entity, actor, source, runtime))) {
+    if (sourceId !== entity.targetId) {
+      const last = runtime.lastEnemyId === '$player' ? state.playerStats : state.entities.find(item => item.id === runtime.lastEnemyId);
+      if (!last || last.health <= 0 || runtime.lastEnemyId !== '$player') runtime.lastEnemyId = entity.targetId || null;
+    }
     entity.targetId = sourceId;
     runtime.threshold = actor?.defThreshold ?? 100;
   }
@@ -1085,7 +1152,7 @@ export function hurtActor(project, state, entity, amount, source = null, damageT
 
 /** A melee attack that only lands inside Doom's melee range, and says so when it misses. */
 function meleeAttack(ctx, damage, diceSides) {
-  if (!meleeable(ctx.state, ctx.entity, ctx.actor)) return;
+  if (!meleeable(ctx)) return;
   damageMeleeTarget(ctx, damage, diceSides);
   saySound(ctx.state, 'DSCLAW', ctx.entity);
 }
@@ -1102,7 +1169,8 @@ function monsterAim(ctx) {
   const { state, entity } = ctx;
   const target = targetPosition(state, entity);
   const origin = { x: entity.x, y: entity.y, z: floorAt(state, entity) + entityHeight(entity) / 2 + 8 };
-  const aim = Math.atan2(target.y - entity.y, target.x - entity.x);
+  const aim = Math.atan2(target.y - entity.y, target.x - entity.x) + shadowOffset(ctx.project, state, entity, target, 45);
+  entity.angle = aim * 180 / Math.PI;
   const reach = 2048;
   const pitch = monsterAimPitch(state, entity, origin, aim, reach, candidate => actorShootable(ctx.project, candidate));
   return { origin, aim, pitch, reach };
@@ -1170,8 +1238,16 @@ export const ACTIONS = {
   ACS_Suspend(ctx) { suspendAcs(ctx, false); },
   ACS_Terminate(ctx) { suspendAcs(ctx, false, true); },
   A_Look(ctx) {
-    const { state, entity, actor } = ctx;
+    const { project, state, entity, actor } = ctx;
     if (entity.dormant) return;
+    if (actorFlag(actor, 'FRIENDLY', entity)) {
+      const enemy = findFriendlyEnemy(project, state, entity);
+      if (!enemy) return;
+      setActorTarget(entity, enemy);
+      saySound(state, actor.sounds?.see, entity);
+      setActorState(project, entity, 'See');
+      return;
+    }
     // Doom's A_Look only looks for a player, inside a 180 degree cone unless the
     // actor has LOOKALLAROUND, and wakes on gunfire through P_RecursiveSound. An
     // AMBUSH monster ignores the sound and only reacts to what it can see.
@@ -1216,18 +1292,20 @@ export const ACTIONS = {
     // argument 0 is a flag bitfield, 2 and 1 bound the sight range, 4 is the view
     // angle and 5 names the state to wake into. Reading 0 as a distance and 4 as the
     // state label — the old mapping — made every A_LookEx with default flags blind.
-    const { state, entity, actor } = ctx;
+    const { project, state, entity, actor } = ctx;
     const minSeed = numArg(ctx, 1, 0);
     const maxSeed = numArg(ctx, 2, 0);
     const fov = numArg(ctx, 4, 0) || 180;
-    if (!canSeePlayer(state, entity, maxSeed > 0 ? maxSeed : SIGHT_RANGE, fov)) return;
-    if (minSeed > 0 && Math.hypot(state.player.x - entity.x, state.player.y - entity.y) <= minSeed) return;
-    setActorTarget(entity, state.player);
+    const target = actorFlag(actor, 'FRIENDLY', entity)
+      ? findFriendlyEnemy(project, state, entity, maxSeed > 0 ? maxSeed : SIGHT_RANGE)
+      : canSeePlayer(state, entity, maxSeed > 0 ? maxSeed : SIGHT_RANGE, fov) ? state.player : null;
+    if (!target || (minSeed > 0 && Math.hypot(target.x - entity.x, target.y - entity.y) <= minSeed)) return;
+    setActorTarget(entity, target);
     saySound(state, actor.sounds?.see, entity);
     setActorState(ctx.project, entity, arg(ctx, 5) || 'See');
   },
   A_Chase(ctx) {
-    const { state, entity, actor } = ctx;
+    const { project, state, entity, actor } = ctx;
     if (entity.health <= 0 || entity.dormant) return;
     // A charging Lost Soul is flown by `advanceSkullfly`, not walked by its AI.
     if (entity.skullfly) return;
@@ -1236,7 +1314,24 @@ export const ACTIONS = {
       const current = entity.targetId === '$player' ? state.playerStats : state.entities.find(item => item.id === entity.targetId);
       runtime.threshold = current && current.health > 0 ? runtime.threshold - 1 : 0;
     }
+    if (entity.targetId && entity.targetId !== '$player' &&
+        !state.entities.some(other => other.id === entity.targetId && other.health > 0 && actorShootable(project, other))) {
+      const last = runtime.lastEnemyId === '$player' ? (state.playerStats.health > 0 ? state.player : null) :
+        state.entities.find(other => other.id === runtime.lastEnemyId && other.health > 0 && actorShootable(project, other));
+      const playerVisible = state.playerStats.health > 0 && canSeePlayer(state, entity, SIGHT_RANGE);
+      if (last && !actorFriends(project, state, entity, last) &&
+          (actorFlag(actor, 'FRIENDLY', entity) || !playerVisible)) {
+        setActorTarget(entity, last);
+        runtime.lastEnemyId = null;
+      } else if (playerVisible && !actorFlag(actor, 'FRIENDLY', entity)) setActorTarget(entity, state.player);
+    }
     if (runtime.reactionTime > 0) runtime.reactionTime--;
+    if (actorFlag(actor, 'FRIENDLY', entity) && (!entity.targetId ||
+        (entity.targetId !== '$player' && !state.entities.some(other => other.id === entity.targetId && other.health > 0 && actorShootable(project, other))))) {
+      const enemy = findFriendlyEnemy(project, state, entity);
+      if (!enemy) { setActorTarget(entity, null); return; }
+      setActorTarget(entity, enemy);
+    }
     // Doom's chase ticks move the monster, then decide whether it may attack.
     const speed = (entity.actorSpeed || actor.speed || 8) * TIC_RATE * (ctx.fast || state.settings?.fastMonsters ? 2 : 1);
     moveEnemy(state, entity, speed, 1 / TIC_RATE, targetPosition(state, entity));
@@ -1246,7 +1341,7 @@ export const ACTIONS = {
     const missileLabel = arg(ctx, 1) || 'Missile';
     const target = targetPosition(state, entity);
     const distance = Math.hypot(target.x - entity.x, target.y - entity.y);
-    if (meleeable(state, entity, actor)) {
+    if (meleeable(ctx)) {
       if (setActorState(ctx.project, entity, meleeLabel)) {
         return;
       }
@@ -1258,10 +1353,14 @@ export const ACTIONS = {
     if (!canSeeTarget(state, entity, target, SIGHT_RANGE)) return;
     if (entity.justHit) {
       entity.justHit = false;
+      if (actorFriends(project, state, entity, target) &&
+          ((target !== state.player && target.justHit) || randomDamage(state, 1, 256) - 1 <= 128)) return;
       if (setActorState(ctx.project, entity, missileLabel)) runtime.justAttacked = true;
       return;
     }
     if (runtime.reactionTime > 0) return;
+    if (actorFriends(project, state, entity, target) ||
+        (actorFlag(actor, 'FRIENDLY', entity) && friendlyShotBlocked(project, state, entity, target))) return;
     // P_CheckMissileRange: "no melee attack, so fire more" — the 128 is subtracted only from a
     // monster that cannot punch, and subtracting it from all of them let every ranged-only type
     // (Zombieman, chaingunner, arachnotron, mancubus) open fire from twice the distance Doom allows.
@@ -1290,7 +1389,8 @@ export const ACTIONS = {
     const { state, entity } = ctx;
     if (entity.health <= 0) return;
     const target = targetPosition(state, entity);
-    entity.angle = Math.atan2(target.y - entity.y, target.x - entity.x) * 180 / Math.PI;
+    entity.angle = (Math.atan2(target.y - entity.y, target.x - entity.x) +
+      shadowOffset(ctx.project, state, entity, target, 45)) * 180 / Math.PI;
   },
   A_Pain(ctx) {
     saySound(ctx.state, ctx.actor.sounds?.pain, ctx.entity);
@@ -1554,7 +1654,7 @@ export const ACTIONS = {
   A_CentaurDefend(ctx) {
     ACTIONS.A_FaceTarget(ctx);
     const { project, state, entity } = ctx;
-    if (!meleeable(state, entity, ctx.actor)) return;
+    if (!meleeable(ctx)) return;
     if (randomRange(state, 0, 255) >= 32) return;
     entity.invulnerable = false;
     entity.reflective = false;
@@ -1591,7 +1691,7 @@ export const ACTIONS = {
   A_SkelWhoosh(ctx) { saySound(ctx.state, 'skeleton/swing', ctx.entity); },
   A_SkelFist(ctx) {
     const { state, entity } = ctx;
-    if (!meleeable(state, entity, ctx.actor)) return;
+    if (!meleeable(ctx)) return;
     damageMeleeTarget(ctx, 6, 10);
     saySound(state, 'skeleton/melee', entity);
   },
@@ -1621,19 +1721,19 @@ export const ACTIONS = {
   },
   A_TroopAttack(ctx) {
     const { state, entity } = ctx;
-    if (meleeable(state, entity, ctx.actor)) { damageMeleeTarget(ctx, 3, 8); saySound(state, 'DSCLAW', entity); return; }
+    if (meleeable(ctx)) { damageMeleeTarget(ctx, 3, 8); saySound(state, 'DSCLAW', entity); return; }
     spawnActorProjectile(ctx.project, state, entity, actorMissile(ctx, 'DoomImpBall'));
     saySound(state, 'DSPISTOL', entity, 70);
   },
   A_SargAttack(ctx) {
     const { state, entity } = ctx;
-    if (!meleeable(state, entity, ctx.actor)) return;
+    if (!meleeable(ctx)) return;
     damageMeleeTarget(ctx, 4, 10);
     saySound(state, 'DSCLAW', entity);
   },
   A_HeadAttack(ctx) {
     const { state, entity } = ctx;
-    if (meleeable(state, entity, ctx.actor)) {
+    if (meleeable(ctx)) {
       damageMeleeTarget(ctx, 10, 6);
       saySound(state, 'DSCACATT', entity);
       return;
@@ -1643,7 +1743,7 @@ export const ACTIONS = {
   },
   A_BruisAttack(ctx) {
     const { state, entity } = ctx;
-    if (meleeable(state, entity, ctx.actor)) { damageMeleeTarget(ctx, 10, 8); saySound(state, 'DSCLAW', entity); return; }
+    if (meleeable(ctx)) { damageMeleeTarget(ctx, 10, 8); saySound(state, 'DSCLAW', entity); return; }
     spawnActorProjectile(ctx.project, state, entity, actorMissile(ctx, 'BaronBall'));
     saySound(state, 'DSPISTOL', entity, 70);
   },
@@ -1687,7 +1787,7 @@ export const ACTIONS = {
   // The melee-or-missile decision every derived engine spells `A_CustomComboAttack`.
   A_CustomComboAttack(ctx) {
     const { state, entity } = ctx;
-    if (meleeable(state, entity, ctx.actor)) { meleeAttack(ctx, 3, 8); return; }
+    if (meleeable(ctx)) { meleeAttack(ctx, 3, 8); return; }
     ACTIONS.A_FaceTarget(ctx);
     const name = String(arg(ctx, 0) || ctx.actor?.projectile || '');
     if (name) spawnActorProjectile(ctx.project, state, entity, actorMissile(ctx, name));
@@ -2109,11 +2209,11 @@ export const ACTIONS = {
     for (let pellet = 0; pellet < pellets; pellet++) monsterHitscan(ctx, damage, 3, spread);
   },
   A_CustomPunch(ctx) {
-    if (!meleeable(ctx.state, ctx.entity, ctx.actor)) return;
+    if (!meleeable(ctx)) return;
     monsterHitscan(ctx, numArg(ctx, 0, 2), 10);
   },
   A_CustomMeleeAttack(ctx) {
-    if (!meleeable(ctx.state, ctx.entity, ctx.actor)) return;
+    if (!meleeable(ctx)) return;
     damageMeleeTarget(ctx, numArg(ctx, 0, 2), 8);
     saySound(ctx.state, String(arg(ctx, 1) || ''), ctx.entity);
   },

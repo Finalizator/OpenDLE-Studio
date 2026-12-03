@@ -220,11 +220,41 @@ test('retaliation respects target-switch, infighting, friendship and shootabilit
 });
 
 test('actor imports preserve custom retaliation and missile-decision properties', () => {
-  const source = DECORATE.replace('ReactionTime 8', 'ReactionTime 8\n  DefThreshold 23\n  MissileChanceMult 0.125\n  MinMissileChance 160\n  MaxTargetRange 896\n  MeleeThreshold 196');
+  const source = DECORATE.replace('ReactionTime 8', 'ReactionTime 8\n  DefThreshold 23\n  InfightingGroup 7\n  ProjectileGroup 2\n  MissileChanceMult 0.125\n  MinMissileChance 160\n  MaxTargetRange 896\n  MeleeThreshold 196');
   const imported = importActors({ sources: [{ name: 'threshold.dec', text: source }], warnings: [] });
   const actor = imported.actors.find(actor => actor.name === 'Guard');
-  assert.deepEqual([actor.defThreshold, actor.missileChanceMult, actor.minMissileChance, actor.maxTargetRange, actor.meleeThreshold],
-    [23, .125, 160, 896, 196]);
+  assert.deepEqual([actor.defThreshold, actor.infightingGroup, actor.projectileGroup, actor.missileChanceMult, actor.minMissileChance, actor.maxTargetRange, actor.meleeThreshold],
+    [23, 7, 2, .125, 160, 896, 196]);
+});
+
+test('matching nonzero infighting groups block retaliation', () => {
+  const { project, state } = room();
+  const guard = state.entities.find(entity => entity.id === 'guard');
+  const actor = actorOf(project, guard);
+  const rival = { ...guard, id: 'rival', health: 60 };
+  state.entities.push(rival);
+  actor.infightingGroup = 7;
+  hurtActor(project, state, guard, 1, rival);
+  assert.equal(guard.targetId, undefined);
+  actor.infightingGroup = 0;
+  hurtActor(project, state, guard, 1, rival);
+  assert.equal(guard.targetId, rival.id);
+});
+
+test('a monster returns to its last living enemy when its target dies and the player is out of sight', () => {
+  const { project, state } = room();
+  const guard = state.entities.find(entity => entity.id === 'guard');
+  const first = { ...guard, id: 'first', x: 260, health: 60 };
+  const second = { ...guard, id: 'second', x: 300, health: 60 };
+  state.entities.push(first, second);
+  state.walls = [{ start: { x: 100, y: -512 }, end: { x: 100, y: 512 }, solid: true }];
+  hurtActor(project, state, guard, 1, first);
+  actorStateOf(guard).threshold = 0;
+  hurtActor(project, state, guard, 1, second);
+  assert.equal(guard.targetId, 'second');
+  second.health = 0;
+  runActions(project, state, guard, actorOf(project, guard), [{ name: 'A_Chase', args: [] }]);
+  assert.equal(guard.targetId, 'first');
 });
 
 test('imported monsters start with their reaction delay except on nightmare', () => {

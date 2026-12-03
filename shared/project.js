@@ -2081,6 +2081,8 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
         if (actor[key] !== undefined) number(actor[key], `Actor ${key}`, -1, 1e12);
       }
       if (actor.defThreshold !== undefined) number(actor.defThreshold, 'Actor defThreshold', 0, 1000000);
+      if (actor.infightingGroup !== undefined) number(actor.infightingGroup, 'Actor infightingGroup', 0, 1000000);
+      if (actor.projectileGroup !== undefined) number(actor.projectileGroup, 'Actor projectileGroup', -1, 1000000);
       for (const key of ['missileChanceMult', 'minMissileChance', 'maxTargetRange', 'meleeThreshold']) {
         if (actor[key] !== undefined && actor[key] !== null) number(actor[key], `Actor ${key}`, 0, 1000000);
       }

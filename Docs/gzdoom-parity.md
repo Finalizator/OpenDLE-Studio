@@ -176,14 +176,21 @@ in GZDoom order and pauses for a chase after a missile attack.
 Monster hitscan autoaim selects a nearby shootable enemy or player within the vertical aiming
 window and clips the window against sector portals and shaped wall apertures. Shotgun pellets
 share the slope computed before the first shot; each still scatters and rolls damage separately.
-The final shot remains subject to the normal brush, terrain and sector geometry traces.
+The final shot remains subject to the normal brush, terrain and sector geometry traces. Shadowed
+targets perturb monster aim; `SEEINVISIBLE` suppresses this unless `SHADOWAIM` is also set.
 
-The source comparison is not proof of complete monster parity. GZDoom also handles infighting
-groups, master/minion relationships, level and TID hate rules, friendly monster targeting and
-friendly-fire avoidance; these are not fully reproduced. Autoaim does not clip its aiming window
-around partially blocking brushes, terrain or 3D floors, and only considers enemy actors and the
-player, not every shootable object. Random streams, movement and chase decisions still differ
-from GZDoom, so tic-for-tic behavior is not guaranteed.
+Monster retaliation honors imported infighting groups and can recover a previous living enemy.
+Friendly monsters can acquire hostile monsters and avoid normal shots through allies. Projectile
+groups, inherited species and friendship determine whether a direct missile hit damages a monster;
+an immune solid target still stops the missile. Seeking missiles track the shooter's actual target.
+
+The source comparison is not proof of complete monster parity. Friendly target search and
+friendly-fire avoidance approximate GZDoom; master/minion relationships, level and TID hate rules,
+and several special flags are not fully reproduced. Autoaim does not clip its aiming window
+around partially blocking brushes, terrain or 3D floors, and projectile and hitscan collision only
+consider enemy actors and the player, not every shootable object. Shadow-blocking actors and
+custom shadow penalty factors are not modeled. Random streams, movement and chase decisions still
+differ from GZDoom, so tic-for-tic behavior is not guaranteed.
 
 The classic hitscan actions use the source's damage dice and horizontal spread, and shootable
 living monsters intercept shots. Melee attacks damage their target directly, require line of sight,

@@ -432,13 +432,11 @@ export function enemyHitscan(state, entity, action, onDamage, canHit) {
   if (entity.health <= 0 || !canSeePlayer(state, entity, action.range)) return;
   const origin = { x: entity.x, y: entity.y, z: floorAt(state, entity) + entityHeight(entity) / 2 + 8 };
   const dx = state.player.x - entity.x, dy = state.player.y - entity.y;
-  const angle = Math.atan2(dy, dx);
+  const blurred = state.playerStats.invisible > 0 ? (randomDamage(state, 1, 256) - randomDamage(state, 1, 256)) * 45 / 256 * Math.PI / 180 : 0;
+  const angle = Math.atan2(dy, dx) + blurred;
   const pitch = monsterAimPitch(state, entity, origin, angle, action.range, canHit);
   for (let i = 0; i < (action.pellets ?? 1); i++) {
-    // Doom's blur sphere: `P_LineAttack` fires a blurred target's attacker wide, which is what
-    // makes the player hard to hit while the sphere runs.
-    const blurred = state.playerStats.invisible > 0 ? (randomDamage(state, 1, 256) - randomDamage(state, 1, 256)) * 12 * Math.PI / 180 : 0;
-    const offset = blurred + (action.spread ? (randomDamage(state, 1, 256) - randomDamage(state, 1, 256)) * action.spread / 256 * Math.PI / 180 : 0);
+    const offset = action.spread ? (randomDamage(state, 1, 256) - randomDamage(state, 1, 256)) * action.spread / 256 * Math.PI / 180 : 0;
     const direction = { x: Math.cos(angle + offset) * Math.cos(pitch), y: Math.sin(angle + offset) * Math.cos(pitch), z: Math.sin(pitch) };
     const target = monsterShotTarget(state, entity, origin, direction, action.range, canHit);
     const damage = randomDamage(state, action.damage, action.diceSides);
@@ -644,7 +642,7 @@ function lockOn(state) {
  * Moves every projectile. `onDeath` runs where a shot lands: the actor runtime
  * passes its Death-state handler so a missile explodes from its own definition.
  */
-export function advanceProjectiles(state, dt, onDeath, onDamage) {
+export function advanceProjectiles(state, dt, onDeath, onDamage, canDamage = () => true, canCollide = () => true) {
   // `onDamage(entity, amount, source, damageType)` lets the actor runtime apply
   // pain, infighting and damage-type factors; without it the engine still lowers health.
   const hurt = (entity, amount, source, damageType) => {
@@ -665,6 +663,7 @@ export function advanceProjectiles(state, dt, onDeath, onDamage) {
       : [...state.entities.filter(entity => entity.type === 'enemy' && entity.health > 0 && entity.id !== projectile.ownerId),
         ...(state.playerStats.health > 0 ? [state.player] : [])];
     for (const entity of targets) {
+      if (!canCollide(entity)) continue;
       const distance = entityDistance(state, projectile, { x: projectile.dx, y: projectile.dy, z: projectile.dz }, entity, nearest);
       if (distance !== null) { nearest = distance; target = entity; }
     }
@@ -682,7 +681,7 @@ export function advanceProjectiles(state, dt, onDeath, onDamage) {
     if (target || nearest < travel) {
       const source = projectileSource(state, projectile);
       const hit = entity => hurt(entity, randomDamage(state, projectile.damage, projectile.diceSides), source, projectile.damageType);
-      if (target) hit(target);
+      if (target && canDamage(target, source)) hit(target);
       if (projectile.radius > 0) {
         const victims = [...state.entities.filter(e => e.type === 'enemy' && e.health > 0), ...(state.playerStats.health > 0 ? [state.player] : [])];
         for (const entity of victims) {

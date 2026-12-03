@@ -9,8 +9,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createProject, validateProject } from '../shared/project.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
-import { actorStateOf, hurtActor, runActions, setActorState } from '../shared/actor-runtime.js';
-import { monsterAimPitch, monsterShotTarget } from '../shared/combat.js';
+import { actorStateOf, canProjectileHurt, hurtActor, runActions, setActorState, spawnActorProjectile } from '../shared/actor-runtime.js';
+import { advanceProjectiles, monsterAimPitch, monsterShotTarget } from '../shared/combat.js';
 
 const action = name => ({ name, args: [], named: {} });
 const frame = (sprite, letter, duration, actions, label) => ({ kind: 'frame', sprite, letter, duration, bright: false, actions, label });
@@ -71,6 +71,94 @@ test('monster state hitscan strikes an intervening monster and starts infighting
   assert.ok(blocker.health < 100);
   assert.equal(blocker.targetId, monster.id);
   assert.equal(state.playerStats.health, 100);
+});
+
+test('a same-species monster projectile explodes on impact without damaging its victim', () => {
+  const { project, state, monster } = room('DoomImp', { distance: 300 });
+  state.walls = []; state.sectors = []; state.player.y = 100;
+  const victim = { ...monster, id: 'victim', x: -180, health: 100 };
+  state.entities.push(victim);
+  state.projectiles.push({ id: 1, ownerId: monster.id, x: -290, y: 0, z: 36,
+    dx: 1, dy: 0, dz: 0, speed: 1000, damage: 5, diceSides: 1, radius: 0, age: 0 });
+  advanceProjectiles(state, .25, null, (target, damage, source) => hurtActor(project, state, target, damage, source),
+    (target, source) => canProjectileHurt(project, state, target, source));
+  assert.equal(victim.health, 100);
+  assert.equal(state.projectiles.length, 0);
+  assert.equal(victim.targetId, undefined);
+});
+
+test('missiles pass non-solid unshootable enemies but stop on solid ones', () => {
+  for (const solid of [false, true]) {
+    const { project, state, monster } = room('DoomImp', { distance: 300 });
+    state.walls = []; state.sectors = [];
+    const victim = { ...monster, id: 'victim', x: -180, health: 100, actorFlags: { SHOOTABLE: false, SOLID: solid } };
+    state.entities.push(victim);
+    state.projectiles.push({ id: 1, ownerId: monster.id, x: -250, y: 0, z: 36,
+      dx: 1, dy: 0, dz: 0, speed: 3500, damage: 5, diceSides: 1, radius: 0, age: 0 });
+    stepRuntime(project, state, 1 / 35, new Set());
+    assert.equal(state.projectiles.length, solid ? 0 : 1);
+    assert.equal(victim.health, 100);
+  }
+});
+
+test('projectile immunity uses inherited species, group overrides and friendship', () => {
+  const original = room('DoomImp');
+  const base = original.project.actors[0];
+  const child = { ...base, id: 'actor_child', name: 'ChildImp', parent: base.name };
+  const other = { ...base, id: 'actor_other', name: 'OtherMonster', parent: 'Actor' };
+  const project = { ...original.project, actors: [base, child, other] }, { state, monster } = original;
+  const victim = { ...monster, id: 'victim', actorId: child.id, actorName: child.name };
+  assert.equal(canProjectileHurt(project, state, victim, monster), false, 'inherited monster species matches');
+  victim.actorId = other.id; victim.actorName = other.name;
+  assert.equal(canProjectileHurt(project, state, victim, monster), true, 'different species can infight');
+  base.projectileGroup = 4; other.projectileGroup = 4;
+  assert.equal(canProjectileHurt(project, state, victim, monster), false, 'matching projectile groups are immune');
+  other.projectileGroup = -1;
+  assert.equal(canProjectileHurt(project, state, victim, monster), true, 'groupless actors have no species immunity');
+  monster.actorFlags = { FRIENDLY: true }; victim.actorFlags = { FRIENDLY: true };
+  assert.equal(canProjectileHurt(project, state, victim, monster), false, 'friends are protected');
+  monster.actorFlags.HARMFRIENDS = true;
+  assert.equal(canProjectileHurt(project, state, victim, monster), true);
+  assert.equal(canProjectileHurt(project, state, victim, state.player), true, 'players can always hurt monsters');
+});
+
+test('monster missiles spawn at 32 units and seek the actual infighting target', () => {
+  const fixture = room('Revenant'), { state, monster } = fixture;
+  const project = { ...fixture.project, actors: [...fixture.project.actors,
+    actorOf('TestTracer', 1, [], { MISSILE: true, SEEKERMISSILE: true })] };
+  const target = { ...monster, id: 'target', x: -20, z: 16, height: 20, health: 100 };
+  state.entities.push(target);
+  monster.height = 100;
+  monster.targetId = target.id;
+  spawnActorProjectile(project, state, monster, 'TestTracer');
+  const missile = state.projectiles[0];
+  assert.equal(missile.z, 32);
+  assert.equal(missile.tracerId, target.id);
+  assert.ok(Math.abs(missile.dz / missile.dx - (16 + 20 - 32) / 100) < 1e-10);
+  target.health = 0;
+  spawnActorProjectile(project, state, monster, 'TestTracer');
+  assert.equal(state.projectiles[1].tracerId, '$player', 'fallback aims and homes at the same target');
+});
+
+test('invisibility makes monster aim uncertain unless it can see invisible targets', () => {
+  const shots = (invisible, seeInvisible) => {
+    const { project, state, monster } = room('ZombieMan', { distance: 600 });
+    state.walls = []; state.sectors = [];
+    state.playerStats.invisible = invisible ? 100 : 0;
+    project.actors[0].flags.SEEINVISIBLE = seeInvisible;
+    state.randomSeed = 1234;
+    let hits = 0;
+    for (let i = 0; i < 1000; i++) {
+      state.playerStats.health = 100;
+      runActions(project, state, monster, project.actors[0], [action('A_PosAttack')]);
+      if (state.playerStats.health < 100) hits++;
+    }
+    return hits;
+  };
+  const visible = shots(false, false);
+  const invisible = shots(true, false);
+  assert.ok(invisible > 0 && invisible < visible / 2, `visible ${visible}, invisible ${invisible}`);
+  assert.equal(shots(true, true), visible);
 });
 
 test('autoaim picks the nearest shootable actor even when it is above the intended target', () => {
@@ -239,6 +327,49 @@ test('A_Chase reads custom melee and missile labels in GZDoom order', () => {
   monster.actorState.justAttacked = false; monster.x = -20;
   runActions(project, state, monster, actor, [{ name: 'A_Chase', args: ['CustomMelee', 'CustomMissile'] }]);
   assert.equal(monster.stateLabel, 'CustomMelee');
+});
+
+test('friendly monsters seek enemies instead of the player and reacquire after a target dies', () => {
+  const { project, state, monster } = room('Guard', { distance: 300 });
+  const actor = project.actors[0];
+  monster.actorFlags = { FRIENDLY: true };
+  state.walls = []; state.sectors = [];
+  runActions(project, state, monster, actor, [action('A_Look')]);
+  assert.equal(monster.targetId, undefined);
+  const hostile = { ...monster, id: 'hostile', x: -150, health: 100, actorFlags: { FRIENDLY: false } };
+  state.entities.push(hostile);
+  runActions(project, state, monster, actor, [action('A_Look')]);
+  assert.equal(monster.targetId, hostile.id);
+  hostile.health = 0;
+  runActions(project, state, monster, actor, [action('A_Chase')]);
+  assert.equal(monster.targetId, undefined);
+  assert.equal(state.playerStats.health, 100);
+});
+
+test('friendly monsters avoid shooting or meleeing allies in the line of fire', () => {
+  const { project, state, monster } = room('Guard', { distance: 300 });
+  const actor = project.actors[0];
+  actor.states.labels.Missile = actor.states.frames.length;
+  actor.states.frames.push(frame('TNT1', 'A', 1, [], 'Missile'));
+  monster.actorFlags = { FRIENDLY: true };
+  state.walls = []; state.sectors = [];
+  state.player.y = 100;
+  const ally = { ...monster, id: 'ally', x: -250, health: 100 };
+  const enemy = { ...monster, id: 'enemy', x: -180, health: 100, actorFlags: { FRIENDLY: false } };
+  state.entities.push(ally, enemy);
+  monster.targetId = enemy.id;
+  monster.actorState.reactionTime = 0;
+  setActorState(project, monster, 'See', { restart: true });
+  runActions(project, state, monster, actor, [action('A_Chase')]);
+  assert.equal(monster.stateLabel, 'See', 'ally blocks the firing line');
+  ally.actorFlags = { FRIENDLY: true, SHOOTABLE: false };
+  runActions(project, state, monster, actor, [action('A_Chase')]);
+  assert.equal(monster.stateLabel, 'Missile', 'unshootable ally does not block the shot');
+  monster.targetId = ally.id;
+  ally.x = monster.x + 20;
+  const health = ally.health;
+  runActions(project, state, monster, actor, [action('A_SargAttack')]);
+  assert.equal(ally.health, health, 'friendly melee does not hurt an ally');
 });
 
 test('MISSILEMORE increases rather than reduces distant attack probability', () => {

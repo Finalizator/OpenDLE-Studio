@@ -157,6 +157,8 @@ export function dehackedChanges(patch) {
       const lower = key.toLowerCase();
       if (lower === 'hit points') change.health = num(value);
       else if (lower === 'reaction time') change.reactionTime = num(value);
+      else if (lower === 'infighting group') change.infightingGroup = Math.max(0, num(value, 0));
+      else if (lower === 'projectile group') change.projectileGroup = Math.max(-1, num(value, 0));
       else if (lower === 'pain chance') change.painChance = num(value);
       else if (lower === 'speed') change.speed = num(value);
       else if (lower === 'radius') change.radius = num(value);
