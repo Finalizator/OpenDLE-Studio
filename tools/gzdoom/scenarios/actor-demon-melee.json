@@ -1,0 +1,15 @@
+{
+  "name": "actor-demon-melee",
+  "description": "A Demon bites a stationary player at close range on MAP01.",
+  "iwad": "Projects/Doom2.wad",
+  "map": "MAP01",
+  "skill": 3,
+  "tics": 80,
+  "action": "aim",
+  "angle": 90,
+  "face": true,
+  "spawnActor": "Demon",
+  "spawnDistance": 48,
+  "spawnFloor": true,
+  "soloMonsters": true
+}

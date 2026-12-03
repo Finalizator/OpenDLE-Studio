@@ -33,6 +33,10 @@ The floor-aligned Zombieman chase scenario matches the compared fields through t
 including the first shot's damage and momentum. It first diverges at tic 89 on the
 player's position after knockback. The trace is not a parity pass.
 
+The close-range Demon scenario matches the first bite's damage and player momentum, but
+first diverges at tic 27 on player displacement. Its later monster chase is not directly
+comparable because the headless tracer currently places the Demon on a different floor.
+
 With an invulnerable stationary player on MAP01, isolated Zombieman, ShotgunGuy,
 DoomImp, Demon, BaronOfHell, Revenant and Cacodemon scenarios match the default compared
 fields for 260 tics. The Demon scenario covers an angled monster-blocking line. The
@@ -232,9 +236,10 @@ Actor state jumps, action-driven transitions and zero-duration frames advance wi
 tic; a cycle without a timed frame raises an error rather than hanging. Fallback monster attack
 frames use the actions and refire jumps from GZDoom's actor definitions. Hitscan attacks now
 impart player momentum in the shot direction, before armor absorption. Zombiemen, shotgun
-guys and chaingunners use separate GZDoom SFMT-607 random streams for spread and damage;
-their states survive a save and reload and carry across level transitions. Other actions still
-use OpenDLE's RNG.
+guys and chaingunners use separate GZDoom SFMT-607 random streams for spread and damage.
+The five classic melee actions use their respective named damage streams and apply knockback;
+an isolated infighting probe also matched GZDoom's mass- and damage-factor-scaled thrust.
+These streams survive saves and level transitions. Other actions still use OpenDLE's RNG.
 
 The source comparison is not proof of complete monster parity. Friendly target search and
 friendly-fire avoidance approximate GZDoom; master/minion relationships, level and TID hate rules,
@@ -245,6 +250,8 @@ custom shadow penalty factors are not modeled. Random streams, movement and chas
 differ from GZDoom, so tic-for-tic behavior is not guaranteed. Older customized generated rules
 still use their own authored decisions rather than the native chase behavior.
 Missile spawn collision checks and the Revenant's extra initial horizontal step are also missing.
+Melee knockback does not yet reproduce GZDoom's random direction for coincident actors or
+its occasional forward-fall reversal; general monster knockback also needs wider comparison.
 
 The monster chase trace can be run without a window or sound on systems with SDL's offscreen
 driver: `env DISPLAY= WAYLAND_DISPLAY= SDL_VIDEODRIVER=offscreen npm run gzdoom:diff --

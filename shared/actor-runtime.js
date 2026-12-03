@@ -1181,11 +1181,25 @@ function meleeAttack(ctx, damage, diceSides) {
   saySound(ctx.state, 'DSCLAW', ctx.entity);
 }
 
-function damageMeleeTarget(ctx, damage, diceSides) {
+function damageMeleeTarget(ctx, damage, diceSides, stream = null) {
   const target = targetPosition(ctx.state, ctx.entity);
-  const amount = randomDamage(ctx.state, damage, diceSides);
-  if (target === ctx.state.player) damagePlayer(ctx.state, amount);
-  else hurtActor(ctx.project, ctx.state, target, amount, ctx.entity, ctx.actor?.damageType || null);
+  const amount = stream ? damage * (1 + doomRandom32(ctx.state, stream) % diceSides) :
+    randomDamage(ctx.state, damage, diceSides);
+  const noThrust = actorFlag(ctx.actor, 'NODMGTHRUST', ctx.entity);
+  if (target === ctx.state.player) damagePlayer(ctx.state, amount, 'front',
+    noThrust ? null : { x: target.x - ctx.entity.x, y: target.y - ctx.entity.y });
+  else {
+    const health = target.health;
+    if (!hurtActor(ctx.project, ctx.state, target, amount, ctx.entity, stream ? 'Melee' : ctx.actor?.damageType || null)) return;
+    const targetActor = actorOf(ctx.project, target);
+    if (noThrust || actorFlag(targetActor, 'DONTTHRUST', target) || actorFlag(targetActor, 'NOCLIP', target)) return;
+    const mass = target.mass ?? targetActor?.mass ?? 100;
+    const dx = target.x - ctx.entity.x, dy = target.y - ctx.entity.y, length = Math.hypot(dx, dy);
+    const thrust = Math.min(32, mass > 0 ? (health - target.health) * 12.5 / mass : 32);
+    if (!length || thrust < .01) return;
+    target.vx = (target.vx || 0) + dx / length * thrust * TIC_RATE;
+    target.vy = (target.vy || 0) + dy / length * thrust * TIC_RATE;
+  }
 }
 
 /** A monster's hitscan attack: aim at its target, roll damage, let walls stop it. */
@@ -1725,7 +1739,7 @@ export const ACTIONS = {
   A_SkelFist(ctx) {
     const { state, entity } = ctx;
     if (!meleeable(ctx)) return;
-    damageMeleeTarget(ctx, 6, 10);
+    damageMeleeTarget(ctx, 6, 10, 'SkelFist');
     saySound(state, 'skeleton/melee', entity);
   },
   // The Pain Elemental's death: it stops blocking and lets three Lost Souls out, which is the
@@ -1754,20 +1768,20 @@ export const ACTIONS = {
   },
   A_TroopAttack(ctx) {
     const { state, entity } = ctx;
-    if (meleeable(ctx)) { damageMeleeTarget(ctx, 3, 8); saySound(state, 'DSCLAW', entity); return; }
+    if (meleeable(ctx)) { damageMeleeTarget(ctx, 3, 8, 'pr_troopattack'); saySound(state, 'DSCLAW', entity); return; }
     spawnActorProjectile(ctx.project, state, entity, actorMissile(ctx, 'DoomImpBall'));
     saySound(state, 'DSPISTOL', entity, 70);
   },
   A_SargAttack(ctx) {
     const { state, entity } = ctx;
     if (!meleeable(ctx)) return;
-    damageMeleeTarget(ctx, 4, 10);
+    damageMeleeTarget(ctx, 4, 10, 'pr_sargattack');
     saySound(state, 'DSCLAW', entity);
   },
   A_HeadAttack(ctx) {
     const { state, entity } = ctx;
     if (meleeable(ctx)) {
-      damageMeleeTarget(ctx, 10, 6);
+      damageMeleeTarget(ctx, 10, 6, 'pr_headattack');
       saySound(state, 'DSCACATT', entity);
       return;
     }
@@ -1776,7 +1790,7 @@ export const ACTIONS = {
   },
   A_BruisAttack(ctx) {
     const { state, entity } = ctx;
-    if (meleeable(ctx)) { damageMeleeTarget(ctx, 10, 8); saySound(state, 'DSCLAW', entity); return; }
+    if (meleeable(ctx)) { damageMeleeTarget(ctx, 10, 8, 'pr_bruisattack'); saySound(state, 'DSCLAW', entity); return; }
     spawnActorProjectile(ctx.project, state, entity, actorMissile(ctx, 'BaronBall'));
     saySound(state, 'DSPISTOL', entity, 70);
   },

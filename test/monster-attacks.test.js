@@ -550,6 +550,68 @@ test('monster melee damages its intended target rather than tracing through an i
   assert.ok(state.playerStats.health < 100);
 });
 
+test('classic melee actions use their GZDoom damage streams and push the player', () => {
+  const cases = [
+    ['A_SargAttack', [20, 24, 12, 36, 36]],
+    ['A_TroopAttack', [9, 6, 9, 21, 15]],
+    ['A_HeadAttack', [10, 40, 50, 60, 10]],
+    ['A_BruisAttack', [10, 80, 10, 20, 60]],
+    ['A_SkelFist', [48, 18, 42, 42, 48]],
+  ];
+  for (const [name, expected] of cases) {
+    const { project, state, monster } = room('Demon', { distance: 40 });
+    for (const damage of expected) {
+      state.playerStats.health = 100;
+      state.momentum.x = 0; state.momentum.y = 0;
+      runActions(project, state, monster, project.actors[0], [action(name)]);
+      assert.equal(100 - state.playerStats.health, damage, name);
+      assert.equal(state.momentum.x, damage * .125, `${name} thrust`);
+      assert.equal(state.momentum.y, 0, `${name} direction`);
+    }
+  }
+  const { project, state, monster } = room('Demon', { distance: 40 });
+  monster.actorFlags = { NODMGTHRUST: true };
+  runActions(project, state, monster, project.actors[0], [action('A_SargAttack')]);
+  assert.equal(state.playerStats.health, 80);
+  assert.equal(state.momentum.x, 0);
+});
+
+test('a melee victim in an infight is pushed according to damage and mass', () => {
+  const { project, state, monster } = room('Demon', { distance: 40 });
+  project.actors[0].damageFactors = { Melee: .5 };
+  const victim = { ...monster, id: 'victim', x: -10, health: 100, mass: 200 };
+  state.entities.push(victim);
+  monster.targetId = victim.id;
+  runActions(project, state, monster, project.actors[0], [action('A_SargAttack')]);
+  assert.equal(victim.health, 90);
+  assert.equal(victim.vx, 10 * 12.5 / 200 * 35);
+  assert.equal(victim.targetId, monster.id);
+  victim.vx = 0;
+  victim.actorFlags = { DONTTHRUST: true };
+  runActions(project, state, monster, project.actors[0], [action('A_SargAttack')]);
+  assert.equal(victim.vx, 0);
+  victim.actorFlags = {};
+  monster.actorFlags = { NODMGTHRUST: true };
+  runActions(project, state, monster, project.actors[0], [action('A_SargAttack')]);
+  assert.equal(victim.vx, 0);
+  monster.actorFlags = {};
+  victim.health = 1;
+  runActions(project, state, monster, project.actors[0], [action('A_SargAttack')]);
+  assert.equal(victim.health, -17);
+  assert.equal(victim.vx, 18 * 12.5 / 200 * 35);
+});
+
+test('a melee damage immunity prevents damage and thrust', () => {
+  const { project, state, monster } = room('Demon', { distance: 40 });
+  project.actors[0].damageFactors = { Melee: 0 };
+  const victim = { ...monster, id: 'victim', x: -10, health: 100, vx: 0 };
+  state.entities.push(victim);
+  monster.targetId = victim.id;
+  runActions(project, state, monster, project.actors[0], [action('A_SargAttack')]);
+  assert.equal(victim.health, 100);
+  assert.equal(victim.vx, 0);
+});
+
 test('monster melee respects target radius, wall sight, and vertical separation', () => {
   for (const obstacle of ['range', 'wall', 'height']) {
     const { project, state, monster, tick } = room('Demon', { distance: obstacle === 'range' ? 61 : 40 });
