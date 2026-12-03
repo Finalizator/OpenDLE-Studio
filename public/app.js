@@ -289,6 +289,7 @@ let settingsRevision = -1, settingsStorageKey = '';
 let hudView = null, acsHud = null, acsHost = null, previewProject = null, hudCursorActive = false;
 /** Whether the playtest owns the mouse: the capture survives a level change, as in the game. */
 let lockWanted = false;
+let previewPointerLocked = false, previewUnlockPending = false, previewEscapeDown = false, previewEscapeReleased = false;
 let saveIdentityVersion = -1, saveIdentityPromise = null, previewSaveIdentity = '', saveBusy = false;
 /** Saves run one at a time; a rule that asks for two of them gets both, in order. */
 let saveQueue = Promise.resolve();
@@ -7036,6 +7037,7 @@ function stopPreview() {
   playtestLog.flush().catch(() => {});
   audioPlayer?.dispose(); audioPlayer = null;
   lookDrag = null; draggedLook = false; lockWanted = false;
+  previewPointerLocked = false; previewUnlockPending = false; previewEscapeDown = false; previewEscapeReleased = false;
   if (document.pointerLockElement === $('preview')) document.exitPointerLock();
   flushPlaceholders('game', true);
   $('play-dialog').close(); runtime = null; previewRenderer?.dispose(); previewRenderer = null; keys.clear(); pressed.clear();
@@ -7075,7 +7077,17 @@ function syncHUDCursor() {
   // cursor back the moment a level ends is what "completing a level unlocks the mouse" looked like.
   const scoreboard = runtime.gameScreen === 'intermission';
   if (hudCursorActive && !scoreboard && document.pointerLockElement === $('preview')) document.exitPointerLock();
-  if (!hudCursorActive && lockWanted) requestMouseLock(document, $('preview'), () => {});
+  if (!hudCursorActive && lockWanted) {
+    const session = runtime;
+    requestMouseLock(document, $('preview'), (_message, error) => {
+      if (!error) return;
+      setTimeout(() => {
+        if (runtime === session && runtime.gameScreen === 'playing' && !runtime.hudState.cursor &&
+          lockWanted && document.hasFocus() && document.pointerLockElement !== $('preview'))
+          requestMouseLock(document, $('preview'), (message, failed) => { if (failed && runtime === session) mouseStatus(message, true); });
+      }, 1500);
+    });
+  }
   $('hud-cursor').setAttribute('aria-pressed', String(hudCursorActive));
   if (!hudCursorActive) $('preview').focus();
   mouseStatus(runtime.gameScreen !== 'playing' ? 'Game menu active. Gameplay is paused. Use the mouse or Up/Down and Enter; Escape goes back.'
@@ -7281,8 +7293,8 @@ async function beginPreview(gameMode = false, resumeSettings, start = false, lev
     $('play-level').replaceChildren(...(snapshot.game?.levels || []).map(level =>
       new Option(`${level.id} — ${level.name}`, level.id, false, level.id === snapshot.game.active)));
     $('preview-controls').textContent = runtime.scriptedInput
-      ? 'Editable Engine controls: WASD / arrows / mouse look. Space: jump (editor Engine Settings). E: use doors and switches. Left mouse: fire selected weapon (pistol/shotgun bullets are instant hitscan, not flying missiles). 1-9: select owned weapons (8=chainsaw, 9=super shotgun). Right-drag: look without capture. Tab: HUD cursor. Escape releases cursor, then opens the pause menu.'
-      : 'Click: mouse look (or left-drag). Escape releases cursor, then opens the pause menu. WASD moves, arrows turn, Space jumps; E / F / Q trigger events.';
+      ? 'Editable Engine controls: WASD / arrows / mouse look. Space: jump (editor Engine Settings). E: use doors and switches. Left mouse: fire selected weapon (pistol/shotgun bullets are instant hitscan, not flying missiles). 1-9: select owned weapons (8=chainsaw, 9=super shotgun). Right-drag: look without capture. Tab: HUD cursor. Escape opens the pause menu.'
+      : 'Click: mouse look (or left-drag). Escape opens the pause menu. WASD moves, arrows turn, Space jumps; E / F / Q trigger events.';
     if (!$('play-dialog').open) $('play-dialog').showModal();
     $('preview').focus(); keys.clear(); pressed.clear();
     if (!restored) stepRuntime(snapshot, runtime, 0, keys);
@@ -7572,11 +7584,19 @@ document.addEventListener('pointerlockchange', () => {
   // business, and clearing it here stopped a running player the first time a click took the lock.
   lookDrag = null;
   for (const code of ['Mouse0', 'Mouse2']) { keys.delete(code); pressed.delete(code); }
-  if (document.pointerLockElement === $('preview')) lockWanted = true;
-  if (!runtime && document.pointerLockElement === $('preview')) { document.exitPointerLock(); return; }
-  if (runtime && document.pointerLockElement === $('preview')) $('preview').focus();
-  if (runtime) mouseStatus(document.pointerLockElement === $('preview')
-    ? 'Mouse look active. Escape releases the cursor.'
+  const locked = document.pointerLockElement === $('preview');
+  if (locked) { lockWanted = true; previewUnlockPending = false; }
+  if (!runtime && locked) { document.exitPointerLock(); return; }
+  if (runtime && locked) $('preview').focus();
+  if (!locked && (previewPointerLocked || previewEscapeReleased) && document.hasFocus() &&
+    runtime?.gameScreen === 'playing' && !runtime.hudState.cursor) {
+    previewUnlockPending = true;
+    if (previewEscapeReleased) { previewUnlockPending = false; previewEscapeReleased = false; pauseGame(); }
+  }
+  previewPointerLocked = locked;
+  if (runtime) mouseStatus(locked
+    ? 'Mouse look active. Escape opens the pause menu.'
+    : runtime.gameScreen !== 'playing' ? 'Game menu active. Gameplay is paused.'
     : 'Cursor released. Click the preview to resume mouse look.');
 });
 document.addEventListener('pointerlockerror', () => {
@@ -7619,6 +7639,8 @@ function handleMenuKey(code) {
 }
 
 document.addEventListener('keydown', event => {
+  previewUnlockPending = false;
+  if (event.code === 'Escape') { previewEscapeDown = true; previewEscapeReleased = false; }
   if (runtime && $('play-dialog').open) {
     if (event.target === $('play-level')) return;
     if (runtime.bindingKey && event.code !== 'Escape') {
@@ -7643,6 +7665,12 @@ document.addEventListener('keydown', event => {
 }, true);
 document.addEventListener('keyup', event => {
   syncPreviewCapsLock(event);
+  if (event.code === 'Escape' && previewUnlockPending && runtime?.gameScreen === 'playing' && !runtime.hudState.cursor)
+    pauseGame();
+  if (event.code === 'Escape') {
+    previewEscapeReleased = !previewEscapeDown && document.pointerLockElement === $('preview');
+    previewEscapeDown = false; previewUnlockPending = false;
+  }
   if (event.code !== 'CapsLock') keys.delete(event.code);
 });
 
@@ -7707,6 +7735,7 @@ function syncPreviewCapsLock(event) {
   if (previewCapsLocked) keys.add('CapsLock'); else keys.delete('CapsLock');
 }
 window.addEventListener('blur', () => {
+  previewUnlockPending = false; previewEscapeDown = false; previewEscapeReleased = false;
   lookDrag = null; keys.clear(); pressed.clear();
   if (previewCapsLocked) keys.add('CapsLock');
   if (runtime) { runtime.input.mouseX = 0; runtime.input.mouseY = 0; }

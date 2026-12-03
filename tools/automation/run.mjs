@@ -45,6 +45,7 @@ const scenarios = {
   shaders: () => import('./scenarios/shaders.mjs'),
   maps: () => import('./scenarios/maps.mjs'),
   game: () => import('./scenarios/game.mjs'),
+  'play-pointer': () => import('./scenarios/play-pointer.mjs'),
   close: () => import('./scenarios/close.mjs'),
 };
 

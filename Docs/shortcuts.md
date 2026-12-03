@@ -176,8 +176,10 @@ the default engine bindings, not guaranteed controls for every imported game.
 | Left Shift / Caps Lock | Shift reverses the always-run setting while held; Caps Lock enables running. |
 | 1-9 | Select weapon slots in the default engine scripts. |
 | Tab | Toggle the HUD cursor in the default HUD scripts. |
-| Escape in the exported game | Pause while playing, or return from a menu; Escape also cancels a pending key rebind. |
+| Escape | Pause while playing, or return from a menu; Escape also cancels a pending key rebind. |
 | Exported game menu: Up / Down, Enter or Space | Navigate / activate a menu item. Left / Right changes supported settings. |
 
 The in-editor play dialog and an exported game have separate menu handling;
-the game's own options can rebind supported keys and mouse buttons.
+the game's own options can rebind supported keys and mouse buttons. Menus release
+the captured mouse; returning to gameplay attempts to capture it again. If the
+browser refuses, click the game view to retry.

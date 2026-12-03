@@ -330,6 +330,15 @@ async function scenario(_context, steps) {
       .catch(() => false);
     check('the first level captures the mouse without a click', captured === true, await page.evaluate('window.__game.status()'));
 
+    await page.key('Escape');
+    await wait(300);
+    const paused = await page.evaluate('window.__game.status()');
+    check('one Escape opens the pause menu and releases the mouse', paused.screen === 'pause' && !paused.pointer.locked, paused);
+    await page.key('Escape');
+    await waitForGame(page, `window.__game.status().screen === 'playing' && window.__game.status().pointer.locked`,
+      { timeout: 5000, label: 'gameplay and mouse capture after closing the menu' })
+      .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await page.evaluate('window.__game.status()'))}`); });
+
     // Firing must not cost the player their movement. The trigger is a mouse button and mouse look
     // is pointer lock, and taking the lock used to clear *every* held key — so a player running at
     // the moment they fired stopped dead until they let go of W and pressed it again.
@@ -346,6 +355,14 @@ async function scenario(_context, steps) {
     await released();
     check('a shot keeps the keys the player is holding', afterShot.keys.includes('KeyW'), { pressed, afterShot });
     check('a shot leaves the trigger in the game', afterShot.keys.includes('Mouse0') || afterShot.screen === 'playing', afterShot);
+    if (process.env.OPENDLE_AUTOMATION_POINTER_ONLY === '1') {
+      await page.evaluate('document.exitPointerLock()');
+      await page.waitFor('!window.__game.status().pointer.locked', { timeout: 5000, label: 'a non-Escape unlock' });
+      await page.key('KeyW');
+      const afterUnlock = await page.evaluate('window.__game.status()');
+      check('a non-Escape unlock does not open a menu', afterUnlock.screen === 'playing', afterUnlock);
+      return { source, checks: steps.length, pointer: afterShot.pointer };
+    }
     if (process.env.OPENDLE_AUTOMATION_REFERENCE_WATER === '1') {
       const afterWaterShot = await waitForGame(page, `window.__game.status().frames > ${afterShot.frames + 2}
         ? { state: window.__game.status(), canvas: { ...document.querySelector('#view').dataset } } : null`,

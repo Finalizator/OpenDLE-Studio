@@ -343,27 +343,40 @@ function publishSaves(runtime) {
 }
 
 /**
- * Takes the pointer back whenever the game is at play without it.
+ * Gives menus a cursor and takes the pointer back when gameplay resumes.
  *
  * Only for a player who had it: the intent is remembered across a level change, the intermission and
  * a pause, because each of those is the game deciding, not the player. A player who never captured
- * the mouse is never grabbed, and a browser refusing the re-capture only rejects the promise, which
- * leaves the click-to-look and click-to-fire paths in charge.
+ * the mouse is never grabbed. A refused capture is reported so the player can click to retry.
  */
-let pointerWatch = { runtime: null, screen: null };
+let pointerWatch = { runtime: null, screen: null, cursor: null };
 /** Why the last load failed, for `__game.status()`: a save that refuses to load must not be silent. */
 let lastLoadError = '';
 function watchPointerCapture(runtime) {
   const screen = runtime?.gameScreen || null;
-  if (runtime === pointerWatch.runtime && screen === pointerWatch.screen) return;
-  pointerWatch = { runtime, screen };
+  const cursor = Boolean(runtime?.hudState.cursor);
+  if (runtime === pointerWatch.runtime && screen === pointerWatch.screen && cursor === pointerWatch.cursor) return;
+  pointerWatch = { runtime, screen, cursor };
+  if ((screen !== 'playing' && screen !== 'intermission') || (screen === 'playing' && cursor)) {
+    if (document.pointerLockElement === canvas) document.exitPointerLock();
+    return;
+  }
   if (screen !== 'playing' || !game.pointerHeld || document.pointerLockElement === canvas) return;
-  canvas.requestPointerLock?.()?.catch?.(() => {
-    // A browser can refuse: the gesture that started the level may be too old, or its post-Escape
-    // cooldown may still be running. Clicking the view is the path that always works, so say so
-    // rather than leaving the player wondering why the cursor is still theirs.
-    showToast('The browser did not capture the mouse — click the view to take it.');
-  });
+  const capture = async retry => {
+    try {
+      if (typeof canvas.requestPointerLock !== 'function') throw new Error('Mouse capture is unavailable');
+      await canvas.requestPointerLock();
+    } catch (error) {
+      if (retry) {
+        setTimeout(() => {
+          if (game.engine?.runtime === runtime && runtime.gameScreen === 'playing' &&
+            !runtime.hudState.cursor && game.pointerHeld && document.hasFocus() && document.pointerLockElement !== canvas)
+            void capture(false);
+        }, 1500);
+      } else showToast(`Mouse capture failed (${error.message}) — click the view to take it.`, true);
+    }
+  };
+  void capture(true);
 }
 
 /**
@@ -702,6 +715,7 @@ function onMenu() {
  * that report the state the toggle is leaving, so `shared/caps-lock.js` owns the rule.
  */
 let capsLocked = false;
+let playerPointerLocked = false, pointerUnlockPending = false, escapeDown = false, escapeReleased = false;
 /** Drops every held key — a screen change, a lost window — without losing the CapsLock light. */
 function clearHeldKeys() {
   game.keys.clear(); game.pressed.clear();
@@ -716,7 +730,7 @@ function syncCapsLock(event) {
 function handleMenuKey(code) {
   const runtime = game.engine?.runtime;
   if (!runtime || runtime.gameScreen === 'playing') return false;
-  if (code === 'Escape') { setGameScreen(runtime, 'return'); return true; }
+  if (code === 'Escape') { setGameScreen(runtime, 'return'); watchPointerCapture(runtime); return true; }
   // Space is how a Doom menu is used, and a pad's Cross arrives as Enter: both are the same key.
   if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'NumpadEnter', 'Space'].includes(code)) return false;
   if (code === 'ArrowLeft' || code === 'ArrowRight') {
@@ -741,6 +755,8 @@ function handleMenuKey(code) {
 
 window.addEventListener('keydown', event => {
   primeAudio();
+  pointerUnlockPending = false;
+  if (event.code === 'Escape') { escapeDown = true; escapeReleased = false; }
   syncCapsLock(event);
   // CapsLock toggled the run latch above; it is not a held key, and adding it here would re-add a
   // key the latch had just cleared.
@@ -774,6 +790,7 @@ window.addEventListener('keydown', event => {
       event.preventDefault();
       setGameScreen(runtime, 'pause');
       clearHeldKeys();
+      watchPointerCapture(runtime);
     } else if (onMenu() && handleMenuKey('Escape')) event.preventDefault();
     return;
   }
@@ -790,10 +807,20 @@ window.addEventListener('keydown', event => {
 }, true);
 window.addEventListener('keyup', event => {
   syncCapsLock(event);
+  if (event.code === 'Escape' && pointerUnlockPending && playing() && !game.engine.runtime.hudState.cursor) {
+    setGameScreen(game.engine.runtime, 'pause');
+    clearHeldKeys();
+    watchPointerCapture(game.engine.runtime);
+  }
+  if (event.code === 'Escape') {
+    escapeReleased = !escapeDown && document.pointerLockElement === canvas;
+    escapeDown = false; pointerUnlockPending = false;
+  }
   // The latch already decided; deleting the key here would clear a light that is still on.
   if (event.code !== 'CapsLock') game.keys.delete(event.code);
 });
 window.addEventListener('blur', () => {
+  pointerUnlockPending = false; escapeDown = false; escapeReleased = false;
   clearHeldKeys();
   // The light is still on after the window loses focus; only what was held is lost.
   if (capsLocked) game.keys.add('CapsLock');
@@ -811,7 +838,10 @@ canvas.addEventListener('pointerdown', event => {
     if (!game.keys.has(code)) game.pressed.add(code);
     game.keys.add(code);
   }
-  if (fire) { canvas.requestPointerLock?.(); return; }
+  if (fire) {
+    if (document.pointerLockElement !== canvas) canvas.requestPointerLock?.();
+    return;
+  }
   if (document.pointerLockElement !== canvas) {
     lookDrag = { id: event.pointerId, x: event.clientX, y: event.clientY };
     canvas.setPointerCapture?.(event.pointerId);
@@ -841,9 +871,18 @@ document.addEventListener('pointerlockchange', () => {
   // dead the moment a click grabbed the pointer: the `W` never came back until it was re-pressed.
   for (const code of ['Mouse0', 'Mouse2']) { game.keys.delete(code); game.pressed.delete(code); }
   // The captured mouse belongs to the game, not to a level, and the intent is the player's: it is
-  // set when they take the pointer and dropped only when the game goes back to its own menu. So a
-  // level change, the intermission, or a pause and resume does not hand them a free cursor.
-  if (document.pointerLockElement === canvas) game.pointerHeld = true;
+  // set when they take the pointer and dropped only when the game goes back to its own menu.
+  const locked = document.pointerLockElement === canvas;
+  if (locked) { game.pointerHeld = true; pointerUnlockPending = false; }
+  else if ((playerPointerLocked || escapeReleased) && document.hasFocus() && game.engine?.runtime?.gameScreen === 'playing'
+    && !game.engine.runtime.hudState.cursor) {
+    pointerUnlockPending = true;
+    if (escapeReleased) {
+      pointerUnlockPending = false; escapeReleased = false;
+      setGameScreen(game.engine.runtime, 'pause'); clearHeldKeys(); watchPointerCapture(game.engine.runtime);
+    }
+  }
+  playerPointerLocked = locked;
 });
 
 // ---------------------------------------------------------------------------------------------------
@@ -978,6 +1017,7 @@ window.__game = {
       // A hidden automation window is never focused, and the browser refuses pointer lock to a
       // document without focus; a report needs to tell that from "the game did not ask".
       focused: document.hasFocus(),
+      pointer: { locked: document.pointerLockElement === canvas },
       // The origin is the game's storage identity; two sessions with different ones share nothing.
       origin: location.origin,
       storageKeys: (() => { try { return Object.keys(localStorage).length; } catch { return -1; } })(),
