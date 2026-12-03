@@ -255,7 +255,8 @@ function validateRuntime(project, state, baseline) {
     const uint32 = value => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
     if (!plain(random) || !uint32(random.seed) || !(random.streams instanceof Map) ||
       [...random.streams].some(([name, stream]) =>
-        !['PosAttack', 'SPosAttack', 'CPosAttack'].includes(name) || !plain(stream) ||
+        !['PosAttack', 'SPosAttack', 'CPosAttack', 'TryWalk', 'NewChaseDir',
+          'CheckMissileRange', 'Defect', 'Chase'].includes(name) || !plain(stream) ||
         !Number.isInteger(stream.index) || stream.index < 0 || stream.index > 20 ||
         !Array.isArray(stream.words) || stream.words.length !== 20 || !stream.words.every(uint32))) fail('invalid Doom RNG');
   }

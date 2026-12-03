@@ -247,6 +247,27 @@ test('native chase tries a diagonal when both target offsets exceed ten units', 
   assert.ok(actor.x > 5 && actor.y > 5, `expected a diagonal step, got ${actor.x}, ${actor.y}`);
 });
 
+test('native chase blocks a diagonal wall touching a monster box corner', () => {
+  const { state } = weapons(), actor = state.entities.find(item => item.id === 'enemy');
+  state.sectors = [];
+  state.walls = [{ start: { x: 256, y: -960 }, end: { x: 128, y: -832 }, solid: true }];
+  Object.assign(actor, { x: 112, y: -856, z: 0, radius: 20 });
+  Object.assign(state.player, { x: -96, y: -784, z: 0 });
+  state.enemyMoves.set(actor.id, { direction: 0, remaining: 16 });
+  moveEnemy(state, actor, 280, 1 / 35, state.player, { doomChase: true });
+  assert.notEqual(actor.x, 120, 'the square body cannot cross the angled wall');
+});
+
+test('native chase rejects a monster-blocking line while its destination box overlaps it', () => {
+  const { state } = weapons(), actor = state.entities.find(item => item.id === 'enemy');
+  state.sectors = [];
+  state.walls = [{ start: { x: -256, y: -1280 }, end: { x: -64, y: -960 }, solid: false, flags: 2 }];
+  Object.assign(actor, { x: -96, y: -944, z: 0, radius: 30 });
+  Object.assign(state.player, { x: -96, y: -784, z: 0 });
+  moveEnemy(state, actor, 350, 1 / 35, state.player, { doomChase: true });
+  assert.notEqual(actor.x, -96, 'the monster must choose a direction clear of the line');
+});
+
 test('imp projectile attacks damage player after travel rather than instantly', () => {
   const source = createProject(); source.map.entities.push(enemy('imp', 0, 0, 3001));
   const project = installEngineScripts(source), state = createRuntime(project);

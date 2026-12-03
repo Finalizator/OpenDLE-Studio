@@ -9,6 +9,7 @@ server int odt_face = 0;
 server string odt_spawn = "";
 server float odt_spawn_distance = 96;
 server int odt_spawn_floor = 0;
+server int odt_invulnerable = 0;
 // How many linedefs to watch for texture-offset changes (0 = off). A scroller moves a
 // sidedef's offsets every tic, which is the measurement for "does this surface move".
 server int odt_scroll = 0;

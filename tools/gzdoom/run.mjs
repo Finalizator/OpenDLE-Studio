@@ -77,6 +77,7 @@ function scenarioArgs(scenario, logPath) {
     '+odt_spawn', scenario.spawnActor || '',
     '+odt_spawn_distance', String(scenario.spawnDistance ?? 96),
     '+odt_spawn_floor', scenario.spawnFloor ? '1' : '0',
+    '+odt_invulnerable', scenario.playerInvulnerable ? '1' : '0',
 
     '+logfile', logPath,
   ];

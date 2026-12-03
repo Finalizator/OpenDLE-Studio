@@ -3,6 +3,7 @@ import { traceGrid, forEachCellAlong } from './trace-grid.js';
 import { volumeDistance } from './brush-trace.js';
 import { recordDamage } from './player-state.js';
 import { wallOpeningContains, wallOpeningCoversBody, wallOpeningIntervals } from './wall-openings.js';
+import { doomRandomByte } from './gzdoom-random.js';
 
 /**
  * The id to sector map used by the traces below.
@@ -521,6 +522,24 @@ function floatTowards(state, entity, target, distance, floor, dt) {
   return true;
 }
 
+function segmentBoxInterval(start, end, x, y, radius) {
+  let near = 0, far = 1;
+  for (const [origin, delta, min, max] of [
+    [start.x, end.x - start.x, x - radius, x + radius],
+    [start.y, end.y - start.y, y - radius, y + radius],
+  ]) {
+    if (Math.abs(delta) < 1e-12) {
+      if (origin <= min || origin >= max) return null;
+      continue;
+    }
+    const a = (min - origin) / delta, b = (max - origin) / delta;
+    near = Math.max(near, Math.min(a, b));
+    far = Math.min(far, Math.max(a, b));
+    if (near >= far) return null;
+  }
+  return [near, far];
+}
+
 export function moveEnemy(state, entity, speed, dt, target = state.player, { doomChase = false, newDirection = false } = {}) {
   if (entity.health <= 0 || speed <= 0 || dt <= 0) return;
   const angle = Math.atan2(target.y - entity.y, target.x - entity.x);
@@ -573,15 +592,19 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
     }
     for (const wall of state.walls) {
       const dx = wall.end.x - wall.start.x, dy = wall.end.y - wall.start.y;
-      const t = Math.max(0, Math.min(1, ((x - wall.start.x) * dx + (y - wall.start.y) * dy) / (dx * dx + dy * dy)));
+      let t = Math.max(0, Math.min(1, ((x - wall.start.x) * dx + (y - wall.start.y) * dy) / (dx * dx + dy * dy)));
       const distance = Math.hypot(x - wall.start.x - t * dx, y - wall.start.y - t * dy);
-      if (distance >= radius) continue;
+      const interval = doomChase ? segmentBoxInterval(wall.start, wall.end, x, y, radius) : null;
+      if (doomChase ? !interval : distance >= radius) continue;
+      const halfWidth = interval ? (interval[1] - interval[0]) / 2 :
+        Math.sqrt(radius ** 2 - distance ** 2) / Math.hypot(dx, dy);
+      if (interval) t = (interval[0] + interval[1]) / 2;
       // A hole that covers the body's whole height is a doorway the monster walks through; a
       // hole that covers only part of it is not. Every check below is about this line being a
       // wall at this spot, so a doorway skips all of them.
-      if (wall.openings?.length && wallOpeningCoversBody(wall.openings, t,
-        Math.sqrt(radius ** 2 - distance ** 2) / Math.hypot(dx, dy), floor, floor + bodyHeight)) continue;
+      if (wall.openings?.length && wallOpeningCoversBody(wall.openings, t, halfWidth, floor, floor + bodyHeight)) continue;
       if (wall.flags & 2) {
+        if (doomChase) return false;
         // ML_BLOCKMONSTERS: stop a step that crosses the line or closes in on it, but let a
         // monster that starts beside one walk away.
         const length = Math.hypot(dx, dy) || 1;
@@ -602,7 +625,7 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
     // A step that happened is the answer the `enemyBlocked` condition asks for.
     state.enemyBlocked?.delete(entity.id);
     state.enemyMoves.set(entity.id, { direction: index, remaining: !newDirection && previous?.direction === index && previous.remaining > 0
-      ? previous.remaining - step : doomChase ? speed / 35 * (randomDamage(state, 1, 16) - 1)
+      ? previous.remaining - step : doomChase ? speed / 35 * (doomRandomByte(state, 'TryWalk') & 15)
         : speed * (4 / 35) * randomDamage(state, 1, 16) });
     if (flying) {
       // A flyer keeps its own height; teleporting it to the sector floor is what pinned it
@@ -635,11 +658,11 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
       const diagonal = horizontal === 0 ? (vertical === 2 ? 1 : 7) : (vertical === 2 ? 3 : 5);
       if (tryDirection(diagonal)) return;
     }
-    if (randomDamage(state, 1, 256) - 1 > 200 || Math.abs(dy) > Math.abs(dx))
+    if (doomRandomByte(state, 'NewChaseDir') > 200 || Math.abs(dy) > Math.abs(dx))
       [horizontal, vertical] = [vertical, horizontal];
     if (tryDirection(horizontal) || tryDirection(vertical) || (previous && tryDirection(previous.direction))) return;
     const order = [0, 7, 6, 5, 4, 3, 2, 1];
-    if ((randomDamage(state, 1, 256) - 1) & 1) order.reverse();
+    if (!(doomRandomByte(state, 'NewChaseDir') & 1)) order.reverse();
     for (const index of order) if (tryDirection(index)) return;
   } else {
     for (const offset of ENEMY_SEARCH) {

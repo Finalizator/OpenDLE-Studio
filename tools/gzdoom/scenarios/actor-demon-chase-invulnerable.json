@@ -1,0 +1,16 @@
+{
+  "name": "actor-demon-chase-invulnerable",
+  "description": "A Demon chases an invulnerable stationary player past a monster-blocking line.",
+  "iwad": "Projects/Doom2.wad",
+  "map": "MAP01",
+  "skill": 3,
+  "tics": 260,
+  "action": "aim",
+  "angle": 90,
+  "face": true,
+  "spawnActor": "Demon",
+  "spawnDistance": 160,
+  "spawnFloor": true,
+  "soloMonsters": true,
+  "playerInvulnerable": true
+}

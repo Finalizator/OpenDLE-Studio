@@ -8,7 +8,7 @@ import { morphEntity, unmorphEntity, morphTarget } from './morph.js';
 import { actorFunctionSource, runActorFunction } from './actor-functions.js';
 import { floorHeightAt } from './three-d-floors.js';
 import { doomThings } from './doom-assets.js';
-import { doomRandom2, doomRandom32 } from './gzdoom-random.js';
+import { doomRandom2, doomRandom32, doomRandomByte } from './gzdoom-random.js';
 
 /**
  * Actor runtime.
@@ -1337,7 +1337,8 @@ export const ACTIONS = {
     const runtime = actorStateOf(entity);
     const direction = state.enemyMoves.get(entity.id)?.direction ?? 0;
     const angle = Math.ceil((Number(entity.angle) || 0) / 45) * 45;
-    const delta = (((direction * 45 - angle) % 360 + 540) % 360) - 180;
+    let delta = (((direction * 45 - angle) % 360 + 540) % 360) - 180;
+    if (delta === -180) delta = 180;
     entity.angle = angle + Math.sign(delta) * 45;
     if (runtime.threshold > 0) {
       const current = entity.targetId === '$player' ? state.playerStats : state.entities.find(item => item.id === entity.targetId);
@@ -1389,7 +1390,7 @@ export const ACTIONS = {
       if (entity.justHit) {
         entity.justHit = false;
         return !actorFriends(project, state, entity, target) ||
-          !((target !== state.player && target.justHit) || randomDamage(state, 1, 256) - 1 <= 128);
+          !((target !== state.player && target.justHit) || doomRandomByte(state, 'Defect') <= 128);
       }
       if (runtime.reactionTime > 0 || actorFriends(project, state, entity, target) ||
           (actorFlag(actor, 'FRIENDLY', entity) && friendlyShotBlocked(project, state, entity, target))) return false;
@@ -1405,11 +1406,11 @@ export const ACTIONS = {
       const multiplier = actor.missileChanceMult ?? (more && evenMore ? .0625 : evenMore ? .125 : more ? .5 : classicMult);
       reach *= multiplier;
       const minChance = actor.minMissileChance ?? (kind.includes('cyberdemon') ? 160 : 200);
-      return randomDamage(state, 1, 256) - 1 >= Math.min(Math.trunc(reach), minChance);
+      return doomRandomByte(state, 'CheckMissileRange') >= Math.min(Math.trunc(reach), minChance);
     };
     if (canMissile() && setActorState(project, entity, missileLabel)) { runtime.justAttacked = true; return; }
     move();
-    if (randomDamage(state, 1, 256) < 4) saySound(state, actor.sounds?.active, entity);
+    if (doomRandomByte(state, 'Chase') < 3) saySound(state, actor.sounds?.active, entity);
   },
   A_Wander(ctx) {
     const { state, entity, actor } = ctx;

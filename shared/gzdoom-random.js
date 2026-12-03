@@ -90,3 +90,7 @@ export function doomRandom32(state, name) {
 export function doomRandom2(state, name) {
   return (doomRandom32(state, name) & 255) - (doomRandom32(state, name) & 255);
 }
+
+export function doomRandomByte(state, name) {
+  return doomRandom32(state, name) & 255;
+}

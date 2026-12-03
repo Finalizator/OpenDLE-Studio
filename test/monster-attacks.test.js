@@ -145,6 +145,15 @@ test('a monster hitscan pushes the player along the shot direction', () => {
   assert.ok(Math.abs(Math.hypot(state.momentum.x, state.momentum.y) - damage * 0.125) < 1e-9);
 });
 
+test('a chasing monster turns the GZDoom direction when facing exactly opposite', () => {
+  const { project, state, monster } = room('ZombieMan');
+  monster.angle = 149;
+  state.enemyMoves.set(monster.id, { direction: 0, remaining: 8 });
+  actorStateOf(monster).justAttacked = true;
+  runActions(project, state, monster, project.actors[0], [action('A_Chase')]);
+  assert.equal(monster.angle, 225);
+});
+
 test('the first Zombieman shot uses GZDoom damage and mirrored spread', () => {
   const { project, state, monster } = room('ZombieMan', { distance: 70 });
   state.walls = []; state.sectors = [];

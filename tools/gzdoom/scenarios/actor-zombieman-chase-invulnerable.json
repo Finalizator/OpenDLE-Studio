@@ -1,0 +1,16 @@
+{
+  "name": "actor-zombieman-chase-invulnerable",
+  "description": "A Zombieman chases an invulnerable stationary player, isolating monster movement from player knockback.",
+  "iwad": "Projects/Doom2.wad",
+  "map": "MAP01",
+  "skill": 3,
+  "tics": 260,
+  "action": "aim",
+  "angle": 90,
+  "face": true,
+  "spawnActor": "ZombieMan",
+  "spawnDistance": 160,
+  "spawnFloor": true,
+  "soloMonsters": true,
+  "playerInvulnerable": true
+}

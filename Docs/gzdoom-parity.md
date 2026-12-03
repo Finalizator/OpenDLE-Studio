@@ -33,6 +33,19 @@ The floor-aligned Zombieman chase scenario matches the compared fields through t
 including the first shot's damage and momentum. It first diverges at tic 89 on the
 player's position after knockback. The trace is not a parity pass.
 
+With an invulnerable stationary player on MAP01, isolated Zombieman, ShotgunGuy,
+DoomImp, Demon, BaronOfHell and Revenant scenarios match the default compared fields
+for 260 tics. The Demon scenario covers an angled monster-blocking line. These results
+exclude vertical position and animation timing and do not establish attack or infighting
+parity. The Cacodemon first differs vertically at tic 10 and horizontally at tic 67:
+GZDoom keeps it grounded initially and raises it when a high step blocks movement, while
+OpenDLE currently hovers toward the target during chase actions. This remains unresolved.
+
+Native chase uses the named `TryWalk`, `NewChaseDir`, `CheckMissileRange`, `Defect` and
+`Chase` random streams alongside the hitscan streams, including across saves and carried
+level progress. Its wall checks use the monster's square bounds and respect
+monster-blocking lines; other movement and collision cases still need comparison.
+
 Other tracing commands:
 
 ```

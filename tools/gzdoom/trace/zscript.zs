@@ -50,6 +50,9 @@ class OpenDLETrace : StaticEventHandler
 		Console.Printf("ODT START map=%s tics=%d action=%s watch=%s tid=%d\n",
 			Level.MapName, maxTics, scripted, watchClass, watchTid);
 
+		CVar invulnerable = CVar.GetCVar('odt_invulnerable');
+		if (invulnerable && invulnerable.GetInt() && players[0].mo != null) players[0].cheats |= CF_GODMODE2;
+
 		// Aiming is set once, at load. Writing the player's angle every tic hung the engine
 		// after a few seconds, and writing velocity wedges it against a wall: a trace may
 		// observe the player, but it must not animate it.

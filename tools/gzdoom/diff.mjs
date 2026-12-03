@@ -54,9 +54,7 @@ export async function recordOpenDLE(scenario) {
 /**
  * How far each engine moved the watched actor, and the states it passed through.
  *
- * This is the comparable part of actor behaviour: distance closed, and the animation states
- * visited. The exact path is not comparable — `A_Chase` strafes with Doom's random number
- * generator, so two runs differ even in GZDoom itself.
+ * The summary complements the tic-by-tic comparison; it is not itself a parity check.
  */
 export function actorSummary(gzdoomTrace, opendleTrace) {
   const watched = trace => trace.samples.filter(sample => sample.tag === 'watch');
@@ -76,7 +74,7 @@ export function actorSummary(gzdoomTrace, opendleTrace) {
     return seen.length;
   };
   return `actor ${left[0].cls}: gzdoom moved ${closed(left).toFixed(1)} units over ${states(left)} frame changes`
-    + `, opendle ${closed(right).toFixed(1)} over ${states(right)} (paths differ: A_Chase strafes at random)`;
+    + `, opendle ${closed(right).toFixed(1)} over ${states(right)}`;
 }
 
 function parseArgs(argv) {
