@@ -114,4 +114,6 @@ status bar's geometry).
   Face editing is a 3D test, or the numeric "Push along normal" field.
 - **Closing the window saves.** The harness kills the process on purpose; automation mode also
   starts from a blank project and disables autosave so the library is never touched.
+- **Hidden runs are muted.** Studio, detached panels and exported-game automation mute their
+  Electron web contents before loading; visible runs retain normal audio.
 - Automation mode is opt-in: `?automation=1` is added by `--automation-port` only.

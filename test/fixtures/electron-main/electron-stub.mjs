@@ -23,6 +23,8 @@ class FakeWebContents extends EventEmitter {
   }
 
   setWindowOpenHandler(handler) { this.openHandler = handler; }
+  setAudioMuted(muted) { this.audioMuted = muted; log('audioMuted', muted); }
+  isAudioMuted() { return this.audioMuted === true; }
 
   async executeJavaScript(script) {
     this.executed.push(script);

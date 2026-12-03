@@ -259,6 +259,7 @@ async function scenario(_context, steps) {
   }
   const player = await launchPlayer(join(scratch, slug), join(scratch, manifest.runtime.executable));
   const page = player.page;
+  if (!visibleWindows()) check('hidden exported game is muted', player.log().includes('audio muted: true'), player.log().slice(-300));
   try {
     if (process.env.OPENDLE_AUTOMATION_REFERENCE_WATER === '1') {
       await page.send('Emulation.setDeviceMetricsOverride', {

@@ -1,9 +1,12 @@
-export async function run({ page }) {
+import { visibleWindows } from '../studio.mjs';
+
+export async function run({ page, log }) {
   let checks = 0;
   const check = (name, condition, detail) => {
     checks++;
     if (!condition) throw new Error(`${name}: ${JSON.stringify(detail)}`);
   };
+  if (!visibleWindows()) check('hidden playtest is muted', log().includes('audio muted: true'), log().slice(-300));
   const click = async selector => {
     const rect = await page.evaluate(`(() => {
       const box = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();

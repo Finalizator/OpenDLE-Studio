@@ -12,7 +12,7 @@ import { postFxParamDefault } from './post-fx.js';
 import { TIC_RATE, stepActors, advanceThrusts, stepThingGravity, stepProjectiles, runProjectileDeath, beginWeapon, weaponTic, playWeaponState,
   initialiseActorEntities, installActorProjectileSprites, missileProjectile, saySound, hurtActor,
   setActorState, actorStateBusy, explodeAt, homeMissile, bfgSpray, projectileActor, labelIndex,
-  actorTarget, setActorTarget, actorFlag, projectActorIndex } from './actor-runtime.js';
+  actorTarget, setActorTarget, actorFlag, actorShootable, projectActorIndex } from './actor-runtime.js';
 import { SLOW_TURN_RATIO, SLOW_TURN_TICS, TURN_SPEED, ZERO_MOMENTUM, advanceMomentum, bamPerDegreePerSecond, bobFor,
   momentumSpeed, resetMomentum, thrustFor, thrustTowards, turnStep } from './player-motion.js';
 import { HL2_MOVEMENT, clampHorizontal, horizontalStep, measuredVelocity } from './source-motion.js';
@@ -2748,7 +2748,8 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
             case 'enemyHitscan': {
               const entity = findTarget(action.entityId);
               if (entity) enemyHitscan(state, entity, action,
-                (target, amount, source) => hurtActor(project, state, target, amount, source));
+                (target, amount, source) => hurtActor(project, state, target, amount, source),
+                target => actorShootable(project, target));
               break;
             }
             case 'launchProjectile':

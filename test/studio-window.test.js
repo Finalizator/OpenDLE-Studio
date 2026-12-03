@@ -27,6 +27,8 @@ function fixture(t) {
       this.webContents = new EventEmitter();
       this.webContents.session = session;
       this.webContents.getURL = () => this.url || '';
+      this.webContents.setAudioMuted = muted => { this.webContents.audioMuted = muted; };
+      this.webContents.isAudioMuted = () => this.webContents.audioMuted === true;
       this.webContents.setWindowOpenHandler = handler => { this.openHandler = handler; };
       this.webContents.executeJavaScript = async () => true;
       this.closed = false;
@@ -70,6 +72,7 @@ test('desktop shell has Studio identity, persistent data and no browser or Node 
   assert.deepEqual(window.options.webPreferences,
     { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true });
   assert.equal(window.options.show, false);
+  assert.notEqual(window.webContents.audioMuted, true, 'normal windows keep their audio');
   assert.equal(window.shown, 1, 'first paint shows the native window');
   assert.equal(window.url, 'http://127.0.0.1:3456/');
   f.app.emit('window-all-closed');
@@ -283,9 +286,14 @@ test('a hidden automation window can never be made fullscreen', async t => {
   assert.notEqual(hidden.windows[0].options.focusable, false);
   assert.equal(hidden.windows[0].options.skipTaskbar, true);
   assert.equal(hidden.windows[0].shown, 0, 'and it is never shown');
+  assert.equal(hidden.windows[0].webContents.audioMuted, true, 'hidden runs cannot play through speakers');
+  const child = new hidden.electron.BrowserWindow({});
+  hidden.windows[0].webContents.emit('did-create-window', child);
+  assert.equal(child.webContents.audioMuted, true, 'hidden detached windows are muted too');
   const watched = fixture(t);
   await startStudioDesktop(watched.electron, [...watched.args, '--show']);
   assert.notEqual(watched.windows[0].options.fullscreenable, false, 'a window somebody watches may go fullscreen');
+  assert.notEqual(watched.windows[0].webContents.audioMuted, true, 'visible runs retain audio');
 });
 
 test('desktop load failures reject startup and remove the failed hidden window', async t => {

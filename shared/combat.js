@@ -93,9 +93,9 @@ export function entityDistance(state, origin, direction, entity, range, radius =
 }
 
 /** The first living combatant on a monster's shot, before solid geometry. */
-export function monsterShotTarget(state, shooter, origin, direction, range) {
+export function monsterShotTarget(state, shooter, origin, direction, range, canHit = () => true) {
   let nearest = geometryDistance(state, origin, direction, range), target = null;
-  const candidates = [...state.entities.filter(entity => entity !== shooter && entity.type === 'enemy' && entity.health > 0),
+  const candidates = [...state.entities.filter(entity => entity !== shooter && entity.type === 'enemy' && entity.health > 0 && canHit(entity)),
     ...(state.playerStats.health > 0 ? [state.player] : [])];
   for (const candidate of candidates) {
     const hit = entityDistance(state, origin, direction, candidate, nearest, candidate === state.player ? 16 : candidate.radius ?? 20);
@@ -249,10 +249,13 @@ function targetOf(state, entity) {
  * The sight test is the whole point of it. Without it a monster whose target stood on the other
  * side of a wall walked into that wall and punched it for as long as the fight lasted.
  */
-export function checkMeleeRange(state, entity, target = null, radius = null) {
+export function checkMeleeRange(state, entity, target = null, { ignoreVertical = false } = {}) {
   const who = target || targetOf(state, entity);
   if (!who) return false;
-  if (Math.hypot(who.x - entity.x, who.y - entity.y) >= 64 - 20 + (radius ?? entity.radius ?? 20)) return false;
+  const radius = who === state.player ? 16 : who.radius ?? 20;
+  if (Math.hypot(who.x - entity.x, who.y - entity.y) >= 44 + radius) return false;
+  const bottom = floorAt(state, entity), otherBottom = floorAt(state, who);
+  if (!ignoreVertical && (otherBottom > bottom + entityHeight(entity) || otherBottom + entityHeight(who) < bottom)) return false;
   return canSeeTarget(state, entity, who, SIGHT_RANGE);
 }
 export function canSeePlayer(state, entity, range, fov = 360) {
@@ -359,9 +362,9 @@ export function enemyAttackChance(state, entity, { missile = null, melee = null 
   // P_Random() < dist means "hold fire", so the nearer the target the likelier the shot.
   return randomDamage(state, 1, 256) - 1 >= distance;
 }
-export function enemyHitscan(state, entity, action, onDamage) {
+export function enemyHitscan(state, entity, action, onDamage, canHit) {
   if (entity.health <= 0 || !canSeePlayer(state, entity, action.range)) return;
-  const origin = { x: entity.x, y: entity.y, z: sightEyeHeight(state, entity) };
+  const origin = { x: entity.x, y: entity.y, z: floorAt(state, entity) + entityHeight(entity) / 2 + 8 };
   const dx = state.player.x - entity.x, dy = state.player.y - entity.y;
   const angle = Math.atan2(dy, dx);
   const pitch = Math.atan2(floorAt(state, state.player) + 28 - origin.z, Math.hypot(dx, dy));
@@ -371,7 +374,7 @@ export function enemyHitscan(state, entity, action, onDamage) {
     const blurred = state.playerStats.invisible > 0 ? (randomDamage(state, 1, 256) - randomDamage(state, 1, 256)) * 12 * Math.PI / 180 : 0;
     const offset = blurred + (action.spread ? (randomDamage(state, 1, 256) - randomDamage(state, 1, 256)) * action.spread / 256 * Math.PI / 180 : 0);
     const direction = { x: Math.cos(angle + offset) * Math.cos(pitch), y: Math.sin(angle + offset) * Math.cos(pitch), z: Math.sin(pitch) };
-    const target = monsterShotTarget(state, entity, origin, direction, action.range);
+    const target = monsterShotTarget(state, entity, origin, direction, action.range, canHit);
     const damage = randomDamage(state, action.damage, action.diceSides);
     if (target === state.player) damagePlayer(state, damage);
     else if (target && onDamage) onDamage(target, damage, entity);

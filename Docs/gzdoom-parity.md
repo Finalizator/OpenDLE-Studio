@@ -165,10 +165,19 @@ missing features were in *how* an answered action behaved. Each row is a test in
 | Cacodemon | `A_SetFloorClip`/`A_UnSetFloorClip` unanswered |
 | CommanderKeen | `+SPAWNCEILING` ignored: he stood on the floor instead of hanging from the ceiling |
 
-Two known-accepted differences remain, both in AI detail rather than in what a player sees: Doom
-only switches a monster's target when hurt if it has `+QUICKTORETALIATE` (this engine always does,
-which is the more responsive of the two), and `+NOTARGET` does not exempt a thing from another
-monster's autoaim.
+The source comparison is not proof of complete monster parity. GZDoom retains a target while its
+retaliation threshold is nonzero unless `+QUICKTORETALIATE` is set; OpenDLE currently switches
+targets immediately. GZDoom's autoaim selects a shootable actor and accounts for openings before
+tracing each bullet; OpenDLE still aims at the intended target's midpoint, so vertically offset
+intervening actors and partial openings can differ. `+NOTARGET` targeting and other actor flags,
+friendly-fire rules, random streams and chase decisions are not completely reproduced.
+
+The classic hitscan actions use the source's damage dice and horizontal spread, and shootable
+living monsters intercept shots. Melee attacks damage their target directly, require line of sight,
+and check target radius and vertical overlap; Cacodemons bite at close range. Damage wakes sleeping
+actors even when their pain roll fails. These cases are covered by `test/monster-attacks.test.js`
+and `test/combat.test.js`; compare with `src/playsim/p_enemy.cpp`, `p_interaction.cpp`, `p_map.cpp`
+and `wadsrc/static/zscript/actors/doom/` in the local GZDoom source.
 
 **The campaign's stored actor table is older than the compiler.** Three of the twenty-two classes
 are corpses — `DeadZombieMan`, `DeadShotgunGuy`, `DeadCacodemon`, seven of which hang in Doom II's

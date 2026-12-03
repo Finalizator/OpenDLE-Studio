@@ -5,7 +5,7 @@ import { createProject, validateProject } from '../shared/project.js';
 import { installEngineScripts } from '../shared/engine-script.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
 import { launchProjectile, advanceProjectiles, canSeePlayer, canHearPlayer, moveEnemy, soundEvent, entityDistance, enemyHitscan, enemyAttackChance } from '../shared/combat.js';
-import { explodeAt } from '../shared/actor-runtime.js';
+import { actorShootable, explodeAt } from '../shared/actor-runtime.js';
 import { buildVanillaActors } from '../shared/actors.js';
 import { doomSound, wavSound } from '../shared/sound.js';
 import { createAudioPlayer } from '../public/audio.js';
@@ -271,6 +271,17 @@ test('enemy hitscan stops at the nearest living monster and continues after it d
   assert.equal(state.playerStats.health, 100);
   blocker.health = 0; farther.health = 0;
   enemyHitscan(state, shooter, attack);
+  assert.equal(state.playerStats.health, 90);
+});
+test('scripted monster hitscan passes through actors whose SHOOTABLE flag is cleared', () => {
+  const { project, state } = weapons(), shooter = state.entities.find(e => e.id === 'enemy');
+  state.walls = []; state.sectors = [];
+  shooter.x = 0; shooter.y = 0; state.player.x = 200; state.player.y = 0; state.player.z = 0;
+  const blocker = { ...enemy('blocker', 100), actorFlags: { SHOOTABLE: false } };
+  state.entities.push(blocker);
+  enemyHitscan(state, shooter, { damage: 10, diceSides: 1, range: 2048 }, undefined,
+    entity => actorShootable(project, entity));
+  assert.equal(blocker.health, 10000);
   assert.equal(state.playerStats.health, 90);
 });
 test('enemy reaction, visible wind-up, stopped movement and recovery are editable per-instance timers; cover cancels damage', () => {

@@ -106,12 +106,13 @@ export async function startStudioDesktop({ app, BrowserWindow, Menu, dialog, she
       webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
         ...(hidden ? { backgroundThrottling: false } : {}) },
     });
+    if (hidden) window.webContents.setAudioMuted(true);
     windows.set(url, window);
     window.on('closed', () => windows.delete(url));
     if (hidden) {
       // The page is told it is hidden (that is how a hidden window behaves) but it still gets
       // frames, so a scenario can drive it end to end without a window on screen.
-      window.once('ready-to-show', () => console.log('OpenDLE Studio: window ready (hidden)'));
+      window.once('ready-to-show', () => console.log(`OpenDLE Studio: window ready (hidden, audio muted: ${window.webContents.isAudioMuted()})`));
     } else {
       window.once('ready-to-show', () => window.show());
     }
@@ -172,6 +173,7 @@ export async function startStudioDesktop({ app, BrowserWindow, Menu, dialog, she
       children.clear();
     });
     window.webContents.on('did-create-window', child => {
+      if (hidden) child.webContents.setAudioMuted(true);
       children.add(child);
       child.on('closed', () => children.delete(child));
       const placement = childPlacement(window);

@@ -9,7 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createProject, validateProject } from '../shared/project.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
-import { runActions } from '../shared/actor-runtime.js';
+import { actorStateOf, hurtActor, runActions, setActorState } from '../shared/actor-runtime.js';
 
 const action = name => ({ name, args: [], named: {} });
 const frame = (sprite, letter, duration, actions, label) => ({ kind: 'frame', sprite, letter, duration, bright: false, actions, label });
@@ -70,6 +70,85 @@ test('monster state hitscan strikes an intervening monster and starts infighting
   assert.ok(blocker.health < 100);
   assert.equal(blocker.targetId, monster.id);
   assert.equal(state.playerStats.health, 100);
+});
+
+test('chaingunners use the same hitscan scatter as zombiemen', () => {
+  const shots = name => {
+    const { project, state, monster } = room('ZombieMan', { distance: 600 });
+    state.walls = []; state.sectors = [];
+    state.randomSeed = 1234;
+    let hits = 0;
+    for (let i = 0; i < 1000; i++) {
+      state.playerStats.health = 100;
+      runActions(project, state, monster, project.actors[0], [action(name)]);
+      if (state.playerStats.health < 100) hits++;
+    }
+    return hits;
+  };
+  const hits = shots('A_CPosAttack');
+  assert.equal(hits, shots('A_PosAttack'));
+  assert.ok(hits > 50 && hits < 350, `chaingunner hits at 600 units: ${hits}`);
+});
+
+test('non-shootable actors do not intercept hitscan and sleeping victims wake even without pain', () => {
+  const { project, state, monster, tick } = room('ZombieMan', { distance: 120 });
+  tick();
+  const blocker = { ...monster, id: 'blocker', x: -60, health: 100, actorFlags: { SHOOTABLE: false } };
+  state.entities.push(blocker);
+  runActions(project, state, monster, project.actors[0], [action('A_CPosAttack')]);
+  assert.equal(blocker.health, 100);
+  assert.ok(state.playerStats.health < 100);
+  blocker.actorFlags.SHOOTABLE = true;
+  blocker.actorState = { ...actorStateOf(monster), reactionTime: 8 };
+  setActorState(project, blocker, 'Spawn', { restart: true });
+  hurtActor(project, state, blocker, 1, monster);
+  assert.equal(blocker.stateLabel, 'See');
+  assert.equal(blocker.actorState.reactionTime, 0);
+  assert.equal(blocker.targetId, monster.id);
+  assert.notEqual(blocker.justHit, true, 'zero pain chance wakes without forcing an immediate attack');
+});
+
+test('monster melee damages its intended target rather than tracing through an intervening monster', () => {
+  const { project, state, monster, tick } = room('Demon', { distance: 40 });
+  tick();
+  const blocker = { ...monster, id: 'blocker', x: -20, health: 100 };
+  state.entities.push(blocker);
+  runActions(project, state, monster, project.actors[0], [action('A_SargAttack')]);
+  assert.equal(blocker.health, 100);
+  assert.ok(state.playerStats.health < 100);
+});
+
+test('monster melee respects target radius, wall sight, and vertical separation', () => {
+  for (const obstacle of ['range', 'wall', 'height']) {
+    const { project, state, monster, tick } = room('Demon', { distance: obstacle === 'range' ? 61 : 40 });
+    tick();
+    if (obstacle === 'wall') state.walls.push({ start: { x: -20, y: -100 }, end: { x: -20, y: 100 }, solid: true });
+    if (obstacle === 'height') state.player.z = 100;
+    runActions(project, state, monster, project.actors[0], [action('A_SargAttack')]);
+    assert.equal(state.playerStats.health, 100, obstacle);
+  }
+});
+
+test('cacodemons bite at close range rather than launching a projectile', () => {
+  const { project, state, monster, tick } = room('Cacodemon', { distance: 40 });
+  tick();
+  runActions(project, state, monster, project.actors[0], [action('A_HeadAttack')]);
+  const damage = 100 - state.playerStats.health;
+  assert.ok(damage >= 10 && damage <= 60 && damage % 10 === 0, `damage: ${damage}`);
+  assert.equal(state.projectiles.length, 0);
+});
+
+test('a wounded monster retaliates at long range on its next chase decision', () => {
+  const { project, state, monster } = room('ZombieMan', { distance: 300 });
+  const actor = project.actors[0];
+  actor.states.labels.Missile = actor.states.frames.length;
+  actor.states.frames.push(frame('TNT1', 'A', 1, [], 'Missile'));
+  state.walls = []; state.sectors = [];
+  monster.justHit = true;
+  monster.actorState = { ...actorStateOf(monster), reactionTime: 0 };
+  runActions(project, state, monster, actor, [action('A_Chase')]);
+  assert.equal(monster.stateLabel, 'Missile');
+  assert.equal(monster.justHit, false);
 });
 
 test('A_SpidRefire stops firing at something it can no longer see', () => {

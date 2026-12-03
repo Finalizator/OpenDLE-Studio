@@ -638,4 +638,20 @@ test('the generated entry point boots the game server and hands the window its a
   assert.equal((await fetch(`${url}api/health`)).status, 404, 'the studio API is not in a game');
   // The game is served from the app folder inside the build, not from the export machine.
   assert.match(await (await fetch(`${url}shared/project.js`)).text(), /export function createProject/);
+  assert.doesNotMatch(output.text, /STUB audioMuted true/, 'normal games retain audio');
+  const hidden = spawn(process.execPath, [driver, join(appDirectory, 'main.js'), '--hidden'], {
+    cwd: appDirectory, env: { ...process.env, STUB_APP_DATA: join(scratch, 'hidden-appdata') },
+  });
+  t.after(() => hidden.kill('SIGKILL'));
+  const hiddenOutput = await new Promise((resolveOutput, reject) => {
+    let text = '';
+    const timer = setTimeout(() => reject(new Error(`Hidden game did not start: ${text}`)), 20000);
+    hidden.stdout.on('data', chunk => {
+      text += chunk;
+      if (text.includes('STUB loaded')) { clearTimeout(timer); resolveOutput(text); }
+    });
+    hidden.stderr.on('data', chunk => { text += chunk; });
+    hidden.once('exit', code => { clearTimeout(timer); reject(new Error(`Hidden game exited with ${code}: ${text}`)); });
+  });
+  assert.match(hiddenOutput, /STUB audioMuted true/, 'hidden game is muted before it loads');
 });

@@ -322,7 +322,8 @@ async function start() {
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
       ...(hidden ? { backgroundThrottling: false } : {}) },
   });
-  if (hidden) gameWindow.once('ready-to-show', () => console.log('Game window ready (hidden)'));
+  if (hidden) gameWindow.webContents.setAudioMuted(true);
+  if (hidden) gameWindow.once('ready-to-show', () => console.log(\`Game window ready (hidden, audio muted: \${gameWindow.webContents.isAudioMuted()})\`));
   else gameWindow.once('ready-to-show', () => gameWindow.show());
   gameWindow.on('closed', () => { gameWindow = null; });
   const session = gameWindow.webContents.session;

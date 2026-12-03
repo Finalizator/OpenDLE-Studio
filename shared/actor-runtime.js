@@ -869,8 +869,6 @@ function hearsPlayer(state, entity) {
   return canHearPlayer(state, entity);
 }
 
-const meleeRange = 64;
-
 /**
  * What a monster is hunting: the player, or the monster that hurt it. Doom calls
  * this `target`, and infighting only works because damage assigns it.
@@ -912,7 +910,8 @@ const targetDistance = (state, entity) => {
   const target = targetPosition(state, entity);
   return Math.hypot(target.x - entity.x, target.y - entity.y);
 };
-const meleeable = (state, entity) => targetDistance(state, entity) <= meleeRange;
+const meleeable = (state, entity, actor) => checkMeleeRange(state, entity, targetPosition(state, entity),
+  { ignoreVertical: actorFlag(actor, 'NOVERTICALMELEERANGE', entity) });
 
 /**
  * A DECORATE actor flag, with a per-entity override (`A_ChangeFlag`) taking precedence.
@@ -928,6 +927,12 @@ export function actorFlag(actor, name, entity) {
     if (key !== undefined) return Boolean(entity.actorFlags[key]);
   }
   return Boolean(actor?.flags?.[name]) || Boolean(actor?.flags?.[name.toUpperCase()]);
+}
+
+export function actorShootable(project, entity) {
+  const actor = actorOf(project, entity);
+  if (!actor && !Object.keys(entity.actorFlags || {}).some(key => key.toLowerCase() === 'shootable')) return true;
+  return actorFlag(actor, 'SHOOTABLE', entity);
 }
 
 /**
@@ -1030,9 +1035,6 @@ export function hurtActor(project, state, entity, amount, source = null, damageT
   // Doom never clamps a corpse's health: `health < -SpawnHealth()` is exactly what makes a body
   // gib, so a shotgun that does 60 to a 20-health Zombieman has to leave it at -40.
   entity.health -= amount;
-  // Doom's `MF_JUSTHIT`: a monster that has just been hurt answers with an attack the next time
-  // it is allowed to make one, whatever the distance roll would have said.
-  entity.justHit = true;
   if (source && source !== state.player && source !== entity && !actorFlag(actor, 'NOINFIGHTING', entity)) {
     // A monster remembers who shot it, so it fights back against its own kind.
     entity.targetId = source.id;
@@ -1047,48 +1049,52 @@ export function hurtActor(project, state, entity, amount, source = null, damageT
     dropItems(project, state, entity, actor);
     return true;
   }
+  if (actor) actorStateOf(entity).reactionTime = 0;
   const typeChance = damageType ? (actor?.painChances?.[damageType] ?? actor?.painChances?.[String(damageType).toLowerCase()]) : undefined;
   const chance = Math.max(0, Math.min(256, typeChance ?? actor?.painChance ?? 0));
-  if (chance > 0 && randomDamage(state, 1, 256) <= chance) {
+  const pain = chance > 0 && !actorFlag(actor, 'NOPAIN', entity) && randomDamage(state, 1, 256) <= chance;
+  if (!actor || pain) entity.justHit = true;
+  if (pain) {
     // Pain interrupts whatever the monster was doing, and clears reaction time so
     // it can retaliate at once, exactly like P_DamageMobj.
-    if (setActorState(project, entity, 'Pain')) {
-      // GZDoom plays the pain sound from the Pain state's own A_Pain frame, so
-      // playing it here too doubles the sound every time a monster flinches.
-      actorStateOf(entity).reactionTime = 0;
-    }
+    setActorState(project, entity, 'Pain');
   }
+  const sourceIsTarget = source && (source === state.player ? entity.targetId === '$player' : source.id && entity.targetId === source.id);
+  if (sourceIsTarget && String(entity.stateLabel).toLowerCase() === 'spawn') setActorState(project, entity, 'See');
   return true;
 }
 
-/** A monster's hitscan attack: aim at its target, roll damage, let walls stop it. */
 /** A melee attack that only lands inside Doom's melee range, and says so when it misses. */
 function meleeAttack(ctx, damage, diceSides) {
-  if (!meleeable(ctx.state, ctx.entity)) return;
-  monsterHitscan(ctx, damage, diceSides);
+  if (!meleeable(ctx.state, ctx.entity, ctx.actor)) return;
+  damageMeleeTarget(ctx, damage, diceSides);
   saySound(ctx.state, 'DSCLAW', ctx.entity);
 }
 
+function damageMeleeTarget(ctx, damage, diceSides) {
+  const target = targetPosition(ctx.state, ctx.entity);
+  const amount = randomDamage(ctx.state, damage, diceSides);
+  if (target === ctx.state.player) damagePlayer(ctx.state, amount);
+  else hurtActor(ctx.project, ctx.state, target, amount, ctx.entity, ctx.actor?.damageType || null);
+}
+
+/** A monster's hitscan attack: aim at its target, roll damage, let walls stop it. */
 function monsterHitscan(ctx, damage, diceSides, spread = 0) {
   const { state, entity } = ctx;
   if (entity.health <= 0) return;
   const target = targetPosition(state, entity);
-  const origin = { x: entity.x, y: entity.y, z: sightEyeHeight(state, entity) };
+  const origin = { x: entity.x, y: entity.y, z: floorAt(state, entity) + entityHeight(entity) / 2 + 8 };
   const aim = Math.atan2(target.y - entity.y, target.x - entity.x);
-  // Doom's MISSILERANGE: a shot travels 2048 units, but what it may be fired at is only
-  // limited by sight.
-  const reach = canSeeTarget(state, entity, target, SIGHT_RANGE) ? 2048 : 0;
-  if (!reach) return;
+  const reach = 2048;
   const offset = spread ? (randomDamage(state, 1, 256) - randomDamage(state, 1, 256)) * spread / 256 * Math.PI / 180 : 0;
-  // P_AimLineAttack fires at the middle of the target's body rather than level: a flat shot from a
-  // ledge, a balcony or a raised platform stayed at the shooter's eye height and never reached the
-  // player below it, so a monster on a step above the player could not hit at all.
+  // Approximate GZDoom's autoaim by aiming at the target's middle; partial openings and a nearer
+  // actor at a different height can require a different slope.
   const middle = floorAt(state, target) + (entityHeight(target) || 56) / 2;
   const pitch = Math.atan2(middle - origin.z, Math.max(1e-6, Math.hypot(target.x - entity.x, target.y - entity.y)));
   const direction = { x: Math.cos(aim + offset) * Math.cos(pitch), y: Math.sin(aim + offset) * Math.cos(pitch), z: Math.sin(pitch) };
-  const hit = monsterShotTarget(state, entity, origin, direction, reach);
-  if (!hit) return;
   const amount = randomDamage(state, damage, diceSides);
+  const hit = monsterShotTarget(state, entity, origin, direction, reach, candidate => actorShootable(ctx.project, candidate));
+  if (!hit) return;
   if (hit === state.player) damagePlayer(state, amount);
   else hurtActor(ctx.project, state, hit, amount, entity, ctx.actor?.damageType || null);
 }
@@ -1212,9 +1218,7 @@ export const ACTIONS = {
     const meleeLabel = arg(ctx, 1) || 'Melee';
     const target = targetPosition(state, entity);
     const distance = Math.hypot(target.x - entity.x, target.y - entity.y);
-    // P_CheckMeleeRange: MELEERANGE - 20 + the monster's radius, and in sight — a monster
-    // cannot punch what is on the other side of a wall.
-    if (checkMeleeRange(state, entity, target, actor.radius)) {
+    if (meleeable(state, entity, actor)) {
       if (setActorState(ctx.project, entity, meleeLabel)) {
         runtime.reactionTime = actor.reactionTime || 8;
         return;
@@ -1225,6 +1229,11 @@ export const ACTIONS = {
     // every monster further than 392 units fired on every single chase tic, which turned the
     // Zombiemen of a big room into a firing squad. The MISSILEMORE flags bias the same roll.
     if (!canSeeTarget(state, entity, target, SIGHT_RANGE)) return;
+    if (entity.justHit) {
+      entity.justHit = false;
+      if (setActorState(ctx.project, entity, missileLabel)) runtime.reactionTime = actor.reactionTime || 8;
+      return;
+    }
     // P_CheckMissileRange: "no melee attack, so fire more" — the 128 is subtracted only from a
     // monster that cannot punch, and subtracting it from all of them let every ranged-only type
     // (Zombieman, chaingunner, arachnotron, mancubus) open fire from twice the distance Doom allows.
@@ -1517,7 +1526,7 @@ export const ACTIONS = {
   A_CentaurDefend(ctx) {
     ACTIONS.A_FaceTarget(ctx);
     const { project, state, entity } = ctx;
-    if (!meleeable(state, entity)) return;
+    if (!meleeable(state, entity, ctx.actor)) return;
     if (randomRange(state, 0, 255) >= 32) return;
     entity.invulnerable = false;
     entity.reflective = false;
@@ -1552,8 +1561,8 @@ export const ACTIONS = {
   A_SkelWhoosh(ctx) { saySound(ctx.state, 'skeleton/swing', ctx.entity); },
   A_SkelFist(ctx) {
     const { state, entity } = ctx;
-    if (!meleeable(state, entity)) return;
-    monsterHitscan(ctx, 6, 10);
+    if (!meleeable(state, entity, ctx.actor)) return;
+    damageMeleeTarget(ctx, 6, 10);
     saySound(state, 'skeleton/melee', entity);
   },
   // The Pain Elemental's death: it stops blocking and lets three Lost Souls out, which is the
@@ -1574,7 +1583,7 @@ export const ACTIONS = {
   A_BabyMetal(ctx) { saySound(ctx.state, 'baby/walk', ctx.entity); },
   A_Hoof(ctx) { saySound(ctx.state, 'cyber/hoof', ctx.entity); },
   A_CPosAttack(ctx) {
-    monsterHitscan(ctx, 3, 5);
+    monsterHitscan(ctx, 3, 5, 22.5);
     saySound(ctx.state, 'DSPISTOL', ctx.entity, 80);
   },
   A_CPosRefire(ctx) {
@@ -1582,25 +1591,29 @@ export const ACTIONS = {
   },
   A_TroopAttack(ctx) {
     const { state, entity } = ctx;
-    if (meleeable(state, entity)) { monsterHitscan(ctx, 3, 8); saySound(state, 'DSCLAW', entity); return; }
+    if (meleeable(state, entity, ctx.actor)) { damageMeleeTarget(ctx, 3, 8); saySound(state, 'DSCLAW', entity); return; }
     spawnActorProjectile(ctx.project, state, entity, actorMissile(ctx, 'DoomImpBall'));
     saySound(state, 'DSPISTOL', entity, 70);
   },
   A_SargAttack(ctx) {
     const { state, entity } = ctx;
-    if (!meleeable(state, entity)) return;
-    monsterHitscan(ctx, 4, 10);
+    if (!meleeable(state, entity, ctx.actor)) return;
+    damageMeleeTarget(ctx, 4, 10);
     saySound(state, 'DSCLAW', entity);
   },
   A_HeadAttack(ctx) {
     const { state, entity } = ctx;
-    if (!canSeePlayer(state, entity, SIGHT_RANGE)) return;
+    if (meleeable(state, entity, ctx.actor)) {
+      damageMeleeTarget(ctx, 10, 6);
+      saySound(state, 'DSCACATT', entity);
+      return;
+    }
     spawnActorProjectile(ctx.project, state, entity, actorMissile(ctx, 'CacodemonBall'));
     saySound(state, 'DSCACATT', entity);
   },
   A_BruisAttack(ctx) {
     const { state, entity } = ctx;
-    if (meleeable(state, entity)) { monsterHitscan(ctx, 10, 8); saySound(state, 'DSCLAW', entity); return; }
+    if (meleeable(state, entity, ctx.actor)) { damageMeleeTarget(ctx, 10, 8); saySound(state, 'DSCLAW', entity); return; }
     spawnActorProjectile(ctx.project, state, entity, actorMissile(ctx, 'BaronBall'));
     saySound(state, 'DSPISTOL', entity, 70);
   },
@@ -1644,7 +1657,7 @@ export const ACTIONS = {
   // The melee-or-missile decision every derived engine spells `A_CustomComboAttack`.
   A_CustomComboAttack(ctx) {
     const { state, entity } = ctx;
-    if (meleeable(state, entity)) { meleeAttack(ctx, 3, 8); return; }
+    if (meleeable(state, entity, ctx.actor)) { meleeAttack(ctx, 3, 8); return; }
     ACTIONS.A_FaceTarget(ctx);
     const name = String(arg(ctx, 0) || ctx.actor?.projectile || '');
     if (name) spawnActorProjectile(ctx.project, state, entity, actorMissile(ctx, name));
@@ -2066,12 +2079,12 @@ export const ACTIONS = {
     for (let pellet = 0; pellet < pellets; pellet++) monsterHitscan(ctx, damage, 3, spread);
   },
   A_CustomPunch(ctx) {
-    if (!meleeable(ctx.state, ctx.entity)) return;
+    if (!meleeable(ctx.state, ctx.entity, ctx.actor)) return;
     monsterHitscan(ctx, numArg(ctx, 0, 2), 10);
   },
   A_CustomMeleeAttack(ctx) {
-    if (!meleeable(ctx.state, ctx.entity)) return;
-    monsterHitscan(ctx, numArg(ctx, 0, 2), 8);
+    if (!meleeable(ctx.state, ctx.entity, ctx.actor)) return;
+    damageMeleeTarget(ctx, numArg(ctx, 0, 2), 8);
     saySound(ctx.state, String(arg(ctx, 1) || ''), ctx.entity);
   },
   // Morphing swaps the actor a thing runs; the entity id and physics body stay put.
