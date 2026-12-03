@@ -45,6 +45,9 @@ Native chase uses the named `TryWalk`, `NewChaseDir`, `CheckMissileRange`, `Defe
 `Chase` random streams alongside the hitscan streams, including across saves and carried
 level progress. Its wall checks use the monster's square bounds and respect
 monster-blocking lines; other movement and collision cases still need comparison.
+Surviving player and monster damage reactions share the named `ActorTakeDamage` stream.
+The ordering of a player hit followed by a monster pain roll was checked against GZDoom;
+zero pain chance still consumes a roll, while invulnerability and skull flight do not.
 
 Other tracing commands:
 

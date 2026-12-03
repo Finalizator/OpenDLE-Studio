@@ -38,7 +38,7 @@ test('named monster RNG streams survive saves and reject malformed state', () =>
   const { project, state } = fixture();
   for (let i = 0; i < 19; i++) doomRandom32(state, 'PosAttack');
   doomRandom32(state, 'SPosAttack');
-  const chaseStreams = ['TryWalk', 'NewChaseDir', 'CheckMissileRange', 'Defect', 'Chase'];
+  const chaseStreams = ['TryWalk', 'NewChaseDir', 'CheckMissileRange', 'Defect', 'Chase', 'ActorTakeDamage'];
   for (const name of chaseStreams) doomRandom32(state, name);
   const record = captureGameSave(project, state, 'id');
   const restored = restoreGameSave(project, json(record), 'id').runtime;

@@ -40,6 +40,7 @@ export function damagePlayer(state, amount, direction = 'front', thrustDirection
   }
   const stats = state.playerStats, absorbed = Math.min(stats.armor, Math.floor(amount / stats.armorDivisor));
   stats.armor -= absorbed; stats.health = Math.max(0, stats.health - (amount - absorbed));
+  if (stats.health > 0 && amount - absorbed > 0) doomRandomByte(state, 'ActorTakeDamage');
   recordDamage(state, amount - absorbed, direction);
 }
 export function randomDamage(state, damage, sides) {

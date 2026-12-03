@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { createProject, validateProject } from '../shared/project.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
 import { actorStateOf, actorTic, canProjectileHurt, explodeAt, hurtActor, runActions, setActorState, spawnActorProjectile } from '../shared/actor-runtime.js';
-import { advanceProjectiles, monsterAimPitch, monsterShotTarget } from '../shared/combat.js';
+import { advanceProjectiles, damagePlayer, monsterAimPitch, monsterShotTarget } from '../shared/combat.js';
 
 const action = name => ({ name, args: [], named: {} });
 const frame = (sprite, letter, duration, actions, label) => ({ kind: 'frame', sprite, letter, duration, bright: false, actions, label });
@@ -143,6 +143,38 @@ test('a monster hitscan pushes the player along the shot direction', () => {
   assert.ok(damage > 0);
   assert.ok(state.momentum.x > 0);
   assert.ok(Math.abs(Math.hypot(state.momentum.x, state.momentum.y) - damage * 0.125) < 1e-9);
+});
+
+test('damage reactions share GZDoom’s named pain random stream', () => {
+  const { project, state, monster } = room('ZombieMan');
+  project.actors[0].painChance = 50;
+  damagePlayer(state, 1);
+  hurtActor(project, state, monster, 1);
+  assert.equal(monster.justHit, true, 'the player hit consumes 63, so the monster rolls 27');
+
+  const second = room('ZombieMan');
+  second.project.actors[0].painChance = 0;
+  hurtActor(second.project, second.state, second.monster, 1);
+  second.project.actors[0].painChance = 50;
+  hurtActor(second.project, second.state, second.monster, 1);
+  assert.equal(second.monster.justHit, true, 'zero pain chance still consumes its roll');
+});
+
+test('damage without a pain reaction does not advance the damage random stream', () => {
+  const { project, state, monster } = room('ZombieMan');
+  project.actors[0].painChance = 50;
+  monster.skullfly = { speed: 1 };
+  hurtActor(project, state, monster, 1);
+  delete monster.skullfly;
+  project.actors[0].flags.NOPAIN = true;
+  hurtActor(project, state, monster, 1);
+  project.actors[0].flags.NOPAIN = false;
+  state.playerStats.invulnerable = 1;
+  damagePlayer(state, 1);
+  state.playerStats.invulnerable = 0;
+  hurtActor(project, state, monster, 1);
+  assert.notEqual(monster.justHit, true, 'the first eligible roll is 63');
+  assert.equal(state.doomRandom.streams.get('ActorTakeDamage').index, 1);
 });
 
 test('a chasing monster turns the GZDoom direction when facing exactly opposite', () => {

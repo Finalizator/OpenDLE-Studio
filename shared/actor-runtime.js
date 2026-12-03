@@ -1161,7 +1161,8 @@ export function hurtActor(project, state, entity, amount, source = null, damageT
   }
   const typeChance = damageType ? (actor?.painChances?.[damageType] ?? actor?.painChances?.[String(damageType).toLowerCase()]) : undefined;
   const chance = Math.max(0, Math.min(256, typeChance ?? actor?.painChance ?? 0));
-  const pain = chance > 0 && !actorFlag(actor, 'NOPAIN', entity) && randomDamage(state, 1, 256) <= chance;
+  const pain = actor && !entity.skullfly && !actorFlag(actor, 'NOPAIN', entity) &&
+    doomRandomByte(state, 'ActorTakeDamage') < chance;
   if (!actor || pain) entity.justHit = true;
   if (pain) {
     // Pain interrupts whatever the monster was doing, and clears reaction time so
