@@ -61,6 +61,17 @@ test('the Spider Mastermind attack the imported states call actually fires', () 
   }
 });
 
+test('monster state hitscan strikes an intervening monster and starts infighting', () => {
+  const { project, state, monster, tick } = room('ZombieMan', { distance: 200 });
+  tick();
+  const blocker = { ...monster, id: 'blocker', x: -100, health: 100 };
+  state.entities.push(blocker);
+  runActions(project, state, monster, project.actors[0], [action('A_PosAttack')]);
+  assert.ok(blocker.health < 100);
+  assert.equal(blocker.targetId, monster.id);
+  assert.equal(state.playerStats.health, 100);
+});
+
 test('A_SpidRefire stops firing at something it can no longer see', () => {
   const { project, state, monster, tick } = room('SpiderMastermind');
   tick();

@@ -2747,7 +2747,8 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
               break;
             case 'enemyHitscan': {
               const entity = findTarget(action.entityId);
-              if (entity) enemyHitscan(state, entity, action);
+              if (entity) enemyHitscan(state, entity, action,
+                (target, amount, source) => hurtActor(project, state, target, amount, source));
               break;
             }
             case 'launchProjectile':

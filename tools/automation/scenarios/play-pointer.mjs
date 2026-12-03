@@ -29,17 +29,23 @@ export async function run({ page }) {
   await page.waitFor(`document.pointerLockElement === document.getElementById('preview')`,
     { timeout: 10000, label: 'playtest mouse capture' })
     .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await state())}`); });
+  await page.evaluate(`import('/shared/escape-lock.js').then(({ fullscreenWithEscapeLock }) =>
+    fullscreenWithEscapeLock(document.getElementById('preview-stage'), navigator.keyboard, message => { throw new Error(message); }))`);
+  await new Promise(resolve => setTimeout(resolve, 6000));
   await page.key('Escape');
-  await page.waitFor(`document.getElementById('hud-cursor').getAttribute('aria-pressed') === 'true'`,
-    { timeout: 5000, label: 'pause after Escape' })
-    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await state())}`); });
-  const paused = await state();
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const observe = async () => (await page.send('Runtime.evaluate', { expression: `({
+    locked: document.pointerLockElement === document.getElementById('preview'),
+    cursor: document.getElementById('hud-cursor').getAttribute('aria-pressed'),
+    status: document.getElementById('mouse-status').textContent
+  })`, returnByValue: true })).result.value;
+  const paused = await observe();
   check('one Escape opens the pause menu and releases the cursor', !paused.locked && /menu/i.test(paused.status), paused);
+  await new Promise(resolve => setTimeout(resolve, 6000));
   await page.key('Escape');
-  await page.waitFor(`document.pointerLockElement === document.getElementById('preview') &&
-    document.getElementById('hud-cursor').getAttribute('aria-pressed') === 'false'`,
-  { timeout: 7000, label: 'playtest mouse recapture after resume' });
-  check('closing pause restores gameplay capture', (await state()).locked, await state());
+  await new Promise(resolve => setTimeout(resolve, 2000));
+  const resumed = await observe();
+  check('closing pause restores gameplay capture without an extra gesture', resumed.locked && resumed.cursor === 'false', resumed);
   await page.evaluate('document.getElementById("pause-game").click()');
   await page.waitFor(`document.getElementById('hud-cursor').getAttribute('aria-pressed') === 'true' &&
     document.pointerLockElement !== document.getElementById('preview')`,

@@ -330,14 +330,29 @@ async function scenario(_context, steps) {
       .catch(() => false);
     check('the first level captures the mouse without a click', captured === true, await page.evaluate('window.__game.status()'));
 
+    await page.evaluate(`import('/shared/escape-lock.js').then(({ fullscreenWithEscapeLock }) =>
+      fullscreenWithEscapeLock(document.documentElement, navigator.keyboard, message => { throw new Error(message); }))`);
+    await wait(300);
     await page.key('Escape');
     await wait(300);
     const paused = await page.evaluate('window.__game.status()');
     check('one Escape opens the pause menu and releases the mouse', paused.screen === 'pause' && !paused.pointer.locked, paused);
+    await wait(6000);
     await page.key('Escape');
-    await waitForGame(page, `window.__game.status().screen === 'playing' && window.__game.status().pointer.locked`,
-      { timeout: 5000, label: 'gameplay and mouse capture after closing the menu' })
-      .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await page.evaluate('window.__game.status()'))}`); });
+    await wait(4000);
+    const observed = await page.send('Runtime.evaluate', { expression: 'window.__game.status()', returnByValue: true });
+    check('returning to play restores capture without an extra gesture',
+      observed.result.value.screen === 'playing' && observed.result.value.pointer.locked,
+      observed.result.value);
+    await page.key('Escape');
+    await wait(300);
+    const again = (await page.send('Runtime.evaluate', { expression: 'window.__game.status()', returnByValue: true })).result.value;
+    check('a second Escape cycle pauses on the first press', again.screen === 'pause' && !again.pointer.locked, again);
+    await wait(6000);
+    await page.key('Escape');
+    await wait(1500);
+    const resumed = (await page.send('Runtime.evaluate', { expression: 'window.__game.status()', returnByValue: true })).result.value;
+    check('a second resume restores capture without another gesture', resumed.screen === 'playing' && resumed.pointer.locked, resumed);
 
     // Firing must not cost the player their movement. The trigger is a mouse button and mouse look
     // is pointer lock, and taking the lock used to clear *every* held key — so a player running at

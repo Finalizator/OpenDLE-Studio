@@ -1,6 +1,7 @@
 import { sectorAt } from './sectors.js';
 import { damagePlayer, floorAt, canSeePlayer, canSeeTarget, randomDamage, enemyHitscan, moveEnemy, geometryDistance,
-  entityDistance, entityHeight, projectileSource, canHearPlayer, checkMeleeRange, sightEyeHeight, SIGHT_RANGE } from './combat.js';
+  entityDistance, entityHeight, projectileSource, canHearPlayer, checkMeleeRange, sightEyeHeight, SIGHT_RANGE,
+  monsterShotTarget } from './combat.js';
 import { actorIndex, actorForThing, isBossBrainActor, NATIVE_EFFECT_ACTORS, dropItemNumber } from './actors.js';
 import { actorProjectileClips, actorEffectClip, setSpriteState, spriteFrameId, applyActorSpriteStates } from './sprite-animation.js';
 import { morphEntity, unmorphEntity, morphTarget } from './morph.js';
@@ -1085,12 +1086,11 @@ function monsterHitscan(ctx, damage, diceSides, spread = 0) {
   const middle = floorAt(state, target) + (entityHeight(target) || 56) / 2;
   const pitch = Math.atan2(middle - origin.z, Math.max(1e-6, Math.hypot(target.x - entity.x, target.y - entity.y)));
   const direction = { x: Math.cos(aim + offset) * Math.cos(pitch), y: Math.sin(aim + offset) * Math.cos(pitch), z: Math.sin(pitch) };
-  const limit = geometryDistance(state, origin, direction, reach);
-  const hits = entityDistance(state, origin, direction, target, limit, 16);
-  if (hits === null) return;
+  const hit = monsterShotTarget(state, entity, origin, direction, reach);
+  if (!hit) return;
   const amount = randomDamage(state, damage, diceSides);
-  if (target === state.player) damagePlayer(state, amount);
-  else hurtActor(ctx.project, state, target, amount, entity, ctx.actor?.damageType || null);
+  if (hit === state.player) damagePlayer(state, amount);
+  else hurtActor(ctx.project, state, hit, amount, entity, ctx.actor?.damageType || null);
 }
 
 /**

@@ -33,6 +33,7 @@ import {
   cloneEntitiesForPaste, entityGroups, groupEntities, groupOf, leaveGroup, membersOf, ungroup,
 } from '/shared/entity-groups.js';
 import { requestMouseLock } from './pointer-lock.js';
+import { fullscreenWithEscapeLock } from '/shared/escape-lock.js';
 import { formDrag } from '/shared/gizmo-math.js';
 import { commandRow, openCommandDialog, openNodeEventSheet } from './event-sheet.js';
 import { WATER_SHADER_NAME, effectStarter, shadertoyFromDownload as readShadertoyJson, shadertoyStarter, waterDefaults, waterShaderId } from '/shared/shaders.js';
@@ -7519,7 +7520,7 @@ async function togglePreviewFullscreen() {
   if (automationMode) throw new Error('Fullscreen is unavailable in an automation window.');
   if (!document.fullscreenEnabled) throw new Error('Fullscreen is unavailable in this browser or embedded preview. Open in system browser.');
   if (document.fullscreenElement) await document.exitFullscreen();
-  else await $('preview-stage').requestFullscreen();
+  else await fullscreenWithEscapeLock($('preview-stage'), navigator.keyboard, message => mouseStatus(message, true));
 }
 $('preview-fullscreen').addEventListener('click', guard(togglePreviewFullscreen));
 $('stop').addEventListener('click', stopPreview);

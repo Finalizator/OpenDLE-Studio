@@ -91,6 +91,18 @@ export function entityDistance(state, origin, direction, entity, range, radius =
   }
   return nearest < range ? nearest : null;
 }
+
+/** The first living combatant on a monster's shot, before solid geometry. */
+export function monsterShotTarget(state, shooter, origin, direction, range) {
+  let nearest = geometryDistance(state, origin, direction, range), target = null;
+  const candidates = [...state.entities.filter(entity => entity !== shooter && entity.type === 'enemy' && entity.health > 0),
+    ...(state.playerStats.health > 0 ? [state.player] : [])];
+  for (const candidate of candidates) {
+    const hit = entityDistance(state, origin, direction, candidate, nearest, candidate === state.player ? 16 : candidate.radius ?? 20);
+    if (hit !== null) { nearest = hit; target = candidate; }
+  }
+  return target;
+}
 // Traces geometry in 3D so open portals do not behave like solid walls.
 export function geometryDistance(state, origin, direction, range, movement = false) {
   let nearest = range;
@@ -347,7 +359,7 @@ export function enemyAttackChance(state, entity, { missile = null, melee = null 
   // P_Random() < dist means "hold fire", so the nearer the target the likelier the shot.
   return randomDamage(state, 1, 256) - 1 >= distance;
 }
-export function enemyHitscan(state, entity, action) {
+export function enemyHitscan(state, entity, action, onDamage) {
   if (entity.health <= 0 || !canSeePlayer(state, entity, action.range)) return;
   const origin = { x: entity.x, y: entity.y, z: sightEyeHeight(state, entity) };
   const dx = state.player.x - entity.x, dy = state.player.y - entity.y;
@@ -359,9 +371,11 @@ export function enemyHitscan(state, entity, action) {
     const blurred = state.playerStats.invisible > 0 ? (randomDamage(state, 1, 256) - randomDamage(state, 1, 256)) * 12 * Math.PI / 180 : 0;
     const offset = blurred + (action.spread ? (randomDamage(state, 1, 256) - randomDamage(state, 1, 256)) * action.spread / 256 * Math.PI / 180 : 0);
     const direction = { x: Math.cos(angle + offset) * Math.cos(pitch), y: Math.sin(angle + offset) * Math.cos(pitch), z: Math.sin(pitch) };
-    const limit = geometryDistance(state, origin, direction, action.range);
+    const target = monsterShotTarget(state, entity, origin, direction, action.range);
     const damage = randomDamage(state, action.damage, action.diceSides);
-    if (entityDistance(state, origin, direction, state.player, limit, 16) !== null) damagePlayer(state, damage);
+    if (target === state.player) damagePlayer(state, damage);
+    else if (target && onDamage) onDamage(target, damage, entity);
+    else if (target) target.health = Math.max(0, target.health - damage);
   }
 }
 // The eight directions a monster can step in, in the order Doom tries them.

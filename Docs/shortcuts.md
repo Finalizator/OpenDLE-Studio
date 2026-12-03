@@ -182,4 +182,7 @@ the default engine bindings, not guaranteed controls for every imported game.
 The in-editor play dialog and an exported game have separate menu handling;
 the game's own options can rebind supported keys and mouse buttons. Menus release
 the captured mouse; returning to gameplay attempts to capture it again. If the
-browser refuses, click the game view to retry.
+browser refuses, click the game view to retry. Document fullscreen keeps Escape
+available to the menu where the browser supports keyboard lock. In a window,
+Chromium may consume Escape to release the mouse and refuse automatic recapture;
+click the game view to capture it again.

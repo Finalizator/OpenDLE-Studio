@@ -257,6 +257,22 @@ test('enemy hitscan uses deterministic Doom-style scatter: misses increase with 
   enemyHitscan(state, shooter, { damage: 100, diceSides: 1, range: 2048, spread: 0, pellets: 3 });
   assert.equal(state.playerStats.health, 100);
 });
+test('enemy hitscan stops at the nearest living monster and continues after it dies', () => {
+  const { state } = weapons(), shooter = state.entities.find(e => e.id === 'enemy');
+  state.walls = []; state.sectors = [];
+  shooter.x = 0; shooter.y = 0;
+  state.player.x = 200; state.player.y = 0; state.player.z = 0;
+  const blocker = enemy('blocker', 100), farther = enemy('farther', 150);
+  state.entities.push(farther, blocker);
+  const attack = { damage: 10, diceSides: 1, range: 2048, spread: 0, pellets: 1 };
+  enemyHitscan(state, shooter, attack);
+  assert.equal(blocker.health, 9990);
+  assert.equal(farther.health, 10000);
+  assert.equal(state.playerStats.health, 100);
+  blocker.health = 0; farther.health = 0;
+  enemyHitscan(state, shooter, attack);
+  assert.equal(state.playerStats.health, 90);
+});
 test('enemy reaction, visible wind-up, stopped movement and recovery are editable per-instance timers; cover cancels damage', () => {
   const p = createProject(); p.events = [];
   p.map.entities = p.map.entities.filter(e => e.type === 'player');

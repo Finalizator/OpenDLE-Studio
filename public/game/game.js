@@ -14,6 +14,7 @@ import { createHUDView } from '/hud-view.js';
 import { createRuntime, stepRuntime, lookPlayer } from '/shared/runtime.js';
 import { controllerSnapshot, gamepadLook, playRumble, readGamepads, rumbleEffect, stopRumble } from '/shared/gamepad.js';
 import { capsLockState } from '/shared/caps-lock.js';
+import { fullscreenWithEscapeLock } from '/shared/escape-lock.js';
 import { isAutomationSearch } from '/shared/automation-mode.js';
 import { bindKey, gameSettings, GAME_SETTINGS_VERSION, migrateGameSettings, mappedKeys, validBinding, setGameScreen } from '/shared/game-settings.js';
 import { statusBarHidden } from '/shared/game-view.js';
@@ -249,7 +250,7 @@ function hideFatal() {
 
 async function goFullscreen() {
   if (automationMode || document.fullscreenElement) return;
-  try { await document.documentElement.requestFullscreen({ navigationUI: 'hide' }); }
+  try { await fullscreenWithEscapeLock(document.documentElement, navigator.keyboard, message => showToast(message, true), { navigationUI: 'hide' }); }
   catch { /* a browser can refuse; the game plays windowed */ }
 }
 
@@ -257,7 +258,7 @@ async function toggleFullscreen() {
   if (automationMode) return;
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
-    else await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+    else await fullscreenWithEscapeLock(document.documentElement, navigator.keyboard, message => showToast(message, true), { navigationUI: 'hide' });
   } catch (error) { showToast(`Fullscreen is not available: ${error.message}`, true); }
 }
 

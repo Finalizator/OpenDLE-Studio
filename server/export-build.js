@@ -273,7 +273,7 @@ import { startGameServer } from './server/game-serve.js';
 const TITLE = ${JSON.stringify(title)};
 const SLUG = ${JSON.stringify(slug)};
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
-const permissions = new Set(['pointerLock', 'fullscreen', 'clipboard-sanitized-write']);
+const permissions = new Set(['pointerLock', 'fullscreen', 'keyboardLock', 'clipboard-sanitized-write']);
 
 app.setName(TITLE);
 app.setPath('userData', join(app.getPath('appData'), SLUG));
@@ -326,8 +326,11 @@ async function start() {
   else gameWindow.once('ready-to-show', () => gameWindow.show());
   gameWindow.on('closed', () => { gameWindow = null; });
   const session = gameWindow.webContents.session;
-  session.setPermissionRequestHandler((contents, permission, callback) => callback(permissions.has(permission)));
-  session.setPermissionCheckHandler(() => false);
+  session.setPermissionRequestHandler((contents, permission, callback) =>
+    callback(contents === gameWindow.webContents && URL.canParse(contents.getURL()) &&
+      new URL(contents.getURL()).origin === new URL(server.url).origin && permissions.has(permission)));
+  session.setPermissionCheckHandler((contents, permission, requestingOrigin) =>
+    contents === gameWindow.webContents && requestingOrigin === new URL(server.url).origin && permissions.has(permission));
   const external = target => {
     if (target.startsWith('http://') || target.startsWith('https://')) shell.openExternal(target).catch(() => {});
   };
