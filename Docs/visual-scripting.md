@@ -423,7 +423,7 @@ The enemy commands are for exactly that, and they all act on the object the rule
 | change its mind | `setEnemyTarget` | `$player`, an object, or nobody — a scripted duel, or the end of one |
 | wake or settle it | `wakeEnemy`, `sleepEnemy` | a boss that wakes when the fight starts, a guard that calms down |
 | attack on cue | `startEnemyAttack` | `auto` enters `Missile` when the actor has it, `Melee` when that is all it has; it never interrupts a pain or death frame |
-| move it somewhere | `moveEnemyToward`, `moveEnemyAway`, `stopEnemy` | patrol to a marker, back off while firing, or hold position |
+| move it somewhere | `moveEnemyToward`, `moveEnemyAway`, `moveEnemyTarget`, `stopEnemy` | patrol to a marker, back off while firing, chase whatever it hunts now, or hold position |
 | face it | `faceEnemyTarget` | turn to whatever it hunts, which `facePlayer` cannot do in an infight |
 | flinch | `enemyPain` | play the actor's `Pain` state as if it had been hit |
 
@@ -828,6 +828,7 @@ activate in the shot's original frame.
 | Doom distance-based attack decision | `enemyAttackChance` | yes | — |
 | its target is the player | `enemyTargetsPlayer` | yes | — |
 | its target is another monster | `enemyTargetsMonster` | yes | — |
+| awake, or hunting another monster | `enemyAlertOrTarget` | yes | — |
 | compare distance to its target | `enemyTargetDistance` | yes | operator, distance |
 | its target is in sight | `enemySeesTarget` | yes | — |
 | compare health as a percentage | `enemyHealthPercent` | yes | operator, percent |
@@ -996,6 +997,7 @@ keep their existing global-variable output.
 | set gravity scale | `setGravityScale` | yes | scale |
 | set linear damping | `setDamping` | yes | damping |
 | move toward player with collision | `moveEnemy` | yes | speed |
+| move toward its target with collision | `moveEnemyTarget` | yes | speed |
 | set who it hunts (`$player`, an object, or nobody) | `setEnemyTarget` | yes | target |
 | wake it up for N seconds | `wakeEnemy` | yes | seconds |
 | put it to sleep | `sleepEnemy` | yes | — |

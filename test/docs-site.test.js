@@ -69,14 +69,12 @@ test('the built site has a page per guide, a full module reference and the whole
   const { pages } = buildDocs({ out, quiet: true });
   assert.ok(existsSync(join(out, 'index.html')));
   assert.ok(existsSync(join(out, 'site.css')), 'the site carries its own styling');
-  for (const slugName of ['readme', 'shortcuts', 'world-editing', 'visual-scripting', 'modules', 'commands']) {
+  for (const slugName of ['readme', 'shortcuts', 'visual-scripting', 'modules', 'commands']) {
     assert.ok(pages.includes(slugName), `${slugName} page missing`);
     assert.ok(existsSync(join(out, `${slugName}.html`)), `${slugName}.html missing`);
   }
-  const readme = readFileSync(join(out, 'readme.html'), 'utf8');
-  assert.match(readme, /href="shortcuts\.html"/);
-  assert.match(readme, /href="world-editing\.html"/);
-  assert.match(readFileSync(join(out, 'shortcuts.html'), 'utf8'), /href="world-editing\.html"/);
+  assert.match(readFileSync(join(out, 'readme.html'), 'utf8'), /href="shortcuts\.html"/);
+  assert.match(readFileSync(join(out, 'shortcuts.html'), 'utf8'), /href="node-editor\.html"/);
   // Every module the engine ships is listed, and the modules page names real exports.
   const modules = readFileSync(join(out, 'modules.html'), 'utf8');
   const engineFiles = readdirSync(new URL('../shared/', import.meta.url)).filter(name => name.endsWith('.js'));

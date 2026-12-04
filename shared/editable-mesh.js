@@ -1,4 +1,13 @@
-// Indexed surface geometry used for topology edits. Faces retain their material fields.
+/**
+ * Indexed surface geometry for topology edits: deleting faces, edges and corners, creating and
+ * inverting faces, inset, loop cut and the mesh knife.
+ *
+ * A brush is clipped and CSG'd as a convex solid, but an edit that deletes a face, edge or corner
+ * turns it into one of these open meshes, whose boundaries stay open in rendering and collision.
+ * The limits each operation needs — planar convex faces for inset, triangles and quads for a loop
+ * cut — are enforced here rather than in the tool, so the viewport, undo and validation all refuse
+ * with the same message.
+ */
 
 const EPS = 1e-8;
 const edgeKey = (a, b) => a < b ? `${a}:${b}` : `${b}:${a}`;

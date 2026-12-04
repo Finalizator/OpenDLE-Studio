@@ -1,3 +1,13 @@
+/**
+ * Geometry cuts on sectors and walls: chord and shaped cuts, stairs, tunnels, and the apertures and
+ * passages cut into a Doom wall.
+ *
+ * A cut is applied by splitting the existing sidedefs at the shape's intersections first, so the new
+ * sectors share vertices and lines with their neighbours instead of overlapping the floor polygons,
+ * and the replacement map is installed only after the derived loops validate. A wall opening stores
+ * only its outline; `extrudeWallOpening` turns one into a tunnel that ends at the requested depth,
+ * either against a parallel room wall or as a capped tunnel in unmapped space.
+ */
 import { containsPoint, sectorAt, sectorGeometry } from './sectors.js';
 import { LIMITS } from './limits.js';
 import { brushBounds } from './brushes.js';

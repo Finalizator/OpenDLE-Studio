@@ -49,9 +49,9 @@ assets, so there is no separate build between editing and testing.*
 - **Visual world editing:** build and edit sectors, rooms, materials, lighting and
   objects in 2D and 3D with grid snapping or exact inspector values. Hollow a room,
   extrude, inset and loop-cut faces, break a brush into editable surface meshes, and
-  open or tunnel through Doom walls with the 3D cut tool. The
-  [world editing guide](Docs/world-editing.md) covers the tools, their limits and the
-  pointer behaviour; the [shortcut reference](Docs/shortcuts.md) lists every binding.
+  open or tunnel through Doom walls with the 3D cut tool. See the
+  [shortcut reference](Docs/shortcuts.md) for the binding of every tool, and the engine
+  docs for the geometry rules.
 - **Editable gameplay:** attach visual events to objects, use local variables,
   expressions and named signals, and customize imported gameplay. Game-wide and object-local
   scripts are separate authoring scopes; see
@@ -157,8 +157,6 @@ guides with a readable layout, plus an auto-generated **module reference** — e
 `shared/`, `server/` and `public/` with each export's doc comment — and the **event catalogue**,
 every condition and action with its fields, read from the engine itself.
 
-- [World editing](Docs/world-editing.md): selection, brushes, hollowing, face tools,
-  surface meshes and Doom wall openings and tunnels.
 - [Shortcut reference](Docs/shortcuts.md): every keyboard and pointer binding, by
   editor context.
 - [Node editor, terminals and doors](Docs/node-editor.md): viewport controls,
