@@ -6368,6 +6368,24 @@ describe the engine differently. `server/agent.js` holds the loop: one provider
 deadline, a ten-round tool limit, and a tool failure returned to the model instead
 of ending the turn.
 
+The gear in the window's header sets the provider for every AI path, without editing
+`.env` or restarting:
+
+- `GET /api/ai/settings` reports `configured`, `model`, `source` (`saved`,
+  `environment` or `none`), `keyHint` (the last four characters) and the suggested
+  models. The key itself is never returned.
+- `PUT /api/ai/settings` with `{ apiKey?, model?, clearKey? }` stores them. A blank
+  key field keeps the configured key. Keys are validated (at least 8 characters, no
+  spaces) and models must be a single 1-100 character token.
+- `POST /api/ai/settings/test` performs one `max_tokens: 1` completion, so a key is
+  proven before it is trusted; it accepts unsaved values.
+
+The file is `data/ai-settings.json` (inside the git-ignored `data/` directory),
+written atomically with mode `0600`. The environment (`DEEPSEEK_API_KEY`,
+`DEEPSEEK_MODEL`) remains the fallback, and a damaged file falls back to it rather
+than stopping the studio. These routes feed `/api/session`, `/api/ai` and the Agent,
+so one save changes all three.
+
 ## Architecture
 
 - `shared/project.js`: versioned project model, validation and editing helpers.

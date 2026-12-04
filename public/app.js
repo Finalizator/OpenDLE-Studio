@@ -10470,7 +10470,7 @@ async function start() {
   $('ask-ai').disabled = !session.deepseekConfigured;
   // A disabled button that cannot say why it is disabled is a dead end, so it carries the fix.
   $('ask-ai').title = session.deepseekConfigured ? '' :
-    'DeepSeek is not configured. Set DEEPSEEK_API_KEY in the local .env file and restart the server.';
+    'DeepSeek is not configured. Set a key in Menu → Agent (the gear), or set DEEPSEEK_API_KEY in the local .env and restart the server.';
   if (automationMode) {
     // A blank document keeps a test run small: the stored campaign is ~100 MB of artwork and a
     // scenario only needs geometry. Nothing is saved, so the library is untouched.

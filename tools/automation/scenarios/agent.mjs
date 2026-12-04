@@ -46,6 +46,71 @@ export async function run({ page }) {
   check('it opens idle with a composer and an explanation', opened.state === 'idle' && opened.composer
     && /undoable step/.test(opened.notice || ''), opened);
 
+  // 0. The gear: the key and model can be set here, without editing .env or restarting.
+  await page.evaluate(`document.querySelector('.agent-window .agent-gear').click()`);
+  await page.waitFor(`!document.querySelector('.agent-settings').hidden`, { timeout: 10000, label: 'the settings panel' });
+  const panel = await page.evaluate(`(() => {
+    const box = document.querySelector('.agent-settings');
+    return { model: box.querySelector('.agent-model-input').value, suggestions: [...box.querySelectorAll('#agent-models option')].map(o => o.value),
+      status: box.querySelector('.agent-settings-status').textContent,
+      keyType: box.querySelector('.agent-key').type, keyValue: box.querySelector('.agent-key').value,
+      clearHidden: box.querySelector('.agent-clear').hidden };
+  })()`);
+  check('the gear opens a key and model panel', panel.keyType === 'password' && panel.keyValue === '', panel);
+  check('the model panel suggests the provider models', panel.suggestions.includes('deepseek-chat') && panel.suggestions.includes('deepseek-reasoner'), panel);
+  check('it says whether a key is configured without showing one', /No key|Saved in this studio|environment/.test(panel.status), panel.status);
+
+  // Saving is stubbed at the network edge: this run must not write a key into the author's studio.
+  await page.evaluate(`(() => {
+    const real = window.fetch;
+    window.__settingsCalls = [];
+    window.fetch = async (url, options = {}) => {
+      if (url === '/api/ai/settings' && options.method === 'PUT') {
+        const body = JSON.parse(options.body);
+        window.__settingsCalls.push(body);
+        const configured = !body.clearKey;
+        return new Response(JSON.stringify({ configured, model: body.model || 'deepseek-reasoner',
+          source: configured ? 'saved' : 'none', keyHint: configured ? '…f456' : '',
+          models: ['deepseek-chat', 'deepseek-reasoner'], file: configured }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url === '/api/ai/settings/test') {
+        return new Response(JSON.stringify({ ok: true, model: 'deepseek-reasoner' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return real(url, options);
+    };
+  })()`);
+  await page.evaluate(`(() => {
+    const box = document.querySelector('.agent-settings');
+    box.querySelector('.agent-key').value = 'sk-test-key-0123456789';
+    box.querySelector('.agent-model-input').value = 'deepseek-reasoner';
+    box.querySelector('.primary').click();
+  })()`);
+  await page.waitFor(`/saved|Saved/.test(document.querySelector('.agent-settings-status')?.textContent || '')`,
+    { timeout: 10000, label: 'the saved status' });
+  const savedSettings = await page.evaluate(`(() => {
+    const box = document.querySelector('.agent-settings');
+    return { calls: window.__settingsCalls, status: box.querySelector('.agent-settings-status').textContent,
+      header: document.querySelector('.agent-model').textContent, clearHidden: box.querySelector('.agent-clear').hidden,
+      keyValue: box.querySelector('.agent-key').value };
+  })()`);
+  check('saving sends the key and model once', savedSettings.calls.length === 1
+    && savedSettings.calls[0].apiKey === 'sk-test-key-0123456789' && savedSettings.calls[0].model === 'deepseek-reasoner', savedSettings.calls);
+  check('the saved model reaches the header', savedSettings.header === 'deepseek-reasoner', savedSettings);
+  check('the key field is cleared after saving and can be forgotten', savedSettings.keyValue === '' && savedSettings.clearHidden === false, savedSettings);
+
+  await page.evaluate(`document.querySelector('.agent-settings .agent-clear').click()`);
+  await page.waitFor(`window.__settingsCalls.length === 2`, { timeout: 10000, label: 'the forget call' });
+  check('forgetting the key asks the server to clear it',
+    await page.evaluate(`window.__settingsCalls[1].clearKey === true`));
+
+  await page.evaluate(`document.querySelector('.agent-settings .agent-test').click()`);
+  await page.waitFor(`/Works/.test(document.querySelector('.agent-settings-status')?.textContent || '')`,
+    { timeout: 10000, label: 'the test result' });
+  check('the test button reports which model answered',
+    /Works: deepseek-reasoner/.test(await page.evaluate(`document.querySelector('.agent-settings-status').textContent`)));
+  await page.evaluate(`document.querySelector('.agent-gear').click()`);
+  await page.evaluate(`document.querySelector('.agent-window .agent-gear').click()`);
+
   // 1. A failed turn: no provider key is configured on this machine.
   await send('add a room');
   await page.waitFor(`Boolean(document.querySelector('.agent-window .agent-error'))`, { timeout: 25000, label: 'the failure notice' });
@@ -112,7 +177,7 @@ export async function run({ page }) {
   await page.waitFor(`document.querySelector('.agent-window').dataset.state === 'busy'`, { timeout: 15000, label: 'the busy state' });
   check('a running turn offers Stop and disables Send',
     await page.evaluate(`(() => { const panel = document.querySelector('.agent-window');
-      return !panel.querySelector('.agent-stop').hidden && panel.querySelector('.primary').disabled; })()`));
+      return !panel.querySelector('.agent-stop').hidden && panel.querySelector('.agent-compose .primary').disabled; })()`));
   await page.evaluate(`document.querySelector('.agent-window .agent-stop').click()`);
   await page.waitFor(`document.querySelector('.agent-window').dataset.state === 'idle'`, { timeout: 15000, label: 'the idle state' });
   const stopped = await page.evaluate(`(() => {

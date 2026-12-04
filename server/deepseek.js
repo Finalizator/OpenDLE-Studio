@@ -24,7 +24,7 @@ export function assistantSystemPrompt() {
 
 export async function proposeChanges({ project, prompt, apiKey, model = 'deepseek-chat', fetchImpl = fetch }) {
   if (!apiKey) {
-    const error = new Error('DeepSeek is not configured. Set DEEPSEEK_API_KEY in the local .env file and restart.');
+    const error = new Error('DeepSeek is not configured. Set a key in Menu → Agent (the gear), or set DEEPSEEK_API_KEY in the local .env and restart the server.');
     error.status = 503;
     throw error;
   }

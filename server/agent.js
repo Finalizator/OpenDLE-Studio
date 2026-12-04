@@ -48,7 +48,7 @@ export async function runAgentTurn({
   roundLimit = AGENT_ROUND_LIMIT, deadlineMs = AGENT_TURN_TIMEOUT_MS, signal = null,
 }) {
   if (!apiKey) {
-    const error = new Error('DeepSeek is not configured. Set DEEPSEEK_API_KEY in the local .env file and restart the server.');
+    const error = new Error('DeepSeek is not configured. Set a key in Menu → Agent (the gear), or set DEEPSEEK_API_KEY in the local .env and restart the server.');
     error.status = 503;
     throw error;
   }

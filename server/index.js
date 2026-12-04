@@ -11,6 +11,7 @@ import { LIMITS } from '../shared/limits.js';
 import { applyTool, toolDefinitions } from './tools.js';
 import { proposeChanges } from './deepseek.js';
 import { runAgentTurn } from './agent.js';
+import { createAiSettings } from './ai-settings.js';
 import { importWad } from './import.js';
 import { readWad } from '../shared/wad.js';
 import { openLocalBrowser } from './browser.js';
@@ -68,6 +69,8 @@ export function createApp({
   apiKey = process.env.DEEPSEEK_API_KEY,
   model = process.env.DEEPSEEK_MODEL || 'deepseek-chat',
   fetchImpl = fetch,
+  // Where a key or model typed in the Agent window is kept. Inside `data/`, which git ignores.
+  aiSettingsFile = resolve(root, 'data/ai-settings.json'),
   projectsDir = resolve(root, 'Projects'),
   openBrowser = openLocalBrowser,
   openWindow = openStudioWindow,
@@ -86,6 +89,9 @@ export function createApp({
   readEngineVersion(versionFile);
   // One palette hunt per Projects folder, not one per map: a folder of Half-Life maps all want the
   // same halflife.wad, and reading it per import is seconds of wasted work.
+  // The environment is the fallback; what the Agent window saves wins, and is read on every request
+  // so a key change applies without restarting the studio.
+  const aiSettings = createAiSettings({ file: aiSettingsFile, apiKey, model });
   const paletteCacheForMaps = new Map();
   // Where a texture may come from besides the map: the archives and WAD3s under Projects/, indexed
   // once and reused, so a level of a hundred textures does not re-list `pak0.pk3` for each of them.
@@ -106,7 +112,7 @@ export function createApp({
     next();
   });
   app.get('/api/session', (req, res) => {
-    res.set('Cache-Control', 'no-store').json({ token, deepseekConfigured: Boolean(apiKey), model });
+    res.set('Cache-Control', 'no-store').json({ token, deepseekConfigured: aiSettings.view().configured, model: aiSettings.model() });
   });
   // The shader library: every folder under `shaders/`, one shader each, read on request so editing a
   // folder shows up in the studio without restarting it.
@@ -564,7 +570,7 @@ export function createApp({
     if (req.body.revision !== snapshot.revision) return res.status(409).json({ error: 'Save your project before requesting AI changes' });
     aiBusy = true;
     try {
-      const result = await proposeChanges({ project: snapshot.project, prompt: req.body.prompt, apiKey, model, fetchImpl });
+      const result = await proposeChanges({ project: snapshot.project, prompt: req.body.prompt, apiKey: aiSettings.key(), model: aiSettings.model(), fetchImpl });
       res.json({ ...result, revision: snapshot.revision });
     } finally {
       aiBusy = false;
@@ -584,12 +590,33 @@ export function createApp({
       if (!session.busy && now - session.lastUsed > AGENT_SESSION_TTL) agentSessions.delete(id);
     }
   };
-  const agentInfo = req => ({
-    configured: Boolean(apiKey), model,
-    // The same endpoint a Copilot/VS Code MCP host points at; the token is the one this page
-    // already uses for every request, so nothing new is exposed by copying it.
-    mcp: { url: `${req.protocol}://${req.get('host')}/mcp`, token },
-    tools: toolDefinitions.map(tool => tool.name),
+  const agentInfo = req => {
+    const settings = aiSettings.view();
+    return {
+      configured: settings.configured, model: settings.model, settings,
+      // The same endpoint a Copilot/VS Code MCP host points at; the token is the one this page
+      // already uses for every request, so nothing new is exposed by copying it.
+      mcp: { url: `${req.protocol}://${req.get('host')}/mcp`, token },
+      tools: toolDefinitions.map(tool => tool.name),
+    };
+  };
+  // The small settings panel behind the Agent window's gear: the key and model, without a restart.
+  app.get('/api/ai/settings', (req, res) => {
+    res.set('Cache-Control', 'no-store').json(aiSettings.view());
+  });
+  app.put('/api/ai/settings', (req, res) => {
+    try {
+      res.json(aiSettings.update(req.body || {}));
+    } catch (error) {
+      res.status(error.status || 400).json({ error: error.message });
+    }
+  });
+  app.post('/api/ai/settings/test', async (req, res) => {
+    try {
+      res.json(await aiSettings.test({ apiKey: req.body?.apiKey, model: req.body?.model, fetchImpl }));
+    } catch (error) {
+      res.status(error.status || 502).json({ error: error.message });
+    }
   });
   app.post('/api/agent', (req, res) => {
     pruneAgentSessions();
@@ -631,7 +658,8 @@ export function createApp({
     try {
       const result = await runAgentTurn({
         history: session.history, project,
-        prompt: req.body?.prompt, apiKey, model, fetchImpl, signal: detached.signal,
+        prompt: req.body?.prompt, apiKey: aiSettings.key(), model: aiSettings.model(),
+        fetchImpl, signal: detached.signal,
       });
       session.history.push({ role: 'user', content: String(req.body.prompt) },
         { role: 'assistant', content: result.reply });

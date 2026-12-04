@@ -26,6 +26,8 @@ const node = (tag, className, text) => {
 export function createAgentWindow({ api, save, apply, undo, editVersion, revision, document: currentDocument, status = () => {} }) {
   let panel = null, session = null, controller = null, busy = false, drag = null;
   let log = null, composer = null, input = null, sendButton = null, stopButton = null, badge = null;
+  let settingsBox = null, settingsModel = null, settingsKey = null, settingsStatus = null, settingsTest = null, headerModel = null;
+  let settingsSave = null, settingsClear = null;
 
   const scrollToEnd = () => { log.scrollTop = log.scrollHeight; };
 
@@ -161,6 +163,115 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
     }
   };
 
+  /**
+   * The gear's panel: the two settings an AI provider needs, checkable before they are saved.
+   *
+   * The key is never read back from the server, so the field starts empty and a blank field keeps
+   * the configured key. Nothing here restarts the studio: saving is enough for the next turn.
+   */
+  const renderSettings = settings => {
+    if (!settingsBox) return;
+    const configured = settings.configured;
+    settingsModel.value = settings.model;
+    settingsKey.value = '';
+    settingsKey.placeholder = configured ? `Configured ${settings.keyHint} — leave blank to keep` : 'sk-…';
+    settingsClear.hidden = settings.source !== 'saved';
+    if (headerModel) headerModel.textContent = settings.model;
+    settingsStatus.textContent = configured
+      ? `${settings.source === 'saved' ? 'Saved in this studio' : 'From the environment (.env)'} · ${settings.model}`
+      : 'No key: the Agent will answer with a reminder to set one.';
+    settingsStatus.classList.toggle('error', !configured);
+  };
+
+  const openSettings = async () => {
+    if (!settingsBox) return;
+    settingsBox.hidden = !settingsBox.hidden;
+    if (settingsBox.hidden) return;
+    try { renderSettings(await api('/api/ai/settings')); }
+    catch (error) { settingsStatus.textContent = describeError(error); }
+    settingsKey.focus();
+  };
+
+  const saveSettings = async () => {
+    settingsSave.disabled = true;
+    try {
+      const settings = await api('/api/ai/settings', { method: 'PUT', body: JSON.stringify({
+        apiKey: settingsKey.value.trim() || undefined,
+        model: settingsModel.value.trim() || undefined,
+      }) });
+      renderSettings(settings);
+      badge.textContent = 'Ready';
+      status(settings.configured ? `Agent using DeepSeek ${settings.model}` : 'DeepSeek key cleared');
+      if (settings.configured) notice(`DeepSeek is ready (${settings.model}). Ask for a change and it is applied as one undoable step.`, 'info');
+    } catch (error) {
+      settingsStatus.textContent = describeError(error);
+      settingsStatus.classList.add('error');
+    } finally { settingsSave.disabled = false; }
+  };
+
+  const clearKey = async () => {
+    try {
+      const settings = await api('/api/ai/settings', { method: 'PUT', body: JSON.stringify({ clearKey: true }) });
+      renderSettings(settings);
+      status('Saved DeepSeek key removed');
+    } catch (error) { settingsStatus.textContent = describeError(error); }
+  };
+
+  const testSettings = async () => {
+    settingsTest.disabled = true;
+    settingsStatus.classList.remove('error');
+    settingsStatus.textContent = 'Asking DeepSeek…';
+    try {
+      const result = await api('/api/ai/settings/test', { method: 'POST', body: JSON.stringify({
+        apiKey: settingsKey.value.trim() || undefined,
+        model: settingsModel.value.trim() || undefined,
+      }) });
+      settingsStatus.textContent = `Works: ${result.model} answered.`;
+    } catch (error) {
+      settingsStatus.textContent = describeError(error);
+      settingsStatus.classList.add('error');
+    } finally { settingsTest.disabled = false; }
+  };
+
+  const buildSettings = info => {
+    settingsBox = node('div', 'agent-settings');
+    settingsBox.hidden = true;
+    const keyLabel = node('label', 'agent-field', 'DeepSeek API key');
+    settingsKey = node('input', 'agent-key');
+    settingsKey.type = 'password';
+    settingsKey.autocomplete = 'off';
+    settingsKey.spellcheck = false;
+    keyLabel.append(settingsKey);
+    const modelLabel = node('label', 'agent-field', 'Model');
+    settingsModel = node('input', 'agent-model-input');
+    settingsModel.setAttribute('list', 'agent-models');
+    const models = node('datalist');
+    models.id = 'agent-models';
+    for (const name of info.settings?.models || []) {
+      const option = node('option');
+      option.value = name;
+      models.append(option);
+    }
+    modelLabel.append(settingsModel, models);
+    settingsStatus = node('p', 'agent-settings-status');
+    const row = node('div', 'agent-settings-actions');
+    settingsTest = node('button', 'agent-test', 'Test');
+    settingsTest.type = 'button';
+    settingsTest.addEventListener('click', () => { testSettings(); });
+    settingsSave = node('button', 'primary', 'Save');
+    settingsSave.type = 'button';
+    settingsSave.addEventListener('click', () => { saveSettings(); });
+    settingsClear = node('button', 'agent-clear', 'Forget saved key');
+    settingsClear.type = 'button';
+    settingsClear.hidden = true;
+    settingsClear.addEventListener('click', () => { clearKey(); });
+    row.append(settingsTest, settingsSave, settingsClear);
+    settingsBox.append(keyLabel, modelLabel, row, settingsStatus,
+      node('p', 'agent-settings-note', 'Stored on this computer only, in data/ai-settings.json. The key is never shown again.'));
+    renderSettings(info.settings || {});
+    return settingsBox;
+  };
+
   const build = (info) => {
     panel = node('section', CSS_CLASS);
     panel.setAttribute('role', 'dialog');
@@ -170,13 +281,18 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
     const head = node('header', 'agent-head');
     const dot = node('span', 'agent-dot');
     badge = node('span', 'agent-badge', 'Ready');
+    const gear = node('button', 'agent-gear', '⚙');
+    gear.type = 'button';
+    gear.title = 'DeepSeek API key and model';
+    gear.setAttribute('aria-label', 'Account and model settings');
+    gear.addEventListener('click', () => { openSettings(); });
     const close = node('button', 'agent-close', '×');
     close.type = 'button';
     close.title = 'Close the Agent and discard this conversation';
     close.setAttribute('aria-label', 'Close the Agent');
     close.addEventListener('click', () => destroy());
-    head.append(dot, node('strong', 'agent-title', 'Agent'),
-      node('span', 'agent-model', `${info.model}`), badge, close);
+    headerModel = node('span', 'agent-model', `${info.model}`);
+    head.append(dot, node('strong', 'agent-title', 'Agent'), headerModel, badge, gear, close);
     head.addEventListener('pointerdown', event => {
       if (event.target.closest('button')) return;
       const rect = panel.getBoundingClientRect();
@@ -228,11 +344,12 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
     composer.append(input, actions);
     composer.addEventListener('submit', event => { event.preventDefault(); send(); });
 
-    panel.append(head, mcp, log, composer);
+    panel.append(head, buildSettings(info), mcp, log, composer);
     document.body.append(panel);
   };
 
   const greet = info => {
+    if (!info.configured && info.settings) renderSettings(info.settings);
     const how = info.configured
       ? `DeepSeek is configured (${info.model}). `
       : 'DeepSeek is not configured: set DEEPSEEK_API_KEY in the local .env and restart the server. ';

@@ -88,6 +88,8 @@ assets, so there is no separate build between editing and testing.*
   TIFF — including `.dds` cubemaps.
 - **AI-ready tools:** the **Agent** chat in the Menu builds and fixes the project
   through DeepSeek using every engine tool, applying each turn as one undoable step;
+  its gear sets the API key and model in the editor, with a Test button, no `.env` edit
+  or restart;
   the same tools are published over MCP, so Copilot or another MCP client can drive
   the studio too. The one-shot DeepSeek panel still reviews a draft before applying.
 - **Extend your workflow:** install project addons or add drop-in scriptlet

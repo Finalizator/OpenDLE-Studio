@@ -1043,3 +1043,12 @@ dialog.shader-look .shader-look-close { background: var(--raised); border-color:
 .agent-input { width: 100%; resize: vertical; min-height: 44px; max-height: 140px; font: inherit; }
 .agent-actions { display: flex; align-items: center; gap: 7px; margin-top: 6px; }
 .agent-hint { color: var(--muted); font-size: 9px; margin-left: auto; }
+.agent-gear { border: 0; background: none; color: var(--muted); font-size: 12px; line-height: 1; padding: 0 3px; }
+.agent-gear:hover { color: var(--text); }
+.agent-settings { border-bottom: 1px solid var(--border); background: #3a3a3a; padding: 8px 9px; display: grid; gap: 6px; }
+.agent-field { font-size: 9.5px; }
+.agent-key, .agent-model-input { width: 100%; margin-top: 2px; font-size: 10.5px; }
+.agent-settings-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.agent-settings-status { margin: 0; font-size: 9.5px; color: var(--muted); }
+.agent-settings-status.error { color: #ffc9c9; }
+.agent-settings-note { margin: 0; font-size: 9px; color: var(--muted); }

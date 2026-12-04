@@ -113,7 +113,8 @@ test('a missing key, an empty message and the round limit are refused with a rea
 });
 
 async function fixture(t, options = {}) {
-  const result = createApp({ store: new ProjectStore(), token: 'test-token', ...options });
+  // No settings file: a key saved in the studio must not change what these tests expect.
+  const result = createApp({ store: new ProjectStore(), token: 'test-token', aiSettingsFile: null, ...options });
   const server = createServer(result.app);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(() => resolve())));
