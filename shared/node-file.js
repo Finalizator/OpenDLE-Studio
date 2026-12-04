@@ -46,7 +46,32 @@ function eventCommands(event) {
  * linedef, a HUD element — so a rule that names one is left out rather than written into a file
  * that would dangle the moment it lands somewhere else.
  */
-const UNCARRYABLE_FIELDS = ['pathId', 'timesheetId', 'wallId', 'sectorId', 'zoneId', 'elementId', 'animationId', 'screen', 'levelId'];
+const UNCARRYABLE_FIELDS = ['pathId', 'timesheetId', 'wallId', 'sectorId', 'zoneId', 'elementId', 'animationId', 'levelId',
+  // A sky preset and an environment shader uniform are project-wide tables like the others, so a
+  // rule naming one cannot travel into a file that has to stand on its own.
+  'preset'];
+/** Commands whose `sound` field requires a sound asset in the project (project validation reads it). */
+const NAMED_SOUND_COMMANDS = new Set(['playSound', 'launchProjectile', 'enemyProjectile', 'moveSector']);
+/** Screens every project has, so a rule that opens one is portable. */
+const BUILTIN_SCREENS = new Set(['playing', 'return', 'pause', 'title', 'intermission']);
+
+/**
+ * The names a command uses that only the source project can supply.
+ *
+ * Paths, timelines, level geometry, HUD elements and sky presets have always been refused; a save
+ * list naming project variables and a uniform of the environment shader are the same kind of
+ * reference, and importing them into a project that lacks them used to fail its own validation
+ * after the whole object had been planned. Engine screens are the exception: every project has
+ * them, so a rule that opens one travels.
+ */
+function uncarriedReferences(command) {
+  if (!command || typeof command !== 'object') return [];
+  const found = UNCARRYABLE_FIELDS.filter(key => command[key] !== undefined).map(key => `${key} ${command[key]}`);
+  if (command.type === 'saveVariables' && command.variables) found.push(`variables ${command.variables}`);
+  if (command.type === 'setShaderUniform' && command.uniform !== undefined) found.push(`uniform ${command.uniform}`);
+  if (command.screen !== undefined && !BUILTIN_SCREENS.has(String(command.screen))) found.push(`screen ${command.screen}`);
+  return found;
+}
 
 /** The fields naming a picture (carried as an asset) and the fields naming a sprite clip. */
 const ASSET_FIELDS = ['assetId'];
@@ -123,8 +148,21 @@ export function exportNodeFile(scene, nodeId, { name, assets = [], shaders = [],
       delete copy.groupId;
       return copy;
     });
-    const events = sceneEventsForEntities(scene.events || [], new Set(members.map(entity => entity.id)));
-    return exportNodeFile({ ...scene, layoutProject: null, id: instance.id, name: instance.name, entities: members, events },
+    const memberIds = new Set(members.map(entity => entity.id));
+    // A placed instance's objects sit at layout coordinates, not at a scene's own origin. Storing
+    // them as they are would move the whole assembly by however far the source map had placed it
+    // once the file is imported at the pointer, so the group is re-based on its own corner first —
+    // the same relative coordinates a single layout object already gets.
+    const dx = Math.min(...members.map(entity => entity.x));
+    const dy = Math.min(...members.map(entity => entity.y));
+    for (const member of members) { member.x -= dx; member.y -= dy; }
+    const joints = (scene.joints || []).filter(joint => jointWithin(joint, memberIds)).map(joint => {
+      const copy = cloneProjectData(joint);
+      if (copy.anchor) { copy.anchor.x -= dx; copy.anchor.y -= dy; }
+      return copy;
+    });
+    const events = sceneEventsForEntities(scene.events || [], memberIds);
+    return exportNodeFile({ ...scene, layoutProject: null, id: instance.id, name: instance.name, entities: members, events, joints },
       instance.id, { name, assets, shaders, clips, eventSheets, eventGroups, includeEvents });
   }
   const subtree = wholeScene ? [...(scene.entities || [])] : sceneSubtree(scene, nodeId);
@@ -214,8 +252,17 @@ export function exportNodeFile(scene, nodeId, { name, assets = [], shaders = [],
     if (node.shaderId) shaderIds.add(node.shaderId);
   }
   for (const clip of carriedClips) for (const frame of clip.frames) assetIds.add(frame);
+  // A rule plays a sound by the asset's *name* (`playSound`, projectiles, sector moves), so the
+  // asset itself has to travel or the rule arrives naming a sound the destination does not have.
+  const soundByName = new Map((assets || []).filter(asset => asset.kind === 'sound').map(asset => [asset.name, asset]));
+  const carriedSoundNames = new Set();
   for (const event of includeEvents ? owners : []) {
-    for (const command of eventCommands(event)) for (const key of ASSET_FIELDS) if (command[key]) assetIds.add(command[key]);
+    for (const command of eventCommands(event)) {
+      for (const key of ASSET_FIELDS) if (command[key]) assetIds.add(command[key]);
+      if (typeof command.sound !== 'string' || !command.sound) continue;
+      const named = soundByName.get(command.sound);
+      if (named) { assetIds.add(named.id); carriedSoundNames.add(command.sound); }
+    }
   }
   const embeddedAssets = cloneProjectData((assets || []).filter(asset => assetIds.has(asset.id)));
   const missingAssets = [...assetIds].filter(id => !assetById.has(id));
@@ -240,13 +287,15 @@ export function exportNodeFile(scene, nodeId, { name, assets = [], shaders = [],
     const outside = commands.flatMap(commandReferences).filter(id => !ids.has(id));
     const offClips = commands.flatMap(command => CLIP_FIELDS.map(key => command[key]).filter(Boolean)).filter(id => !carriedClipIds.has(id));
     const offAssets = commands.flatMap(command => ASSET_FIELDS.map(key => command[key]).filter(Boolean)).filter(id => !assetById.has(id));
-    const unportable = commands.flatMap(command => UNCARRYABLE_FIELDS.filter(key => command[key] !== undefined)
-      .map(key => `${key} ${command[key]}`));
+    const offSounds = commands.filter(command => NAMED_SOUND_COMMANDS.has(command.type)
+      && typeof command.sound === 'string' && command.sound && !carriedSoundNames.has(command.sound)).map(command => command.sound);
+    const unportable = commands.flatMap(uncarriedReferences);
     const missingGroups = commands.flatMap(command => command.groupId === undefined ? [] : [command.groupId])
       .filter(id => !availableGroups.has(id));
     if (outside.length) { droppedEvents.push(event.name || event.id); droppedReasons.add('it uses an object outside this node'); }
     else if (offClips.length) { droppedEvents.push(event.name || event.id); droppedReasons.add('it plays a sprite clip the file cannot carry'); }
     else if (offAssets.length) { droppedEvents.push(event.name || event.id); droppedReasons.add('it uses a picture the file cannot carry'); }
+    else if (offSounds.length) { droppedEvents.push(event.name || event.id); droppedReasons.add('it plays a sound the file cannot carry'); }
     else if (missingGroups.length) { droppedEvents.push(event.name || event.id); droppedReasons.add('it uses an event group the file cannot carry'); }
     else if (unportable.length) { droppedEvents.push(event.name || event.id); droppedReasons.add('it names something only this project has'); }
     else { keptEvents.push(cloneProjectData(event)); keptEventIds.add(event.id); }
@@ -450,7 +499,7 @@ export function validateNodeFile(document) {
  */
 export function applyNodeFile(scene, document, {
   x = 0, y = 0, parentId = null, degrees = 0, assetRemap = new Map(), shaderRemap = new Map(),
-  clipRemap = new Map(), sheetRemap = new Map(), groupRemap = new Map(),
+  clipRemap = new Map(), sheetRemap = new Map(), groupRemap = new Map(), soundNameRemap = new Map(),
   // A layout holds a whole map's worth of objects where a scene stops at 128, so the ceiling is
   // the destination's, not the file's.
   maxEntities = MAX_SCENE_ENTITIES, maxEvents = MAX_SCENE_EVENTS,
@@ -536,6 +585,8 @@ export function applyNodeFile(scene, document, {
       if (!command) continue;
       for (const key of CLIP_FIELDS) if (command[key] && clipRemap.has(command[key])) command[key] = clipRemap.get(command[key]);
       for (const key of ASSET_FIELDS) if (command[key] && assetRemap.has(command[key])) command[key] = assetRemap.get(command[key]);
+      if (NAMED_SOUND_COMMANDS.has(command.type) && soundNameRemap.has(command.sound))
+        command.sound = soundNameRemap.get(command.sound);
       if (command.groupId !== undefined && groupRemap.has(command.groupId)) {
         const mapped = groupRemap.get(command.groupId);
         if (mapped === null) delete command.groupId;
@@ -589,17 +640,38 @@ const freshId = base => `${String(base).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0,
  */
 export function planNodeFileInstall(document, { assets = [], shaders = [], spriteClips = [], eventSheets = [], eventGroups = [] } = {}) {
   validateNodeFile(document);
-  const assetRemap = new Map(), shaderRemap = new Map(), clipRemap = new Map();
+  const assetRemap = new Map(), shaderRemap = new Map(), clipRemap = new Map(), soundNameRemap = new Map();
   const addAssets = [], addShaders = [], addClips = [];
   const byAssetId = new Map(assets.map(asset => [asset.id, asset]));
+  const soundByName = new Map(assets.filter(asset => asset.kind === 'sound').map(asset => [asset.name, asset]));
+  const soundBySource = new Map(assets.filter(asset => asset.kind === 'sound').map(asset => [asset.src, asset]));
+  const soundNames = new Set([...assets, ...(document.assets || [])].filter(asset => asset.kind === 'sound').map(asset => asset.name));
   for (const incoming of document.assets || []) {
     const existing = byAssetId.get(incoming.id);
-    if (!existing) { addAssets.push(incoming); continue; }
-    const same = sameResource(existing, incoming);
-    if (same) continue;
-    const id = freshId(incoming.id);
-    assetRemap.set(incoming.id, id);
-    addAssets.push({ ...incoming, id });
+    if (existing && sameResource(existing, incoming)) continue;
+    const named = incoming.kind === 'sound' ? soundByName.get(incoming.name) : null;
+    const identical = incoming.kind === 'sound' ? soundBySource.get(incoming.src) : null;
+    if (identical && (named || existing) && sameResource({ ...identical, name: incoming.name }, incoming)) {
+      if (identical.id !== incoming.id) assetRemap.set(incoming.id, identical.id);
+      if (identical.name !== incoming.name) soundNameRemap.set(incoming.name, identical.name);
+      continue;
+    }
+    const id = existing ? freshId(incoming.id) : incoming.id;
+    if (id !== incoming.id) assetRemap.set(incoming.id, id);
+    const asset = { ...incoming, id };
+    if (named) {
+      // Keep the incoming audio, not an unrelated same-name destination sound.
+      for (let suffix = 2; ; suffix++) {
+        const tail = `_${suffix}`, name = incoming.name.slice(0, 100 - tail.length) + tail;
+        if (soundNames.has(name)) continue;
+        asset.name = name;
+        soundNames.add(name);
+        soundNameRemap.set(incoming.name, name);
+        break;
+      }
+    }
+    addAssets.push(asset);
+    if (incoming.kind === 'sound') { soundByName.set(asset.name, asset); soundBySource.set(asset.src, asset); }
   }
   const byShaderId = new Map(shaders.map(shader => [shader.id, shader]));
   for (const incoming of document.shaders || []) {
@@ -660,7 +732,8 @@ export function planNodeFileInstall(document, { assets = [], shaders = [], sprit
     if (id !== incoming.id) groupRemap.set(incoming.id, id);
     addGroups.push({ ...cloneProjectData(incoming), id, sheetId });
   }
-  return { assetRemap, shaderRemap, clipRemap, sheetRemap, groupRemap, addAssets, addShaders, addClips, addSheets, addGroups };
+  return { assetRemap, shaderRemap, clipRemap, sheetRemap, groupRemap, soundNameRemap,
+    addAssets, addShaders, addClips, addSheets, addGroups };
 }
 
 /** The file name a saved node should get: the node's name, made safe for a filesystem. */

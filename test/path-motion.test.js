@@ -214,3 +214,29 @@ test('a follower turns a sprite onto the route and turns a model with it', () =>
   advancePathMotion(project, fresh, 0);
   assert.ok(Math.abs(((model.angle % 360) + 360) % 360 - 270) < 6, `offset applied, was ${model.angle}`);
 });
+
+for (const tween of [false, true]) test(`model route turns do not depend on whether the first render frame crosses a corner (${tween ? 'tween' : 'follower'})`, async () => {
+  const { createProject, validateProject } = await import('../shared/project.js');
+  const { createRuntime } = await import('../shared/runtime.js');
+  const { bundleModel } = await import('../shared/gltf.js');
+  const { modelFixture } = await import('./fixtures/model.js');
+  const { startPathTween, advancePathTweens } = await import('../shared/timesheet.js');
+  const p = createProject();
+  p.events = [];
+  p.paths = [square(false)];
+  const { asset } = await bundleModel(new File([modelFixture().glb], 'turn.glb'), [], 'turn');
+  p.assets = [asset];
+  Object.assign(p.map.entities[1], { type: 'decoration', modelAsset: asset.id, angle: 30,
+    path: { id: 'route', speed: 1500, mode: 'once' } });
+  validateProject(p);
+  const coarse = createRuntime(p), fine = createRuntime(p);
+  if (tween) for (const state of [coarse, fine]) {
+    startPathTween(state, { entityId: p.map.entities[1].id, pathId: 'route', seconds: .2 });
+  }
+  const advance = tween ? advancePathTweens : advancePathMotion;
+  advance(p, coarse, .1);
+  for (let frame = 0; frame < 10; frame++) advance(p, fine, .01);
+  assert.ok(Math.abs(coarse.entities[1].angle - 120) < 1e-6,
+    `${tween ? 'tween' : 'follower'} keeps the authored pose plus the first 90-degree turn, got ${coarse.entities[1].angle}`);
+  assert.ok(Math.abs(coarse.entities[1].angle - fine.entities[1].angle) < 1e-6);
+});

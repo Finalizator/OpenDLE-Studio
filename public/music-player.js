@@ -92,7 +92,12 @@ export function createMusicScheduler(context, { destination, onError = () => {},
       // itself, or a dense passage schedules unbounded sources that no track change can stop.
       voices++;
       live.add(source);
-      source.onended = () => { live.delete(source); voices = Math.max(0, voices - 1); };
+      // Releasing the voice is not releasing the node: the gain stays connected to the
+      // destination, so a looping track added one more node to the graph per drum forever.
+      source.onended = () => {
+        live.delete(source); voices = Math.max(0, voices - 1);
+        try { source.disconnect(); filter.disconnect(); gain.disconnect(); } catch { /* already gone */ }
+      };
       return;
     }
     const oscillator = context.createOscillator();
@@ -121,6 +126,9 @@ export function createMusicScheduler(context, { destination, onError = () => {},
       live.delete(oscillator);
       if (harmonic) live.delete(harmonic.oscillator);
       harmonic = null;
+      // The note's envelope is finished; leaving the gain wired to the destination kept one
+      // node per note alive, so a soundtrack that loops grew the audio graph without bound.
+      try { oscillator.disconnect(); gain.disconnect(); } catch { /* already gone */ }
     };
   }
   /** When the next un-played note should sound, or null when the score is done. */

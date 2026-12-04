@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, lstatSync, openSync, readFileSync, readdirSync, readSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { LIMITS } from '../shared/limits.js';
+import { TOOL_MATERIAL } from '../shared/bsp.js';
 import { listArchive, readArchiveEntries } from './local-maps.js';
 
 /** How large a WAD or archive may be before it is not worth opening for a palette. */
@@ -414,7 +415,9 @@ export async function compiledMapAssets({ bytes, info, parsed, root, relativePat
   const wanted = new Set();
   for (const entity of parsed?.entities || []) {
     for (const brush of entity.brushes || []) {
-      for (const face of brush.faces || []) if (face.texture) wanted.add(face.texture);
+      for (const face of brush.faces || []) {
+        if (face.texture && !TOOL_MATERIAL.test(face.texture)) wanted.add(face.texture);
+      }
     }
   }
   if (!wanted.size) return { assets, materials, warnings };

@@ -33,9 +33,17 @@ export function parseDdsHeader(bytes) {
   // only some faces is still six faces here, because that is how it is sampled.
   const faces = (caps2 & 0x200) ? 6 : 1;
   const block = { DXT1: 'bc1', DXT3: 'bc2', DXT5: 'bc3' }[fourCc] || null;
-  const uncompressed = !block && (pixelFlags & 0x40 || fourCc === '' || /^\0+$/.test(fourCc));
-  if (!block && !uncompressed) throw new Error(`Unsupported DDS pixel format ${JSON.stringify(fourCc)}`);
-  const bytesPerPixel = uncompressed ? Math.max(3, Math.round(rgbBits / 8)) : 0;
+  // Only the raw depths this decoder can read are accepted: a palette-indexed, luminance or
+  // 16-bit file is a real DDS, but reading it three bytes at a time produced colours that came
+  // from the neighbouring pixels instead of the promised refusal.
+  const rgb = (pixelFlags & 0x40) !== 0 && (rgbBits === 24 || rgbBits === 32);
+  const uncompressed = !block && rgb;
+  if (!block && !uncompressed) {
+    const described = /^[\x20-\x7e]{4}$/.test(fourCc) ? JSON.stringify(fourCc)
+      : pixelFlags & 0x40 ? `${rgbBits}bpp RGB` : `${rgbBits}bpp indexed/luminance`;
+    throw new Error(`Unsupported DDS pixel format ${described}; export DXT1/DXT3/DXT5 or 24/32-bit RGB(A)`);
+  }
+  const bytesPerPixel = uncompressed ? rgbBits / 8 : 0;
   return { width, height, mipmaps, faces, format: block || `raw${bytesPerPixel * 8}`, fourCc, bytesPerPixel,
     pixelFlags, caps2 };
 }
@@ -112,13 +120,18 @@ function decodeBc2Alpha(view, at, out, outOffset, outStride) {
  */
 export function decodeDdsFace(bytes, header, face = 0) {
   const { width, height, format, faces, mipmaps, bytesPerPixel } = header;
-  const out = new Uint8Array(width * height * 4);
-  const stride = width * 4;
+  const raw = format.startsWith('raw');
+  // A block-compressed image is stored as whole 4x4 blocks, so it is decoded into that padded grid
+  // and clipped afterwards: a row of blocks is not a row of pixels, and writing block padding into
+  // a width*height buffer shifted every row of a picture whose width is not a multiple of four.
+  const paddedWidth = Math.ceil(width / 4) * 4, paddedHeight = Math.ceil(height / 4) * 4;
+  const out = new Uint8Array(raw ? width * height * 4 : paddedWidth * paddedHeight * 4);
+  const stride = (raw ? width : paddedWidth) * 4;
   // Where this face's pixels start: every face repeats the whole mip chain.
   const faceSize = blockFaceSize(header);
   let at = 128 + face * faceSize;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (format.startsWith('raw')) {
+  if (raw) {
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
         const source = at + (y * width + x) * bytesPerPixel;
@@ -145,8 +158,7 @@ export function decodeDdsFace(bytes, header, face = 0) {
       }
     }
   }
-  // A picture that is not a multiple of four is padded by the block; clip the padding by copying
-  // the used part of each row into place.
+  // Clip the block padding back off, row by row.
   return width % 4 === 0 && height % 4 === 0 ? out : cropBlocks(out, width, height);
 }
 

@@ -92,6 +92,28 @@ test('music parsing rejects unknown, truncated and oversized input', () => {
   assert.throws(() => encodeMusic(bytes([0, 1, 2, 3]), 'midi'), /Invalid MIDI/);
 });
 
+test('a valid MIDI at the advertised two-MiB limit survives embedding and project reload', () => {
+  const size = 2 * 1024 * 1024;
+  const payloadLength = size - 32;
+  const track = new Uint8Array(size);
+  track.set([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+    0x4d, 0x54, 0x72, 0x6b]);
+  new DataView(track.buffer).setUint32(18, size - 22);
+  track.set([0, 0xff, 1, ...vlq(payloadLength)], 22);
+  track.fill(65, 28, size - 4);
+  track.set([0, 0xff, 0x2f, 0], size - 4);
+  assert.equal(parseMidi(track).notes.length, 0, 'the large text metadata is a legal MIDI event');
+  const project = createProject();
+  project.assets = [{ id: 'large_music', name: 'Large MIDI', kind: 'music', format: 'midi',
+    src: encodeMusic(track, 'midi') }];
+  validateProject(project);
+  validateProject(JSON.parse(JSON.stringify(project)));
+  const oversized = new Uint8Array(size + 1);
+  oversized.set(track);
+  project.assets[project.assets.length - 1].src = `data:audio/midi;base64,${Buffer.from(oversized).toString('base64')}`;
+  assert.throws(() => validateProject(project), /music budget/);
+});
+
 test('classic level music tables resolve Doom II and episode tracks', () => {
   assert.equal(defaultLevelMusic('MAP01'), 'D_RUNNIN');
   assert.equal(defaultLevelMusic('MAP30'), 'D_OPENIN');

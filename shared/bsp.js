@@ -40,7 +40,7 @@ const MAX_CORNER = 100000;
  * artwork, so it imports invisible: the renderer skips it and the collider does not. Half-Life has
  * none of them — its materials are ordinary artwork names — so this only ever bites on Quake 2/3.
  */
-const TOOL_MATERIAL = /(^|\/)(caulk|clip|weapclip|monsterclip|botclip|nodraw|hint|skip|lightgrid|trigger|areaportal|clusterportal|donotenter|origin|slick|nodrop)$/i;
+export const TOOL_MATERIAL = /(^|\/)(caulk|clip|weapclip|monsterclip|botclip|nodraw|hint|skip|lightgrid|trigger|areaportal|clusterportal|donotenter|origin|slick|nodrop)$/i;
 
 /** A brush of nothing but tool materials is geometry the game hides. */
 function invisibleBrush(faces) {

@@ -142,6 +142,8 @@ export function advancePathMotion(project, state, dt) {
       motion = { distance: settings.startAt * length, authoredAngle: Number(entity.angle) || 0, startHeading: null };
       motions.set(entity.id, motion);
     }
+    if (motion.startHeading === null || motion.startHeading === undefined)
+      motion.startHeading = followPath(path, motion.distance, { mode: settings.mode, samples, lengths }).angle;
     motion.distance += Math.max(0, settings.speed) * dt;
     const where = followPath(path, motion.distance, { mode: settings.mode, samples, lengths });
     if (!where) continue;
@@ -150,7 +152,6 @@ export function advancePathMotion(project, state, dt) {
     // The curve's own height is the model's height: a route that climbs a staircase carries the
     // model up it, and keeping a separate elevation would let the two drift apart.
     entity.z = where.z || 0;
-    if (motion.startHeading === null || motion.startHeading === undefined) motion.startHeading = where.angle;
     if (settings.faceDirection) entity.angle = facingAngle(entity, motion, where.angle, settings.yawOffset, settings.useModelFacing);
     moved++;
   }

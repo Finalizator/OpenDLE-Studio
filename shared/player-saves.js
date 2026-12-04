@@ -10,7 +10,7 @@
 // which level, where the player stands, what they carry, and enough of the world to carry on.
 
 import { GAME_SAVE_VERSION } from './save-game.js';
-import { MAX_SAVE_FILE_BYTES } from './save-files.js';
+import { MAX_SAVE_FILE_BYTES, saveFileName } from './save-files.js';
 
 /** Doom's six slots, which is what the generated save and load screens draw. */
 export const SAVE_SLOT_COUNT = 6;
@@ -29,7 +29,10 @@ const plain = value => value !== null && typeof value === 'object' && !Array.isA
 export function createSaveStore(storage, { identity = 'game', now = () => new Date() } = {}) {
   const scope = `${PREFIX}:${String(identity || 'game').slice(0, 80)}`;
   const slotKey = slot => `${scope}:slot:${slot}`;
-  const fileKey = name => `${scope}:file:${name}`;
+  // A document's name is the identifier the event sheet applies: the studio's host normalises it
+  // with `saveFileName`, and the runtime indexes the names it publishes by the same trimmed form.
+  // Storing the raw string here made a file the engine wrote invisible to `saveFileExists`.
+  const fileKey = name => `${scope}:file:${saveFileName(name)}`;
   const checkSlot = slot => {
     const number = Number(slot);
     if (!Number.isInteger(number) || number < 1 || number > SAVE_SLOT_COUNT)
@@ -37,8 +40,11 @@ export function createSaveStore(storage, { identity = 'game', now = () => new Da
     return number;
   };
   const write = (key, text) => {
-    if (text.length > MAX_SAVE_FILE_BYTES)
-      throw new Error(`this save is ${(text.length / 1024 / 1024).toFixed(1)} MiB, larger than the ${MAX_SAVE_FILE_BYTES / 1024 / 1024} MiB a save may be`);
+    // The cap is bytes, as it is for a save file: `text.length` is UTF-16 code units, so a slot
+    // full of four-byte characters passed while holding twice the megabytes it claimed.
+    const bytes = byteLength(text);
+    if (bytes > MAX_SAVE_FILE_BYTES)
+      throw new Error(`this save is ${(bytes / 1024 / 1024).toFixed(1)} MiB, larger than the ${MAX_SAVE_FILE_BYTES / 1024 / 1024} MiB a save may be`);
     try { storage.setItem(key, text); }
     catch (error) {
       throw new Error(`the game could not keep the save (${error.message}). Browser storage may be full or blocked`);
@@ -81,7 +87,7 @@ export function createSaveStore(storage, { identity = 'game', now = () => new Da
       return Array.from({ length: SAVE_SLOT_COUNT }, (_, index) => {
         let record;
         try { record = this.readSlot(index + 1); }
-        catch (error) { return `Damaged: ${error.message.replace(/^save slot \d+ /, '')}`; }
+        catch (error) { return `Damaged: ${error.message.replace(/^save slot \d+ (?:is damaged: )?/, '')}`; }
         if (!record) return '';
         const when = Number.isFinite(Date.parse(record.createdAt)) ? new Date(record.createdAt).toLocaleString() : 'unknown time';
         return `${record.levelId || 'Level'} / ${when}`;
@@ -94,7 +100,10 @@ export function createSaveStore(storage, { identity = 'game', now = () => new Da
       try {
         for (let index = 0; index < storage.length; index++) {
           const key = storage.key(index);
-          if (typeof key === 'string' && key.startsWith(prefix)) names.push(key.slice(prefix.length));
+          if (typeof key !== 'string' || !key.startsWith(prefix)) continue;
+          const name = key.slice(prefix.length);
+          // Only names this store can read back (`readFile` normalises through `saveFileName`).
+          try { if (saveFileName(name) === name) names.push(name); } catch { /* not a name the engine writes */ }
         }
       } catch { /* storage is refused: no files, and the runtime says so */ }
       return names;
@@ -118,4 +127,10 @@ export function createSaveStore(storage, { identity = 'game', now = () => new Da
     /** `now` is here so a record's creation time can be pinned in a test. */
     timestamp: () => now().toISOString(),
   };
+}
+
+/** UTF-8 size of a stored string, the unit `MAX_SAVE_FILE_BYTES` is stated in. */
+function byteLength(text) {
+  if (typeof TextEncoder === 'function') return new TextEncoder().encode(text).length;
+  return Buffer.byteLength(text, 'utf8');
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createProject } from '../shared/project.js';
+import { createProject, validateProject } from '../shared/project.js';
 import { installEngineScripts } from '../shared/engine-script.js';
 import { createRuntime } from '../shared/runtime.js';
 import { captureGameSave, restoreGameSave } from '../shared/save-game.js';
@@ -33,20 +33,21 @@ test('Door_CloseWaitOpen shuts the door and opens it again, as GZDoom does', asy
   map.sectors[0].tag = 4;
   map.sectors.push({ id: 'room1', floorHeight: 0, ceilingHeight: 128, light: 208, sky: false, tag: 4 });
   map.vertices.push({ id: 'v5', x: 640, y: 0 }, { id: 'v6', x: 640, y: -640 });
-  map.walls.push({ id: 'w5', a: 'v2', b: 'v5', height: 256, solid: true, right: { sectorId: 'room0' }, left: { sectorId: 'room1' } });
+  map.walls.push({ id: 'w5', a: 'v2', b: 'v5', height: 256, color: '#888888', solid: true,
+    right: { sectorId: 'room0', offsetX: 0, offsetY: 0 }, left: { sectorId: 'room1', offsetX: 0, offsetY: 0 } });
   map.walls[0].tag = 4;
-  map.walls[0].specialFormat = 'doom';
   map.walls[0].args = [4, 0, 0, 0, 0];
   for (const special of [16, 76]) {
     map.walls[0].special = special;
     const before = project.events.length;
     installWorldScripts(project, []);
+    validateProject(project);
     const moves = project.events.slice(before).flatMap(event => (event.actions || []).filter(action => action.type === 'moveSector'));
     assert.ok(moves.length, `special ${special} produces a move`);
     for (const move of moves) {
-      // xlat/base.txt: `Door_CloseWaitOpen (tag, D_SLOW, 240)` — shut, wait 240 tics, open again.
+      // LS_Door_CloseWaitOpen reads OCTICS(arg2): 240 eighths of a second, not tics.
       assert.equal(move.returnMode, 'return', `special ${special} comes back`);
-      assert.ok(Math.abs(move.wait - 240 / 35) < .05, `special ${special} waits 240 tics, not ${move.wait}`);
+      assert.equal(move.wait, 30, `special ${special} waits 30 seconds`);
       assert.equal(move.speed, 70, 'D_SLOW is two units a tic');
     }
   }

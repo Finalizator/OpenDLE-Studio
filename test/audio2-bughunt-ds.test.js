@@ -69,6 +69,9 @@ class MusicSwitchContext {
 }
 
 test('switching from a synthesized MIDI track to an embedded streamed track stops the synthesizer', async t => {
+  // The synthesizer's interval is mocked so the "it stopped" claim is checked by driving the
+  // clock, not by reading a flag that also means "no music at all".
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const context = new MusicSwitchContext();
   const errors = [];
   const player = createAudioPlayer(midiAndStreamProject(), message => errors.push(message), MusicSwitchContext, context);
@@ -81,8 +84,17 @@ test('switching from a synthesized MIDI track to an embedded streamed track stop
   // ACS SetMusic switches to the embedded OGG track.
   update({ musicRequest: { name: 'music/level2.ogg' } });
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(player.musicInfo().playing, false, 'the synthesizer stops when a streamed track takes over');
+  // A streamed track is audible music, so the status line must report it as playing and name
+  // it; `playing: false` here meant "not synthesized" and made the editor claim the level had
+  // no music while its OGG played.
+  assert.equal(player.musicInfo().playing, true, 'the streamed track is the playing soundtrack');
+  assert.equal(player.musicInfo().track, 'music/level2.ogg', 'the playing track is reported');
   assert.equal(context.streams, 1, 'the streamed track is started');
+  // The synthesizer itself is gone: another scheduling pass must not add notes.
+  const scheduled = context.oscillators;
+  context.currentTime = 2;
+  t.mock.timers.tick(750);
+  assert.equal(context.oscillators, scheduled, 'the old score schedules no further notes');
   assert.deepEqual(errors, [], 'no errors reported');
 });
 

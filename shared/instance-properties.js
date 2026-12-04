@@ -193,7 +193,10 @@ function numberFor(project, state, entity, name) {
 }
 
 function textFor(project, state, entity, name) {
-  if (['type', 'name', 'id'].includes(name)) return entity[name] ?? '';
+  // A text property answers text. A missile's id is a number (`state.projectiles` numbers them),
+  // and `property("$self", "id")` in a missile rule returned it as a number, so a comparison
+  // against the text it is declared to be never matched.
+  if (['type', 'name', 'id'].includes(name)) return String(entity[name] ?? '');
   const animation = animationFor(project, state, entity);
   return name === 'animation' ? animation.name : animation.clipId;
 }

@@ -12,6 +12,31 @@ import { captureScene, instantiateScene, sceneOrigin, MAX_SCENE_ENTITIES } from 
 const SPHERE = { shape: 'sphere', width: 64, height: 64, depth: 64, radius: 96 };
 const BOX = { shape: 'box', width: 128, height: 96, depth: 64, radius: 32 };
 const CAPSULE = { shape: 'capsule', width: 32, height: 160, depth: 32, radius: 32 };
+
+test('curved interaction areas exclude the empty corners around their rounded caps', () => {
+  for (const shape of ['sphere', 'capsule']) {
+    const project = createProject();
+    const entity = project.map.entities[1];
+    entity.area = { shape, radius: 64, width: 128, depth: 128, height: shape === 'sphere' ? 128 : 192 };
+    project.map.sectors[0].ceilingHeight = 512;
+    project.events = [{ id: 'inside', enabled: true, once: false,
+      condition: { type: 'playerInArea', entityId: entity.id },
+      actions: [{ type: 'setVariable', variable: 'score', value: 17 }] }];
+    validateProject(project);
+    const volume = areaVolume(entity, 0), top = volume.center.z + volume.half.height;
+    assert.equal(areaContains(volume, { x: entity.x + 64 + PLAYER_CYLINDER.radius - 1, y: entity.y,
+      z: top + PLAYER_CYLINDER.halfHeight - 1 }), false, `${shape} must not behave like its bounding cylinder`);
+    assert.equal(areaContains(volume, { x: entity.x + 64 + PLAYER_CYLINDER.radius - 1,
+      y: entity.y, z: volume.center.z }), true, `${shape} still includes its equator`);
+    const state = createRuntime(project);
+    Object.assign(state.player, { x: entity.x + 64 + PLAYER_CYLINDER.radius - 1, y: entity.y, z: top - 1 });
+    stepRuntime(project, state, .01, new Set());
+    assert.equal(state.variables.score, 0, `${shape} does not fire the area rule outside its cap`);
+    state.player.z = volume.center.z - PLAYER_CYLINDER.halfHeight;
+    stepRuntime(project, state, .01, new Set());
+    assert.equal(state.variables.score, 17, `${shape} fires the same rule beside its equator`);
+  }
+});
 const player = (x, y, z = 0) => ({ x, y, z });
 
 test('interaction areas normalise their shape and sizes', () => {

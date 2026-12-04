@@ -272,3 +272,51 @@ test('a MODELDEF Offset and Scale are imported with the model', () => {
   // GZDoom's Z offset is the engine's world Y, through the same swap the mesh went through.
   assert.deepEqual(project.actors[0].model.offset, [0, 64, 0]);
 });
+
+test('a MODELDEF that shows no frame installs nothing', () => {
+  // The block matches an actor and declares a mesh, but no FrameIndex names it, so no sprite frame
+  // can show it. Converting it anyway left a model in the asset library that nothing refers to,
+  // while the import reported that nothing had been imported.
+  const project = { assets: [], actors: [{ id: 'actor_star', name: 'Star' }] };
+  const warnings = [];
+  const applied = importModelDefs(project, {
+    sources: ['Model Star\n{\n    Model 0 "star.obj"\n    ROTATING\n}\n'],
+    files: new Map([['star.obj', { data: Buffer.from('v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n') }]]),
+    warnings,
+  });
+  assert.deepEqual(applied, []);
+  assert.deepEqual(project.assets, [], 'no unused model asset is left behind');
+  assert.equal(project.actors[0].model, undefined);
+  // The same block with a frame does import, so the assertion above is not vacuous.
+  const framed = { assets: [], actors: [{ id: 'actor_star', name: 'Star' }] };
+  const imported = importModelDefs(framed, {
+    sources: ['Model Star\n{\n    Model 0 "star.obj"\n    FrameIndex STAR A 0 0\n}\n'],
+    files: new Map([['star.obj', { data: Buffer.from('v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n') }]]),
+  });
+  assert.equal(imported.length, 1);
+  assert.equal(framed.assets.length, 1);
+});
+
+test('a mesh in a frameless block and a framed block imports once, with no dangling asset id', () => {
+  // The frameless block converts the mesh and then rolls it back; the framed block has to end up
+  // pointing at an asset that actually exists, whether it comes before or after the rollback.
+  const mesh = 'v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n';
+  const files = () => new Map([['star.obj', { data: Buffer.from(mesh) }]]);
+  const frameless = 'Model Star\n{\n    Model 0 "star.obj"\n}\n';
+  const framed = 'Model Disc\n{\n    Model 0 "star.obj"\n    FrameIndex DISC A 0 0\n}\n';
+
+  const rolledBackFirst = { assets: [], actors: [{ id: 'a1', name: 'Star' }, { id: 'a2', name: 'Disc' }] };
+  const applied = importModelDefs(rolledBackFirst, { sources: [frameless, framed], files: files() });
+  assert.equal(applied.length, 1);
+  assert.equal(rolledBackFirst.assets.length, 1, 'the rolled-back conversion is not left behind');
+  const asset = rolledBackFirst.assets[0];
+  assert.equal(rolledBackFirst.actors[0].model, undefined);
+  assert.equal(rolledBackFirst.actors[1].model.frames[0].assetId, asset.id, 'the framed block points at the asset that exists');
+  assert.equal(applied[0].assetId, asset.id);
+
+  const framedFirst = { assets: [], actors: [{ id: 'a1', name: 'Disc' }, { id: 'a2', name: 'Star' }] };
+  importModelDefs(framedFirst, { sources: [framed, frameless], files: files() });
+  assert.equal(framedFirst.assets.length, 1, 'a later rollback does not remove an installed asset');
+  assert.equal(framedFirst.actors[0].model.frames[0].assetId, framedFirst.assets[0].id);
+  assert.equal(framedFirst.actors[1].model, undefined);
+});

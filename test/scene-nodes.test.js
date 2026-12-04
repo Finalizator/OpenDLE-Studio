@@ -258,3 +258,28 @@ test('node tools provide toolbar shortcuts, accessible fields and cancellable lo
   const picker = readFileSync(new URL('../public/asset-picker.js', import.meta.url), 'utf8');
   assert.match(picker, /if \(event\.target === window\) closeAssetPicker\(\)/);
 });
+
+test('forming a face a volume does not have leaves the node where it was', () => {
+  for (const kind of ['sprite', 'projector', 'terminal']) {
+    const scene = newScene('Flat');
+    const node = createSceneNode(scene, kind, { x: 100, y: 100 });
+    const before = structuredClone(scene);
+    transformSceneNodes(scene, before, node.id, 'form', { axis: 'y', side: 1, amount: 32 });
+    assert.deepEqual([node.x, node.y], [100, 100], `${kind} must not slide`);
+    assert.deepEqual(sceneNodeDimensions(node), sceneNodeDimensions(before.entities[0]), `${kind} kept its size`);
+  }
+});
+
+test('scaling a ramp changes its run and width, not an unused sprite scale', () => {
+  const scene = newScene('Ramps');
+  const ramp = createSceneNode(scene, 'ramp', { x: 0, y: 0 });
+  const { length, width } = ramp.ramp;
+  transformSceneNodes(scene, structuredClone(scene), ramp.id, 'scale', { scale: 2 });
+  assert.equal(ramp.ramp.length, length * 2);
+  assert.equal(ramp.ramp.width, width * 2);
+  assert.equal(ramp.spriteScale, undefined, 'a ramp is geometry, not a sprite');
+  const across = createSceneNode(scene, 'ramp', { x: 0, y: 0 });
+  transformSceneNodes(scene, structuredClone(scene), across.id, 'scale', { scale: 3, axis: 'y' });
+  assert.equal(across.ramp.width, width * 3);
+  assert.equal(across.ramp.length, length);
+});

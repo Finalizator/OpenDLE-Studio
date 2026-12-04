@@ -606,3 +606,18 @@ test('the 3D view flies with WASD by default and keeps the orbit camera as an op
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   assert.match(app, /sceneObjectEditor\?\.frame\(dt\)/);
 });
+
+test('a layout object dragged into a scene does not keep targets the scene does not hold', () => {
+  const scene = newScene('Props');
+  const cam = { id: 'cam', name: 'Cam', type: 'camera', x: 0, y: 0, angle: 0,
+    cameraFollow: 'runner', targetId: 'runner' };
+  const copy = addSceneObjectFromEntity(scene, cam, { x: 0, y: 0 });
+  assert.equal(copy.cameraFollow, undefined, 'a follow target outside the scene cannot travel');
+  assert.equal(copy.targetId, undefined, 'an attack target outside the scene cannot travel');
+  const playerCam = addSceneObjectFromEntity(scene, { id: 'cam_player', name: 'Player cam', type: 'camera', x: 0, y: 0, angle: 0,
+    cameraFollow: '$player' }, { x: 0, y: 0 });
+  assert.equal(playerCam.cameraFollow, '$player', 'special targets are kept');
+  const selfCam = addSceneObjectFromEntity(scene, { id: 'cam_self', name: 'Self cam', type: 'camera', x: 0, y: 0, angle: 0,
+    cameraFollow: 'Self cam' }, { x: 0, y: 0 });
+  assert.equal(selfCam.cameraFollow, selfCam.id, 'a target that is this object follows the copy');
+});

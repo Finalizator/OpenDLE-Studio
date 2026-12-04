@@ -78,6 +78,41 @@ test('a DDS that is not a DDS, or uses a format this engine cannot read, is refu
     /Unsupported DDS pixel format/);
 });
 
+test('a DDS narrower than a block keeps its own pixels instead of the block padding', () => {
+  // Six by six is legal for DXT1 and common for small textures; the file stores a 2x2 grid of
+  // blocks, so the padding of the right and bottom blocks must be clipped rather than written
+  // over the next row.
+  const colours = [0xf800, 0x07e0, 0x001f, 0xffff]; // red, green, blue, white
+  const payload = new Uint8Array(colours.flatMap(colour => [...bc1Block(colour)]));
+  const image = decodeDds(dds({ width: 6, height: 6, payload }));
+  assert.equal(image.faces[0].length, 6 * 6 * 4);
+  const pixels = [];
+  for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) {
+    const at = (y * 6 + x) * 4;
+    pixels.push([image.faces[0][at], image.faces[0][at + 1], image.faces[0][at + 2]].join(','));
+  }
+  const expected = [];
+  for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) {
+    expected.push((x < 4 ? (y < 4 ? '255,0,0' : '0,0,255') : (y < 4 ? '0,255,0' : '255,255,255')));
+  }
+  assert.deepEqual(pixels, expected, 'every pixel belongs to the block that covers it');
+});
+
+test('a DDS in a pixel format this engine cannot expand is refused, not read as 24-bit', () => {
+  // Palette-indexed 8bpp (GIMP/ImageMagick) and 16-bit RGB are real DDS files whose bytes are not
+  // 24-bit pixels: reading them three bytes at a time answered colours that came from the
+  // neighbouring pixels instead of refusing the file.
+  const payload = new Uint8Array(16);
+  assert.throws(() => parseDdsHeader(dds({ width: 2, height: 2, fourCc: '', rgbBits: 8, payload })),
+    /Unsupported DDS pixel format 8bpp indexed/);
+  assert.throws(() => parseDdsHeader(dds({ width: 2, height: 2, fourCc: '', rgb: true, rgbBits: 16, payload })),
+    /Unsupported DDS pixel format 16bpp RGB/);
+  // A 24-bit file has no fourth channel and stays readable.
+  const plain = new Uint8Array([10, 20, 30, 40, 50, 60]);
+  const image = decodeDds(dds({ width: 2, height: 1, fourCc: '', rgb: true, rgbBits: 24, payload: plain }));
+  assert.deepEqual([...image.faces[0]], [10, 20, 30, 255, 40, 50, 60, 255]);
+});
+
 // --------------------------------------------------------------------------- coverage
 
 /** A unit view direction from an azimuth and an elevation, in degrees. */

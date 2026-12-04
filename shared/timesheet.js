@@ -395,6 +395,10 @@ export function advancePathTweens(project, state, dt) {
     // the first point is part of the route, and `pathLength` (which a drive is timed by) counts it.
     const startDistance = distances[fromIndex],
       endDistance = tween.toPoint < 0 && path.closed ? total : distances[toIndex];
+    if (tween.startHeading === null || tween.startHeading === undefined) {
+      const start = pointAlong(path, startDistance / total);
+      tween.startHeading = endDistance < startDistance ? wrap360(start.angle + 180) : start.angle;
+    }
     const progress = easingValue(tween.easing, tween.elapsed / tween.seconds);
     const distance = startDistance + (endDistance - startDistance) * progress;
     const where = pointAlong(path, distance / total);
@@ -425,7 +429,6 @@ export function advancePathTweens(project, state, dt) {
     entity.y = origin.y + (where.y - anchor.y);
     entity.z = origin.z + ((where.z || 0) - (anchor.z || 0));
     const heading = endDistance < startDistance ? wrap360(where.angle + 180) : where.angle;
-    if (tween.startHeading === null || tween.startHeading === undefined) tween.startHeading = heading;
     if (tween.faceDirection) entity.angle = tweenAngle(entity, tween, heading);
     moved++;
     if (tween.elapsed >= tween.seconds - 1e-9) finished.push(tween.entityId);

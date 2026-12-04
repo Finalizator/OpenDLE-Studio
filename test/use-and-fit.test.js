@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import R from '@dimforge/rapier3d-compat';
 import { ShapeUtils, Vector2 } from 'three';
 import { createProject, validateProject } from '../shared/project.js';
+import { installEngineScripts } from '../shared/engine-script.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
 import { createPhysics } from '../shared/physics.js';
-import { useWall } from '../shared/world-motion.js';
+import { installWorldScripts, useWall } from '../shared/world-motion.js';
 
 await R.init();
 const triangulate = (outer, holes) => ShapeUtils.triangulateShape(outer.map(point => new Vector2(point.x, point.y)),
@@ -83,6 +84,25 @@ function useScene() {
   scene.state.player.x = -120; scene.state.player.y = 0; scene.state.player.angle = 0;
   return scene;
 }
+
+test('classic secret exit 51 is pressed, while secret exit 124 is crossed', () => {
+  for (const special of [51, 124]) {
+    const { project } = corridor([
+      { id: 'roomA', from: -256, to: 0, ceiling: 128 },
+      { id: 'roomB', from: 0, to: 256, ceiling: 128 },
+    ], { doors: [0], physics: false });
+    const wall = project.map.walls.find(wall => wall.id === 'open0');
+    wall.special = special;
+    project.map.entities[0].x = -32;
+    installEngineScripts(project, { includeHUD: false });
+    installWorldScripts(project, []);
+    validateProject(project);
+    const state = createRuntime(project);
+    stepRuntime(project, state, 1 / 35, new Set(), new Set(['KeyE']));
+    assert.equal(state.gameScreen, special === 51 ? 'intermission' : 'playing',
+      `xlat/base.txt defines ${special} as ${special === 51 ? 'USE' : 'WALK'}`);
+  }
+});
 
 test('use reports the nearest wall and the nearest wall that carries a special', t => {
   const used = useWall(useScene().state);

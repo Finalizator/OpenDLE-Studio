@@ -91,16 +91,24 @@ export function volumeAxis(project, id, axis) {
 
 /** Yaw plus the model tilt a rotate drag asked for; a zero tilt is removed. */
 function applyRotation(item, origin, delta) {
-  if (delta.angle) item.angle = (origin.angle || 0) + delta.angle;
+  if (delta.angle !== undefined) item.angle = (origin.angle || 0) + delta.angle;
   const pitch = (Number(origin.modelTilt?.pitch) || 0) + (Number(delta.pitch) || 0);
   const roll = (Number(origin.modelTilt?.roll) || 0) + (Number(delta.roll) || 0);
   if (pitch || roll) item.modelTilt = { pitch: wrapAngle(pitch), roll: wrapAngle(roll) };
   else delete item.modelTilt;
 }
 
+function scaleVisual(item, origin, factor) {
+  if (item.type === 'player') throw new Error('The player capsule has a fixed size');
+  const key = item.modelAsset ? 'modelScale' : 'spriteScale';
+  item[key] = Math.max(item.modelAsset ? .001 : .05, Math.min(item.modelAsset ? 4096 : 16,
+    (origin[key] ?? (item.modelAsset ? 32 : 1)) * factor));
+}
+
 export function transformSelection(project, selection, mode, delta, grid) {
   selection = layoutSelection(project, selection);
-  if (selection?.kind === 'entity' && [selection.id, ...(selection.group || [])].some(id => sceneInstanceOf(project, id))) {
+  if (selection?.kind === 'entity' && ([selection.id, ...(selection.group || [])].some(id => sceneInstanceOf(project, id))
+    || ['rotate', 'scale'].includes(mode) && selection.group?.length > 1)) {
     return dragSelection(project, structuredClone(project), selection, mode, delta, grid);
   }
   const snap = value => grid > 0 ? Math.round(value / grid) * grid : value;
@@ -140,10 +148,7 @@ export function transformSelection(project, selection, mode, delta, grid) {
   }
   if (mode === 'form') throw new Error('Form applies to a zone or an object with an interaction area');
   if (mode === 'scale') {
-    if (item.type === 'player') throw new Error('The player capsule has a fixed size');
-    const key = item.modelAsset ? 'modelScale' : 'spriteScale';
-    item[key] = Math.max(item.modelAsset ? .001 : .05, Math.min(item.modelAsset ? 4096 : 16,
-      (item[key] ?? (item.modelAsset ? 32 : 1)) * delta.scale));
+    scaleVisual(item, item, delta.scale);
     return;
   }
   if (selection.kind === 'wall') {
@@ -172,7 +177,6 @@ export function transformSelection(project, selection, mode, delta, grid) {
 function moveGroupBy(project, baseline, selection, shift) {
   const group = Array.isArray(selection.group) ? selection.group : [];
   if (group.length < 2) return;
-  if (!shift.x && !shift.y && !shift.z) return;
   const oldSectors = sectorGeometry(baseline), newSectors = sectorGeometry(project);
   for (const id of group) {
     if (id === selection.id) continue;
@@ -198,9 +202,12 @@ function moveGroupBy(project, baseline, selection, shift) {
  */
 export function dragSelection(project, baseline, selection, mode, delta, grid) {
   selection = layoutSelection(baseline, selection);
-  if (selection?.kind === 'entity' && [selection.id, ...(selection.group || [])].some(id => sceneInstanceOf(baseline, id))) {
+  const sceneInstance = selection?.kind === 'entity'
+    && [selection.id, ...(selection.group || [])].some(id => sceneInstanceOf(baseline, id));
+  if (selection?.kind === 'entity' && (sceneInstance
+    || ['rotate', 'scale'].includes(mode) && selection.group?.length > 1)) {
     if (mode === 'form') throw new Error('Edit individual scene geometry in the scene editor, not in the layout');
-    const ids = new Set(selection.group || [selection.id]);
+    const ids = new Set([selection.id, ...(selection.group || [])]);
     const oldSectors = sectorGeometry(baseline), newSectors = sectorGeometry(project);
     // The branch transformer uses absolute scene coordinates. Give it world heights so
     // crossing a sector step cannot pull a terminal away from its chassis.
@@ -209,6 +216,8 @@ export function dragSelection(project, baseline, selection, mode, delta, grid) {
       z: entityOrigin(entity, sectorAt(oldSectors, entity.x, entity.y)?.floorHeight || 0)[1],
     })), joints: structuredClone(baseline.map.joints || []) };
     const draft = structuredClone(before);
+    if (mode === 'scale' && before.entities.some(entity => entity.type === 'player'))
+      throw new Error('The player capsule has a fixed size');
     const rotation = delta.pitch ? { axis: 'x', angle: delta.pitch } : delta.roll ? { axis: 'y', angle: delta.roll }
       : { axis: 'z', angle: delta.angle };
     transformSceneNodes(draft, before, selection.id, mode, mode === 'rotate' ? rotation : delta, grid);
@@ -217,7 +226,14 @@ export function dragSelection(project, baseline, selection, mode, delta, grid) {
       const original = baseline.map.entities.find(item => item.id === transformed.id);
       const floor = sectorAt(newSectors, transformed.x, transformed.y)?.floorHeight || 0;
       const { parentId, z, ...properties } = transformed;
-      Object.assign(entity, properties, { elevation: z - floor });
+      Object.assign(entity, mode === 'scale' && !sceneInstance
+        ? { x: transformed.x, y: transformed.y } : properties, { elevation: z - floor });
+      if (mode === 'scale' && !sceneInstance) {
+        if (original.area) {
+          entity.area = { ...original.area };
+          resizeVolume(entity, mode, delta);
+        } else scaleVisual(entity, original, delta.scale);
+      }
       if (original.z !== undefined) entity.z = z;
     }
     if (baseline.map.joints?.length) project.map.joints = draft.joints;
@@ -301,10 +317,7 @@ export function dragSelection(project, baseline, selection, mode, delta, grid) {
   }
   if (mode === 'form') throw new Error('Form applies to a zone or an object with an interaction area');
   if (mode === 'scale') {
-    if (item.type === 'player') throw new Error('The player capsule has a fixed size');
-    const key = item.modelAsset ? 'modelScale' : 'spriteScale';
-    item[key] = Math.max(item.modelAsset ? .001 : .05, Math.min(item.modelAsset ? 4096 : 16,
-      (origin[key] ?? (item.modelAsset ? 32 : 1)) * delta.scale));
+    scaleVisual(item, origin, delta.scale);
     return;
   }
   if (selection.kind === 'sector') {

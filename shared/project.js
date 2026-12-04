@@ -182,11 +182,13 @@ function measureAssetPayload(asset) {
   if (asset.kind === 'music') {
     assert(['midi', 'mus'].includes(asset.format), 'Invalid music format');
     assert(isDataUri(asset.src, ['audio/midi', 'audio/x-midi', 'audio/x-mus']), 'Music must be embedded MIDI or Doom MUS');
-    assert(asset.src.length <= 2 * 1024 * 1024, 'Embedded music budget exceeded (2 MiB per track, 32 MiB total)');
+    const padding = asset.src.endsWith('==') ? 2 : asset.src.endsWith('=') ? 1 : 0;
+    const decodedBytes = Math.floor((asset.src.length - asset.src.indexOf(',') - 1) * 3 / 4) - padding;
+    assert(decodedBytes <= 2 * 1024 * 1024, 'Embedded music budget exceeded (2 MiB per track, 32 MiB total)');
     return { bucket: 'music', bytes: asset.src.length };
   }
   if (asset.kind === 'sound') {
-    assert(isDataUri(asset.src, ['audio/wav', 'audio/ogg', 'audio/mpeg']), 'Sounds must be embedded WAV/OGG/MP3');
+    assert(isDataUri(asset.src, ['audio/wav', 'audio/ogg', 'audio/mpeg', 'audio/flac']), 'Sounds must be embedded WAV/OGG/MP3/FLAC');
     assert(asset.src.length <= 12 * 1024 * 1024, 'Embedded sound budget exceeded (12 MiB each, 64 MiB total)');
     return { bucket: 'sound', bytes: asset.src.length };
   }

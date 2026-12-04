@@ -155,15 +155,17 @@ export function readGamepads(pads, settings = {}, previous = {}, { menu = false 
     });
     for (const [name, index] of Object.entries(PAD_BUTTONS)) {
       const action = (menu ? PAD_MENU_ACTIONS[name] : undefined) ?? PAD_DEFAULT_ACTIONS[name];
-      if (!action) continue;
       const button = pad.buttons?.[index];
       // Triggers are analog and often reach 0.6 at full press, so they count as pressed early.
       const isDown = Boolean(button?.pressed) || Number(button?.value) > AXIS_PRESS;
       if (!isDown) continue;
       down.add(index);
       heldNames.add(name);
-      keys.add(boundTo(action));
-      if (!wasHeld.has(index)) { pressed.add(boundTo(action)); newNames.add(name); }
+      if (action) keys.add(boundTo(action));
+      if (!wasHeld.has(index)) {
+        if (action) pressed.add(boundTo(action));
+        newNames.add(name);
+      }
     }
     held.set(pad.index, down);
     buttons.set(pad.index, heldNames);

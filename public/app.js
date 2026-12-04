@@ -9704,7 +9704,7 @@ function importNodeDocument(document, options = {}) {
     const scene = (next.scenes || []).find(item => item.id === sceneId);
     if (!scene) throw new Error('That scene object no longer exists');
     imported = applyNodeFile(scene, document, { ...options, assetRemap: plan.assetRemap, shaderRemap: plan.shaderRemap,
-      clipRemap: plan.clipRemap, sheetRemap: plan.sheetRemap, groupRemap: plan.groupRemap,
+      clipRemap: plan.clipRemap, sheetRemap: plan.sheetRemap, groupRemap: plan.groupRemap, soundNameRemap: plan.soundNameRemap,
       knownTypes: knownCommandTypes(project) });
   }, `Imported ${document.nodes.length} node(s) from ${document.name}`);
   renderSceneObjects();
@@ -9904,6 +9904,7 @@ async function importLayoutObjectFile() {
           x: Math.round(at.x), y: Math.round(at.y),
           assetRemap: install.assetRemap, shaderRemap: install.shaderRemap,
           clipRemap: install.clipRemap, sheetRemap: install.sheetRemap, groupRemap: install.groupRemap,
+          soundNameRemap: install.soundNameRemap,
           knownTypes: knownCommandTypes(project),
           maxEntities: LIMITS.entities, maxEvents: 100000,
         });

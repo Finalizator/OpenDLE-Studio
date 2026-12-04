@@ -12,6 +12,16 @@ import { doomSound, wavSound, encodeSound } from '../shared/sound.js';
 import { parseMus, parseMusic } from '../shared/music.js';
 import { createAudioPlayer } from '../public/audio.js';
 import { createMusicScheduler } from '../public/music-player.js';
+import { createProject, validateProject } from '../shared/project.js';
+
+test('a FLAC accepted by Import sounds remains valid project audio', () => {
+  const project = createProject();
+  // Eight milliseconds of mono silence, encoded and independently decoded with ffmpeg.
+  const flac = Buffer.from('ZkxhQwAAACICQAJAAAAMAAAMAfQA8AAAAEDwnzWlY3g5RY5GLmNQ7LzkhAAADgYAAABmZm1wZWcAAAAA//hkCAA/XgAAAMY8', 'base64');
+  project.assets = [{ id: 'flac_sound', name: 'SILENCE', kind: 'sound', src: encodeSound(flac, 'flac') }];
+  validateProject(project);
+  validateProject(JSON.parse(JSON.stringify(project)));
+});
 
 const bytes = (...values) => {
   const flat = [];

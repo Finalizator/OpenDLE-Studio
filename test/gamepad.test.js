@@ -12,7 +12,7 @@ import {
   playRumble, readGamepads, rumbleEffect, stickDirection,
 } from '../shared/gamepad.js';
 import { GAME_SETTINGS, bindKey, gameSettings, mappedKeys, validBinding } from '../shared/game-settings.js';
-import { createProject } from '../shared/project.js';
+import { createProject, validateProject } from '../shared/project.js';
 import { buttonsFor, createRuntime, lookPlayer, stepRuntime } from '../shared/runtime.js';
 import { BT } from '../shared/acs.js';
 
@@ -29,6 +29,25 @@ function pad({ id = 'Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Pro
   };
 }
 const pressedNames = result => [...result.keys].sort();
+
+test('a standard controller button with no keyboard action still reaches its raw event conditions', () => {
+  const project = createProject();
+  project.events = [{ id: 'guide', enabled: true, once: false,
+    condition: { type: 'padButtonPressed', button: 'guide' },
+    actions: [{ type: 'setVariable', variable: 'score', value: 17 }] }];
+  validateProject(project);
+  const state = createRuntime(project);
+  const result = readGamepads([pad({ buttons: { [PAD_BUTTONS.guide]: 1 } })], state.settings);
+  state.pad = controllerSnapshot(result);
+  stepRuntime(project, state, 1 / 35, new Set());
+  assert.equal(state.variables.score, 17);
+  assert.equal(state.pad.buttons.has('guide'), true);
+  assert.equal(result.keys.size, 0, 'raw Guide does not invent a keyboard shortcut');
+  state.variables.score = 5;
+  state.pad = controllerSnapshot(readGamepads([pad({ buttons: { [PAD_BUTTONS.guide]: 1 } })], state.settings, result));
+  stepRuntime(project, state, 1 / 35, new Set());
+  assert.equal(state.variables.score, 5, 'holding the button does not create another press edge');
+});
 
 test('a press on one pad is not a press on the other', () => {
   // The snapshot reports pad 0. Its held buttons were already per pad, but its *presses* were the

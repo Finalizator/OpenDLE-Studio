@@ -515,6 +515,15 @@ export function addSceneObjectFromEntity(scene, entity, { x = 0, y = 0, parentId
   // grouped tile into a scene must not carry its group id, or the node would later be
   // reported as "its layout group was not included" and keep a reference to nothing.
   delete copy.groupId;
+  // A follow or attack target is an id of an object the scene does not hold, exactly as when a
+  // scene is captured; keeping it would point at the layout original (or nothing) once the scene
+  // is placed. Special targets stay, and a target that is this object follows the copy.
+  for (const field of ['targetId', 'cameraFollow']) {
+    const value = copy[field];
+    if (typeof value !== 'string' || value.startsWith('$')) continue;
+    const self = value === entity.id || field === 'cameraFollow' && value === entity.name;
+    if (self) copy[field] = copy.id; else delete copy[field];
+  }
   if (parentId) copy.parentId = parentId;
   if ((scene.entities || []).length >= MAX_SCENE_ENTITIES) throw new Error(`A scene holds at most ${MAX_SCENE_ENTITIES} objects`);
   scene.entities.push(copy);

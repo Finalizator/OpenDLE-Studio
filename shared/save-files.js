@@ -132,8 +132,10 @@ export function parseSaveFile(text) {
  *
  * A saved value replaces the live one of the same type — that is the whole point of the
  * action — and anything that no longer fits is skipped and reported instead of being written.
- * A project that renamed a variable, or changed a number into text, must not be able to load
- * a value its own rules would then choke on.
+ * A project that renamed a variable, changed a number into text, or whose value grew past what
+ * `scalar()` lets a variable hold must not be able to load a value its own rules would then
+ * choke on: a hand-edited file with a number beyond +/-1e12 or text over 4096 characters would
+ * otherwise be applied, and the next rule that writes the variable would throw mid-level.
  */
 export function applyVariableSave(project, state, document) {
   const saved = document.kind === 'variables' ? document.variables : {};
@@ -142,7 +144,13 @@ export function applyVariableSave(project, state, document) {
     if (!Object.hasOwn(project.variables || {}, name)) { skipped.push(`${name} (no longer in the project)`); continue; }
     const declared = project.variables[name];
     if (typeof value !== typeof declared) { skipped.push(`${name} (was ${typeof declared}, saved as ${typeof value})`); continue; }
-    if (typeof value === 'number' && !Number.isFinite(value)) { skipped.push(`${name} (not a finite number)`); continue; }
+    // The bounds `scalar()` puts on every authored and rule-written variable.
+    if (typeof value === 'number' && (!Number.isFinite(value) || Math.abs(value) > 1e12)) {
+      skipped.push(`${name} (outside the project's number range)`); continue;
+    }
+    if (typeof value === 'string' && value.length > 4096) {
+      skipped.push(`${name} (longer than 4096 characters)`); continue;
+    }
     state.variables[name] = value;
     applied.push(name);
   }

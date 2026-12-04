@@ -25,8 +25,13 @@ export const MAX_CELL_TEXT = 4096;
 /** Array names are variable names: letters, digits, `-` and `_`, and never a prototype key. */
 const NAME = /^[a-zA-Z0-9_-]{1,80}$/;
 const forbidden = new Set(['__proto__', 'prototype', 'constructor']);
+// `toString`, `valueOf`, `hasOwnProperty`… are not in the set above, but `project.arrays[name]`
+// would find Object.prototype's function instead of the grid and crash while resizing it. A name
+// the prototype already answers to is a prototype key, wherever it is defined.
+const prototypeKey = name => Object.hasOwn(Object.prototype, name);
 
-export const isArrayName = name => typeof name === 'string' && NAME.test(name) && !forbidden.has(name);
+export const isArrayName = name => typeof name === 'string' && NAME.test(name) &&
+  !forbidden.has(name) && !prototypeKey(name);
 
 /** The zero value of an array's cell type, which is what a new cell starts as. */
 export const arrayEmptyCell = type => (type === 'string' ? '' : 0);
@@ -46,7 +51,7 @@ export function arrayGrid({ rows = 4, columns = 4, type = 'number', fill } = {})
 export function setArray(project, name, change = {}) {
   if (!isArrayName(name)) throw new Error(`Invalid array name: ${name}`);
   project.arrays ||= {};
-  const current = project.arrays[name] || { type: 'number', cells: arrayGrid({}) };
+  const current = Object.hasOwn(project.arrays, name) ? project.arrays[name] : { type: 'number', cells: arrayGrid({}) };
   const type = change.type ?? current.type;
   if (!ARRAY_CELL_TYPES.includes(type)) throw new Error(`Unknown array cell type: ${type}`);
   const rows = clampInt(change.rows ?? current.cells.length, 1, MAX_ARRAY_ROWS, 'rows');
@@ -69,7 +74,7 @@ export function setArray(project, name, change = {}) {
  * into the running game, where every later read saw a value no save could be written from.
  */
 export function setArrayCell(project, name, row, column, value) {
-  const array = project.arrays?.[name];
+  const array = project.arrays && Object.hasOwn(project.arrays, name) ? project.arrays[name] : undefined;
   if (!array) throw new Error(`Unknown array: ${name}`);
   checkIndex(array, row, column, name);
   if (typeof value !== array.type) throw new Error(`Array "${name}" holds ${array.type}s, not ${typeof value}`);
@@ -112,7 +117,7 @@ export function createArrayState(project) {
  * running (the designer's preview reads values before Play).
  */
 export function readArrayCell(arrays, name, row, column) {
-  const array = arrays?.[name];
+  const array = arrays && Object.hasOwn(arrays, name) ? arrays[name] : undefined;
   if (!array) throw new Error(`Unknown array: ${name}`);
   const table = Array.isArray(array) ? array : array.cells;
   const r = cellIndex(row, name, 'row'), c = cellIndex(column, name, 'column');
@@ -136,7 +141,7 @@ function cellIndex(value, name, label) {
 }
 
 export function arrayShape(arrays, name) {
-  const array = arrays?.[name];
+  const array = arrays && Object.hasOwn(arrays, name) ? arrays[name] : undefined;
   if (!array) throw new Error(`Unknown array: ${name}`);
   const table = Array.isArray(array) ? array : array.cells;
   return { rows: table.length, columns: table[0]?.length || 0, type: Array.isArray(array) ? null : array.type };
@@ -145,20 +150,26 @@ export function arrayShape(arrays, name) {
 /** How many rules name an array, so deleting one that something still reads can be refused. */
 export function arrayReferences(project, name) {
   let count = 0;
-  const mentions = value => typeof value === 'string' && new RegExp(`array\\s*\\(\\s*"${escapeRegExp(name)}"`).test(value);
+  // The call, not the substring: `acsarray("map", …)` names an ACS array's scope, not a project
+  // grid called `map`, while `arrayrows`/`arraycolumns` do read the project grid's size. A rule
+  // that only asks how big a grid is must still refuse deleting it.
+  const call = new RegExp(`\\b(?:array|arrayrows|arraycolumns)\\s*\\(\\s*"${escapeRegExp(name)}"`);
+  const mentions = value => typeof value === 'string' && call.test(value);
+  const countCommand = command => {
+    if (command.array === name) count++;
+    for (const value of Object.values(command)) if (mentions(value?.expr)) count++;
+  };
   const scan = holder => {
     for (const event of holder.events || []) {
       const commands = [event.condition, ...(event.conditions || []), ...(event.actions || [])].filter(Boolean);
-      for (const command of commands) {
-        if (command.array === name) count++;
-        for (const value of Object.values(command)) {
-          if (mentions(value?.expr)) count++;
-        }
-      }
+      for (const command of commands) countCommand(command);
     }
   };
   scan(project);
   for (const scene of project.scenes || []) scan(scene);
+  // A timeline cue compiles to a rule too; its actions use a grid exactly like an event's.
+  for (const sheet of project.timesheets || []) for (const cue of sheet.cues || [])
+    for (const action of cue.actions || []) if (action) countCommand(action);
   return count;
 }
 

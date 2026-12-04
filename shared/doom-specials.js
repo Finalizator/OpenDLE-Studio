@@ -2,7 +2,7 @@
  * Classic Doom linedef specials.
  *
  * A binary Doom-format map stores bare numbers whose meaning comes from Doom's
- * own table: special 19 lowers a floor to the lowest neighbouring floor, while
+ * own table: special 19 lowers a floor to the highest neighbouring floor, while
  * Hexen's 19 stops a thing. Naming classic specials with the Hexen table (as
  * this engine used to) reported gaps that did not exist and hid the ones that
  * did, so the two formats are kept apart.
@@ -21,7 +21,7 @@ export const DOOM_SPECIAL_NAMES = new Map([
   [12, 'W1 Light Turn On (brightest near)'], [13, 'W1 Light Turn On 255'],
   [14, 'S1 Raise Floor 32 and Change'], [15, 'S1 Raise Floor 24 and Change'],
   [16, 'W1 Close Door 30'], [17, 'W1 Start Light Strobing'], [18, 'S1 Raise Floor to Next Higher Floor'],
-  [19, 'W1 Floor Lower to Lowest'], [20, 'S1 Raise Platform to Next Higher Floor and Change'],
+  [19, 'W1 Floor Lower to Highest'], [20, 'S1 Raise Platform to Next Higher Floor and Change'],
   [21, 'S1 Lift Down-Wait-Up-Stay'], [22, 'W1 Raise Floor to Nearest and Change'],
   [23, 'S1 Floor Lower to Lowest'], [24, 'G1 Raise Floor'], [25, 'W1 Ceiling Crush and Raise'],
   [26, 'DR Door Blue Key'], [27, 'DR Door Yellow Key'], [28, 'DR Door Red Key'], [29, 'S1 Raise Door'],

@@ -1,33 +1,9 @@
 // Model thumbnails are rasterised with Canvas2D instead of a second GPU context: the
 // asset library can show a picture of an imported model even before it is placed in
 // the world, and it works in the editor tab that is already busy with the preview.
-import { decodeDataURI, readModel } from '/shared/gltf.js';
+import { decodeDataURI, modelAccessor, modelBufferBytes, modelTriangleIndices, readModel } from '/shared/gltf.js';
 
 const MAX_EDGE = 4096;
-
-function accessor(json, binary, index) {
-  const record = json.accessors?.[index];
-  if (!record) return null;
-  const view = json.bufferViews?.[record.bufferView];
-  if (!view) return null;
-  const size = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 }[record.type];
-  if (!size) return null;
-  const Type = record.componentType === 5126 ? Float32Array : record.componentType === 5123 ? Uint16Array
-    : record.componentType === 5125 ? Uint32Array : record.componentType === 5121 ? Uint8Array
-    : record.componentType === 5122 ? Int16Array : record.componentType === 5120 ? Int8Array : null;
-  if (!Type) return null;
-  const start = (view.byteOffset || 0) + (record.byteOffset || 0);
-  const stride = view.byteStride || size * Type.BYTES_PER_ELEMENT;
-  if (stride === size * Type.BYTES_PER_ELEMENT) {
-    return { values: new Type(binary.buffer, binary.byteOffset + start, record.count * size), size, count: record.count };
-  }
-  // Interleaved attributes share one buffer view; read each element at its stride.
-  const values = new Type(record.count * size);
-  for (let element = 0; element < record.count; element++) {
-    values.set(new Type(binary.buffer, binary.byteOffset + start + element * stride, size), element * size);
-  }
-  return { values, size, count: record.count };
-}
 
 const multiply = (a, b) => {
   const out = new Array(16).fill(0);
@@ -79,7 +55,7 @@ function imagePixels(image, json, binary) {
   const view = json.bufferViews?.[image.bufferView];
   if (view) {
     const start = view.byteOffset || 0;
-    const bytes = binary?.subarray?.(start, start + view.byteLength);
+    const bytes = modelBufferBytes(json, binary, view.buffer ?? 0).subarray(start, start + view.byteLength);
     if (bytes?.length) return decodeImageBytes(new Blob([bytes], { type: image.mimeType || 'image/png' })).catch(() => null);
   }
   return null;
@@ -94,6 +70,8 @@ export async function captureModelPreview(asset, { size = 128 } = {}) {
     const bytes = decodeDataURI(asset.src);
     const { json, binary } = readModel(bytes, asset.format);
     if (!json.meshes?.length) return null;
+    const buffers = new Map();
+    const accessor = index => index === undefined ? null : modelAccessor(json, binary, index, buffers);
     // Node transforms, so groups and pivots are respected.
     const matrices = new Array(json.nodes?.length || 0);
     const walk = (index, parent) => {
@@ -108,22 +86,25 @@ export async function captureModelPreview(asset, { size = 128 } = {}) {
     (json.nodes || []).forEach((node, nodeIndex) => {
       if (node.mesh === undefined || !matrices[nodeIndex]) return;
       for (const primitive of json.meshes[node.mesh].primitives) {
-        const position = accessor(json, binary, primitive.attributes.POSITION);
+        if (primitive.mode !== undefined && ![4, 5, 6].includes(primitive.mode)) continue;
+        const position = accessor(primitive.attributes.POSITION);
         if (!position) continue;
-        const uv = accessor(json, binary, primitive.attributes.TEXCOORD_0);
-        const indices = primitive.indices !== undefined ? accessor(json, binary, primitive.indices) : null;
+        const uv = accessor(primitive.attributes.TEXCOORD_0);
+        const indices = primitive.indices !== undefined ? accessor(primitive.indices) : null;
         const material = json.materials?.[primitive.material];
+        const factor = material?.pbrMetallicRoughness?.baseColorFactor;
         const texture = material?.pbrMetallicRoughness?.baseColorTexture;
         const image = texture ? images[json.textures?.[texture.index]?.source] : null;
-        const order = indices ? Array.from(indices.values) : Array.from({ length: position.count }, (_, index) => index);
+        const order = modelTriangleIndices(primitive.mode,
+          indices ? indices.values : Array.from({ length: position.count }, (_, index) => index));
         const matrix = matrices[nodeIndex];
         for (let index = 0; index + 2 < order.length; index += 3) {
           const corners = [order[index], order[index + 1], order[index + 2]].map(vertex => {
-            const offset = vertex * position.size;
+            const offset = vertex * position.components;
             return applyMatrix(matrix, position.values[offset], position.values[offset + 1], position.values[offset + 2]);
           });
           const uvs = uv ? [order[index], order[index + 1], order[index + 2]].map(vertex => [uv.values[vertex * 2], uv.values[vertex * 2 + 1]]) : null;
-          triangles.push({ corners, uvs, image });
+          triangles.push({ corners, uvs, image, factor });
         }
       }
     });
@@ -169,7 +150,7 @@ export async function captureModelPreview(asset, { size = 128 } = {}) {
         if (w0 < 0 || w1 < 0 || w2 < 0) continue;
         const z = a[2] * w0 + b[2] * w1 + c[2] * w2, offset = y * size + x;
         if (z >= depth[offset]) continue;
-        let red = 200, green = 200, blue = 210;
+        let red = triangle.factor ? 255 : 200, green = triangle.factor ? 255 : 200, blue = triangle.factor ? 255 : 210;
         if (triangle.image && triangle.uvs) {
           const u = triangle.uvs[0][0] * w0 + triangle.uvs[1][0] * w1 + triangle.uvs[2][0] * w2;
           const v = triangle.uvs[0][1] * w0 + triangle.uvs[1][1] * w1 + triangle.uvs[2][1] * w2;
@@ -179,6 +160,9 @@ export async function captureModelPreview(asset, { size = 128 } = {}) {
           const pixel = (ty * width + tx) * 4;
           if (data[pixel + 3] < 128) continue;
           red = data[pixel]; green = data[pixel + 1]; blue = data[pixel + 2];
+        }
+        if (triangle.factor) {
+          red *= triangle.factor[0]; green *= triangle.factor[1]; blue *= triangle.factor[2];
         }
         depth[offset] = z;
         colour[offset * 3] = red / 255 * shade;

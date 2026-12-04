@@ -437,3 +437,41 @@ test('a strip texture samples its first frame, a resized texture its whole image
   const resized = uvRange({ name: 'atlas.png', width: 32, height: 32, uv_width: 16, uv_height: 16, source: textureDataURI(32, 32) });
   assert.ok(Math.abs(resized[0]) < 1e-6 && Math.abs(resized[1] - 1) < 1e-6, `resized V range ${resized}`);
 });
+
+test('a cube with no texture keeps its geometry and draws with the default material', () => {
+  // Blockbench writes faces either without a `texture` key or as `texture: false` when the cube has
+  // no texture at all, and its own exporters still draw those faces with a placeholder material.
+  // Only `texture: null` is the explicit blank face.
+  const model = bbmodel({ textures: [] });
+  model.elements[0].faces = {};
+  for (const face of FACES) model.elements[0].faces[face] = { uv: [0, 0, 16, 16] };
+  model.elements[0].faces.east = { uv: [0, 0, 16, 16], texture: null };
+  model.elements[0].faces.west = { uv: [0, 0, 16, 16], texture: false };
+  const { json, binary, warnings } = bbmodelToGltf(model);
+  assert.equal(json.meshes.length, 1, 'the cube still has a mesh');
+  assert.equal(json.meshes[0].primitives.length, 1);
+  const [primitive] = json.meshes[0].primitives;
+  assert.equal(primitive.material, undefined, 'nothing to bind, so the default material');
+  const positions = accessorValues(json, binary, primitive.attributes.POSITION);
+  // Five faces survive: the blank east face is the only one left out.
+  assert.equal(positions.length, 5 * 4 * 3);
+  assert.deepEqual(json.materials, undefined);
+  assert.deepEqual(warnings, []);
+});
+
+test('a group switched off for export is left out with everything under it', () => {
+  const model = bbmodel({
+    groups: [{ uuid: 'group-a', name: 'Hidden', origin: [0, 0, 0], rotation: [0, 0, 0], export: false, children: ['cube-a'] }],
+    outliner: ['cube-b', { uuid: 'group-a', children: ['cube-a'] }],
+    elements: [cube('cube-a', [0, 0, 0], [8, 8, 8]), cube('cube-b', [16, 0, 0], [24, 8, 8])],
+    textures: [],
+  });
+  for (const element of model.elements) for (const face of FACES) element.faces[face] = { uv: [0, 0, 16, 16] };
+  const { json } = bbmodelToGltf(model);
+  // Blockbench's own glTF export skips a node whose outliner export toggle is off, and the group's
+  // children go with it. `cube-b` is still a root of its own.
+  assert.deepEqual(json.scenes[0].nodes.length, 1);
+  assert.equal(json.nodes.length, 1);
+  assert.equal(json.meshes.length, 1);
+  assert.deepEqual(json.nodes[0].translation, [16 / UNIT, 0, 0]);
+});

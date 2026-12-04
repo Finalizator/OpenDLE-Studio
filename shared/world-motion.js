@@ -367,10 +367,7 @@ export function installWorldScripts(project, warnings) {
     if (wall.specialFormat === 'zdoom') continue;
     const classicExit = [11, 51, 52, 124, 197, 198].includes(special);
     if (classicExit) {
-      // Doom's exit types: 11 is S1 (pressed), 51 and 52 and 124 are W1 (walked over), 197/198 are
-      // shot. Leaving 51 out of the walk list meant a secret exit you walk through had to be
-      // pressed instead — it did nothing when a player crossed it.
-      const modes = [[51, 52, 124].includes(special) ? 'cross' : [197, 198].includes(special) ? 'shoot' : 'use'];
+      const modes = [[52, 124].includes(special) ? 'cross' : [197, 198].includes(special) ? 'shoot' : 'use'];
       for (const mode of modes) rule(`Exit level / ${wall.id}`, { type: 'wallActivated', wallId: wall.id, mode },
         [{ type: 'finishLevel', exit: [51, 124, 198, 244].includes(special) ? 'secret' : 'normal' }], { once: true });
       continue;
@@ -413,20 +410,22 @@ export function installWorldScripts(project, warnings) {
       const neighbors = project.map.sectors.filter(s => adjacentIds.has(s.id));
       if (!neighbors.length) continue;
       const ceiling = local || door;
-      // `Door_CloseWaitOpen` (16 and 76) is a timer: it shuts the door, waits 240 tics and opens it
-      // again. Reading it as a plain close left the door shut for ever, so a level using one as a
-      // timed door could not be finished after the first crossing.
+      // Door_CloseWaitOpen's delay is octics; ordinary Door_Raise holds for 150 tics.
       const closing = door?.[1] === 'close' || door?.[1] === 'closeOpen';
       const closeOpen = door?.[1] === 'closeOpen';
       let height = ceiling ? closing ? sector.floorHeight : Math.min(...neighbors.map(s => s.ceilingHeight)) - 4
         : lower || lift || perpetual ? Math.min(sector.floorHeight, ...neighbors.map(s => s.floorHeight))
           : Math.min(...neighbors.map(s => s.floorHeight).filter(height => height > sector.floorHeight));
+      if (lower && [19, 36, 45, 70, 71, 83, 98, 102].includes(special)) {
+        height = Math.max(...neighbors.map(sector => sector.floorHeight));
+        if ([36, 70, 71, 98].includes(special) && height !== sector.floorHeight) height += 8;
+      }
       if (raise && [5, 56, 64, 65, 101, 94].includes(special)) height = Math.min(...neighbors.map(s => s.ceilingHeight), sector.ceilingHeight);
       if (raise && [58, 59, 92, 93].includes(special)) height = sector.floorHeight + 24;
       if (!Number.isFinite(height)) { warnings.push(`Linedef ${wall.id}: no neighboring height for special ${special}.`); continue; }
       actions.push({ type: 'moveSector', sectorId: sector.id, surface: ceiling ? 'ceilingHeight' : 'floorHeight', height,
         speed: classicPlaneSpeed(special, Boolean(ceiling)),
-        wait: closeOpen ? 240 / 35 : ceiling ? 4 : 3,
+        wait: closeOpen ? 240 / 8 : ceiling ? 150 / 35 : 3,
         returnMode: perpetual ? 'cycle'
           : lift || closeOpen || local && [1, 26, 27, 28, 117].includes(special) || door?.[1] === 'return' ? 'return' : 'stay',
         ...(perpetual ? { returnHeight: Math.max(sector.floorHeight, ...neighbors.map(s => s.floorHeight)) } : {}),
@@ -503,7 +502,7 @@ function classicActions(project, wall, behaviour, targets, warnings) {
     const ordered = [...targets].sort((a, b) => stairDistance(project, wall, a) - stairDistance(project, wall, b));
     const base = Math.min(...targets.map(sector => sector.floorHeight));
     return ordered.map((sector, index) => ({ type: 'moveSector', sectorId: sector.id, surface: 'floorHeight',
-      height: base + effect.step * (index + 1), speed: effect.speed || 35, wait: 0, returnMode: 'stay', sound: 'DSPSTART' }));
+      height: base + effect.step * (index + 1), speed: effect.speed || 8.75, wait: 0, returnMode: 'stay', sound: 'DSPSTART' }));
   }
   const actions = [];
   for (const sector of targets) {

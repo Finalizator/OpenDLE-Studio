@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { PNG } from 'pngjs';
 import { createProject, validateProject } from '../shared/project.js';
-import { bundleModel } from '../shared/gltf.js';
+import { bundleModel, dataURI } from '../shared/gltf.js';
+import { modelFixture } from './fixtures/model.js';
 
 // Browser modules address shared code from the server root, which Node cannot resolve.
 const rootUrl = new URL('../', import.meta.url).href;
@@ -95,4 +96,121 @@ test('a broken model source yields no preview instead of throwing', async () => 
   await withBrowserStubs(async () => {
     assert.equal(await captureModelPreview({ src: 'data:model/gltf-binary;base64,AAAA', format: 'glb' }), null);
   });
+});
+
+test('embedded glTF geometry and buffer-view images both appear in its library thumbnail', async () => {
+  for (const inBuffer of [false, true]) {
+      const json = modelFixture().gltf;
+      const image = new PNG({ width: 2, height: 2 });
+      for (let pixel = 0; pixel < 4; pixel++) image.data.set([20, 180, 60, 255], pixel * 4);
+      const bytes = PNG.sync.write(image);
+      if (inBuffer) {
+        json.buffers.push({ uri: dataURI(bytes, 'application/octet-stream'), byteLength: bytes.length });
+        json.images = [{ bufferView: json.bufferViews.length, mimeType: 'image/png' }];
+        json.bufferViews.push({ buffer: 1, byteOffset: 0, byteLength: bytes.length });
+      } else json.images = [{ uri: dataURI(bytes, 'image/png') }];
+      json.textures = [{ source: 0 }];
+      Object.assign(json.materials[0].pbrMetallicRoughness, { baseColorTexture: { index: 0 }, baseColorFactor: [1, 1, 1, 1] });
+      const file = new File([JSON.stringify(json)], 'embedded.gltf');
+      const { asset } = await bundleModel(file, [file], 'embedded_thumbnail');
+      const project = createProject(); project.assets = [asset]; validateProject(project);
+      await withBrowserStubs(async () => {
+        const preview = await captureModelPreview(asset);
+        assert.ok(preview, 'a valid glTF produces a thumbnail, not a silently empty preview');
+        const png = PNG.sync.read(Buffer.from(preview.split(',')[1], 'base64'));
+        let covered = 0, green = 0;
+        for (let pixel = 0; pixel < png.width * png.height; pixel++) {
+          const offset = pixel * 4;
+          if (!png.data[offset + 3]) continue;
+          covered++;
+          if (png.data[offset + 1] > png.data[offset] * 2 && png.data[offset + 1] > png.data[offset + 2] * 2) green++;
+        }
+        assert.ok(covered > 100 && green > covered * .9, 'the thumbnail reads its green texture from the referenced buffer');
+      });
+  }
+});
+
+async function previewDocument(json) {
+  const file = new File([JSON.stringify(json)], 'surface.gltf');
+  const { asset } = await bundleModel(file, [file], 'surface');
+  const project = createProject(); project.assets = [asset]; validateProject(project);
+  return withBrowserStubs(() => captureModelPreview(asset));
+}
+
+test('normalized texture coordinates sample the same pixels as floating point coordinates', async () => {
+  const previews = [];
+  for (const normalized of [false, true]) {
+    const json = modelFixture().gltf;
+    const coordinates = normalized ? new Uint16Array(6).fill(16384) : new Float32Array(6).fill(16384 / 65535);
+    const bytes = new Uint8Array(coordinates.buffer);
+    json.buffers.push({ uri: dataURI(bytes, 'application/octet-stream'), byteLength: bytes.length });
+    json.bufferViews.push({ buffer: 1, byteLength: bytes.length });
+    json.accessors[1] = {
+      bufferView: json.bufferViews.length - 1, type: 'VEC2', count: 3,
+      componentType: normalized ? 5123 : 5126, normalized,
+    };
+    const image = new PNG({ width: 2, height: 2 });
+    for (let pixel = 0; pixel < 4; pixel++) image.data.set(pixel ? [220, 10, 10, 255] : [10, 220, 10, 255], pixel * 4);
+    json.images = [{ uri: dataURI(PNG.sync.write(image), 'image/png') }];
+    json.textures = [{ source: 0 }];
+    Object.assign(json.materials[0].pbrMetallicRoughness, {
+      baseColorTexture: { index: 0 }, baseColorFactor: [1, 1, 1, 1],
+    });
+    previews.push(await previewDocument(json));
+  }
+  assert.ok(previews[0]);
+  assert.equal(previews[1], previews[0], 'normalized UVs must not clamp every sample to the last texel');
+});
+
+test('sparse position accessors preserve the complete visible library thumbnail', async () => {
+  const json = modelFixture().gltf;
+  const expected = await previewDocument(json);
+  const positionView = json.accessors[0].bufferView;
+  const bytes = new Uint8Array([0, 1, 2]);
+  json.buffers.push({ uri: dataURI(bytes, 'application/octet-stream'), byteLength: bytes.length });
+  json.bufferViews.push({ buffer: 1, byteLength: bytes.length });
+  delete json.accessors[0].bufferView;
+  json.accessors[0].sparse = {
+    count: 3, indices: { bufferView: json.bufferViews.length - 1, componentType: 5121 },
+    values: { bufferView: positionView },
+  };
+  assert.ok(expected);
+  assert.equal(await previewDocument(json), expected, 'sparse geometry must not disappear from the library');
+});
+
+test('triangle-strip and triangle-fan thumbnails match their triangle-list equivalents', async () => {
+  for (const mode of [5, 6]) {
+    const positions = mode === 5 ? [0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0] : [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0];
+    const json = {
+      asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+      buffers: [], bufferViews: [{ buffer: 0, byteLength: 48 }],
+      accessors: [{ bufferView: 0, componentType: 5126, type: 'VEC3', count: 4, min: [0, 0, 0], max: [1, 1, 0] }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 }, mode }] }],
+    };
+    const bytes = new Uint8Array(new Float32Array(positions).buffer);
+    json.buffers = [{ uri: dataURI(bytes, 'application/octet-stream'), byteLength: bytes.length }];
+    const actual = await previewDocument(json);
+    const order = mode === 5 ? [0, 1, 2, 2, 1, 3] : [0, 1, 2, 0, 2, 3];
+    const expanded = new Uint8Array(new Float32Array(order.flatMap(index => positions.slice(index * 3, index * 3 + 3))).buffer);
+    json.buffers = [{ uri: dataURI(expanded, 'application/octet-stream'), byteLength: expanded.length }];
+    json.bufferViews[0].byteLength = expanded.length;
+    json.accessors[0].count = 6;
+    json.meshes[0].primitives[0].mode = 4;
+    assert.ok(actual);
+    assert.equal(actual, await previewDocument(json), `mode ${mode} must draw every face, not just its first triangle`);
+  }
+});
+
+test('a material-only model thumbnail preserves its authored base colour', async () => {
+  const preview = await previewDocument(modelFixture().gltf);
+  assert.ok(preview);
+  const png = PNG.sync.read(Buffer.from(preview.split(',')[1], 'base64'));
+  let covered = 0, red = 0;
+  for (let pixel = 0; pixel < png.width * png.height; pixel++) {
+    const offset = pixel * 4;
+    if (!png.data[offset + 3]) continue;
+    covered++;
+    if (png.data[offset] > png.data[offset + 1] * 2 && png.data[offset] > png.data[offset + 2] * 2) red++;
+  }
+  assert.ok(covered > 100 && red > covered * .9, 'the red PBR material must not become the unrelated grey fallback');
 });

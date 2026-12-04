@@ -92,7 +92,13 @@ export function areaContains(volume, player, cylinder = PLAYER_CYLINDER) {
   if (!horizontal) return false;
   const playerBottom = (player.z || 0) - cylinder.halfHeight, playerTop = (player.z || 0) + cylinder.halfHeight;
   const { bottom, top } = areaExtent(volume);
-  return bottom <= playerTop && playerBottom <= top;
+  if (bottom > playerTop || playerBottom > top) return false;
+  if (volume.shape === 'box') return true;
+  const horizontalGap = Math.max(0, Math.hypot(dx, dy) - cylinder.radius);
+  const straightHalf = volume.shape === 'sphere' ? 0 : Math.max(0, volume.half.height - volume.radius);
+  const verticalGap = Math.max(0, volume.center.z - straightHalf - playerTop,
+    playerBottom - volume.center.z - straightHalf);
+  return horizontalGap ** 2 + verticalGap ** 2 <= volume.radius ** 2;
 }
 
 /** Axis-aligned bounds of the volume in map space, for the editor outline. */

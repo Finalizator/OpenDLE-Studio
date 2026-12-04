@@ -90,6 +90,7 @@ export function importModelDefs(project, { sources = [], files, warnings = [] } 
     if (!actor) continue;
     // Only the meshes a frame actually shows are converted.
     const used = new Set(definition.frames.map(frame => frame.model));
+    const converted = project.assets.length;
     const assets = new Map();
     for (const model of definition.models) {
       if (used.size && !used.has(model.index)) continue;
@@ -100,7 +101,12 @@ export function importModelDefs(project, { sources = [], files, warnings = [] } 
     const frames = definition.frames
       .filter(frame => assets.has(frame.model))
       .map(frame => ({ sprite: frame.sprite, letter: frame.letter, frame: frame.frame, assetId: assets.get(frame.model) }));
-    if (!frames.length) continue;
+    if (!frames.length) {
+      // A block that shows no frame is not an import: the meshes converted for it must not be
+      // left behind in the asset library as models nothing refers to.
+      project.assets.length = converted;
+      continue;
+    }
     actor.model = {
       frames,
       rotating: definition.rotating,

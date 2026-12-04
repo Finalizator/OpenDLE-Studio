@@ -151,22 +151,32 @@ export function advanceCameras(project, state, dt) {
       if (move.elapsed >= move.seconds) moves.delete(cameraId);
     }
   }
-  for (const camera of state.entities || []) {
-    if (!isCamera(camera) || !camera.cameraFollow || gliding.has(camera.id)) continue;
-    const target = camera.cameraFollow === PLAYER_VIEW
-      ? (state.entities || []).find(entity => entity.type === 'player')
-      : (state.entities || []).find(entity => entity.id === camera.cameraFollow || entity.name === camera.cameraFollow);
-    if (!target) continue;
-    // The camera rides with the object and keeps its own eye height above it, so one that
-    // follows a lift goes up with it instead of watching it leave the frame.
-    const pose = target.type === 'player' ? state.player : target;
-    camera.x = pose.x;
-    camera.y = pose.y;
-    if (Number.isFinite(pose.z)) camera.z = pose.z;
-    // A player's angle is radians in the view's own convention; an object's is the Doom degree
-    // angle the renderer negates. Following one means matching whichever space it is in.
-    if (camera.cameraFollowAngle !== false) camera.angle = target.type === 'player'
-      ? -(pose.angle || 0) * 180 / Math.PI : target.angle;
+  const followed = new Set();
+  for (const entity of state.entities || []) {
+    const chain = [];
+    let node = entity;
+    while (isCamera(node) && node.cameraFollow && !gliding.has(node.id) && !followed.has(node.id)) {
+      followed.add(node.id);
+      const target = node.cameraFollow === PLAYER_VIEW
+        ? (state.entities || []).find(entity => entity.type === 'player')
+        : (state.entities || []).find(entity => entity.id === node.cameraFollow) ||
+          (state.entities || []).find(entity => entity.name === node.cameraFollow);
+      if (!target) break;
+      chain.push({ camera: node, target });
+      node = target;
+    }
+    // Resolve the target end first, without recursion even for long chains or cycles.
+    for (let index = chain.length - 1; index >= 0; index--) {
+      const { camera, target } = chain[index];
+      const pose = target.type === 'player' ? state.player : target;
+      camera.x = pose.x;
+      camera.y = pose.y;
+      camera.z = Number.isFinite(pose.z) ? pose.z :
+        floorHeightAt(sectorAt(state.sectors || [], pose.x, pose.y), pose.z) + (pose.elevation || 0);
+      // Player yaw is radians in view convention; object yaw is Doom degrees.
+      if (camera.cameraFollowAngle !== false) camera.angle = target.type === 'player'
+        ? -(pose.angle || 0) * 180 / Math.PI : target.angle;
+    }
   }
 }
 

@@ -21,6 +21,16 @@ const effectGain = distance => {
   return (Math.pow(10, v) - 1) / 9;
 };
 
+/**
+ * The lump name a streamed music path stands for: `music/d_runin.ogg` is the lump `D_RUNIN`.
+ *
+ * MAPINFO and ACS name the lump, the PK3 keeps the file path, and `resolveMusicAsset` already
+ * matches the two; the player has to agree or a request selects the wrong track.
+ */
+function musicLumpName(name) {
+  return String(name ?? '').toUpperCase().split(/[\\/]/).pop().replace(/\.(?:ogg|mp3|wav|flac|mus|mid|midi)$/i, '');
+}
+
 function bytesFromDataUri(src) {
   const comma = src.indexOf(',');
   if (comma < 0) throw new Error('Embedded sound data is malformed');
@@ -52,7 +62,7 @@ function positionNode(context, node, x, y, z) {
 /** Positional looping sources for sound components on ordinary project entities. */
 export function createEntityAudioRuntime(project, context, destination, onError = () => {}) {
   const soundAssets = new Map((project.assets || []).filter(asset => asset.kind === 'sound').map(asset => [asset.id, asset]));
-  const decoded = new Map(), voices = new Map(), reported = new Set();
+  const decoded = new Map(), failed = new Set(), voices = new Map(), reported = new Set();
   let disposed = false;
   let latestState = null;
 
@@ -62,9 +72,12 @@ export function createEntityAudioRuntime(project, context, destination, onError 
     onError(new Error(`World sound: ${error.message}`));
   };
   const load = asset => {
+    // A failure is remembered: an undecodable asset used to be re-read and re-decoded on every
+    // frame the source stayed in range, which is the whole game loop for a looping ambience.
+    if (failed.has(asset.id)) return Promise.resolve(null);
     if (!decoded.has(asset.id)) {
       decoded.set(asset.id, Promise.resolve().then(() => context.decodeAudioData(bytesFromDataUri(asset.src)))
-        .catch(error => { decoded.delete(asset.id); throw error; }));
+        .catch(error => { decoded.delete(asset.id); failed.add(asset.id); throw error; }));
     }
     return decoded.get(asset.id);
   };
@@ -143,7 +156,7 @@ export function createEntityAudioRuntime(project, context, destination, onError 
       }
       if (entry.finished) continue;
       load(asset).then(buffer => {
-        if (disposed || entry.source || voices.get(entity.id) !== entry) return;
+        if (disposed || !buffer || entry.source || voices.get(entity.id) !== entry) return;
         const current = (latestState?.entities || []).find(item => item.id === entity.id);
         if (!current?.sound?.autoplay || !(latestState.gameScreen === 'playing' || latestState.ambientWorld)) return;
         const currentPlayer = latestState.player || {};
@@ -258,6 +271,9 @@ export function createAudioPlayer(project, onError, AudioContextClass = globalTh
       return Promise.resolve(null);
     }
     if (!buffers.has(asset.id)) {
+      // A sound already known to be undecodable is not read again for every play: an effect
+      // played every tick used to base64-decode and re-decode a broken asset 35 times a second.
+      if (decodeFailed.has(asset.id)) return Promise.resolve(null);
       // An asset whose bytes could not be read keeps its plain URL (`data/sound/x.wav`), which is
       // not base64: decoding it here threw inside the frame loop and quit the level, where the
       // promise below is the place a missing sound is reported and skipped.
@@ -287,8 +303,15 @@ export function createAudioPlayer(project, onError, AudioContextClass = globalTh
     resume,
     /** Diagnostics for the editor status line: is a soundtrack embedded and playing? */
     musicInfo() {
-      return { requested: musicRequested, track: musicTrack, playing: Boolean(musicScore) && musicScheduler.playing,
-        hasMusicAssets: project.assets.some(asset => asset.kind === 'music'), error: musicError, volume: musicVolume };
+      // A streamed PK3 track (`kind: 'sound', music: true`) is a soundtrack the player can hear,
+      // so it is reported as one: before, only a synthesized score counted, and a game whose
+      // music was an embedded OGG was told it had no music and that its track was not embedded
+      // while the track played.
+      const streamed = !disposed && Boolean(music) && Boolean(musicName);
+      return { requested: musicRequested, track: musicTrack || musicName,
+        playing: streamed || (Boolean(musicScore) && musicScheduler.playing),
+        hasMusicAssets: project.assets.some(asset => asset.kind === 'music' || (asset.kind === 'sound' && asset.music === true)),
+        error: musicError, volume: musicVolume };
     },
     update(state) {
       // The overall sound level is an engine tweak: it scales every effect and the
@@ -312,12 +335,23 @@ export function createAudioPlayer(project, onError, AudioContextClass = globalTh
       // GZDoom compares music names case-insensitively (`mus_playing.name.CompareNoCase`) and so
       // does the sound lookup above; a case-sensitive test here let `SetMusic("d_test")` leave the
       // previous track playing with no error at all.
+      // A streamed PK3 track is stored as `music/d_runin.ogg`, while MAPINFO and ACS name the lump
+      // without its folder or extension. The import-time resolver already matches both spellings;
+      // without the same rule here `SetMusic("D_RUNIN")` found nothing and the previous track kept
+      // playing under the new request.
+      const requestedLump = musicLumpName(requested);
       const sameName = asset => typeof requested === 'string' && requested.length > 0 &&
         (String(asset.id).toLowerCase() === requested.toLowerCase() ||
-          String(asset.name ?? '').toLowerCase() === requested.toLowerCase());
+          String(asset.name ?? '').toLowerCase() === requested.toLowerCase() ||
+          asset.kind === 'sound' && Boolean(requestedLump) && musicLumpName(asset.name) === requestedLump);
+      // The unnamed fallback is for a project whose declared name no longer resolves: its imported
+      // streamed soundtrack still plays instead of the level going silent. With no request at all
+      // the level declared no music (or `music = ""`), and picking the first track would override
+      // that silence with whatever the game imported first.
+      const requestedTrack = typeof requested === 'string' && requested.length > 0;
       const track = project.assets.find(asset => asset.kind === 'music' && sameName(asset)) ||
         project.assets.find(asset => asset.kind === 'sound' && asset.music && sameName(asset)) ||
-        project.assets.find(asset => asset.kind === 'sound' && asset.music);
+        (requestedTrack ? project.assets.find(asset => asset.kind === 'sound' && asset.music) : null);
       if (track && track.kind === 'music' && !musicStarted) {
         musicStarted = true;
         // An embedded WAV/OGG/MP3 track replaced by a MIDI/MUS track must not keep
@@ -326,7 +360,8 @@ export function createAudioPlayer(project, onError, AudioContextClass = globalTh
         try {
           musicScore = parseMusic(musicBytes(track), track.name);
           musicTrack = track.name;
-          if (!musicScheduler.start(musicScore)) { musicScore = null; musicError = 'the score has no playable notes'; }
+          if (musicScheduler.start(musicScore)) musicError = null;
+          else { musicScore = null; musicError = 'the score has no playable notes'; }
         } catch (error) { musicError = error.message; report(new Error(`Music ${track.name}: ${error.message}`)); }
         return;
       }
@@ -342,9 +377,14 @@ export function createAudioPlayer(project, onError, AudioContextClass = globalTh
           // asynchronous, so both loads can be in flight at once.
           if (disposed || musicName !== name) return;
           // Replacing the previous embedded track stops it rather than layering it.
-          music?.stop(); music?.disconnect();
-          music = context.createBufferSource(); music.buffer = buffer; music.loop = true;
-          music.connect(musicGain); music.start();
+          music?.stop(); music?.disconnect(); music = null;
+          // A track that cannot be decoded has nothing to start: the track it replaced must not
+          // keep playing under the new name, and the status line needs the reason.
+          if (!buffer) { musicError = `${name} could not be decoded`; return; }
+          const source = context.createBufferSource();
+          source.buffer = buffer; source.loop = true; source.connect(musicGain);
+          try { source.start(); } catch (error) { musicError = error.message; try { source.disconnect(); } catch { /* already gone */ } report(error); return; }
+          music = source; musicError = null;
         }).catch(report);
       }
       if (state.soundOverflow) {
@@ -395,7 +435,8 @@ export function createAudioPlayer(project, onError, AudioContextClass = globalTh
       disposed = true;
       musicScheduler.dispose();
       entityAudio.dispose();
-      music?.stop(); music?.disconnect(); master.disconnect(); musicGain.disconnect();
+      music?.stop(); music?.disconnect(); music = null; musicName = null;
+      master.disconnect(); musicGain.disconnect();
       for (const source of voices) source.stop();
       voices.clear(); buffers.clear();
       // A shared (primed) context outlives one preview, so only close our own.

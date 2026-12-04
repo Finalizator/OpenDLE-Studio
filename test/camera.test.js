@@ -46,6 +46,23 @@ test('the camera commands are part of the catalogue the editor and validator sha
   assert.ok(NODE_KINDS.includes('camera'), 'the node kind is registered');
 });
 
+test('following camera chains update on the same frame independently of entity order', () => {
+  for (const reversed of [false, true]) {
+    const cameras = [
+      { id: 'outer', x: -250, y: 0, z: 50, cameraFollow: 'inner' },
+      { id: 'inner', x: 250, y: 0, z: 90, cameraFollow: 'pickup' },
+    ];
+    const project = projectWith([], reversed ? cameras.reverse() : cameras);
+    const target = project.map.entities.find(entity => entity.id === 'pickup');
+    Object.assign(target, { z: 30, angle: 45 });
+    validateProject(project);
+    const state = play(project);
+    const outer = findCamera(state, 'outer'), inner = findCamera(state, 'inner');
+    assert.deepEqual([outer.x, outer.y, outer.z, outer.angle], [target.x, target.y, target.z, target.angle]);
+    assert.deepEqual([inner.x, inner.y, inner.z, inner.angle], [target.x, target.y, target.z, target.angle]);
+  }
+});
+
 test('a placed camera can open the level, and its own field of view is what the view uses', () => {
   const project = projectWith([], [{ id: 'cam_intro', name: 'Intro', x: 100, y: 200, z: 300,
     angle: 90, cameraFov: 60, cameraHeight: 32, cameraActive: true }]);
@@ -138,6 +155,28 @@ test('a camera follows an object and rides its height', () => {
   assert.ok(Math.abs(camera.y - player.y) < 1e-6);
   assert.ok(Math.abs(camera.angle - (-(player.angle || 0) * 180 / Math.PI)) < 1e-6,
     'following the player matches the angle convention the renderer uses for a camera');
+});
+
+test('following an object id takes precedence over another object with that name', () => {
+  const project = projectWith([], [{ id: 'chase', cameraFollow: 'actual' }]);
+  project.events = [];
+  const named = project.map.entities[1];
+  named.name = 'actual';
+  project.map.entities.push({ id: 'actual', type: 'decoration', name: 'Intended target', x: -80, y: 30, angle: 70 });
+  validateProject(project);
+  const state = play(project);
+  assert.deepEqual([findCamera(state, 'chase').x, findCamera(state, 'chase').y], [-80, 30]);
+});
+
+test('a following camera uses the target floor and elevation when the target has no explicit world z', () => {
+  const project = projectWith([], [{ id: 'chase', z: 90, cameraFollow: 'pickup', cameraHeight: 12 }]);
+  project.events = [];
+  project.map.sectors[0].floorHeight = 32;
+  project.map.entities[1].elevation = 20;
+  validateProject(project);
+  const state = play(project);
+  const camera = findCamera(state, 'chase');
+  assert.equal(cameraEye(camera, 32).z, 64, 'the eye rides 12 units above the target base at 32 + 20');
 });
 
 test('camera conditions read the view that is in use', () => {

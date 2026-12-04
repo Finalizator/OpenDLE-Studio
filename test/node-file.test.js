@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { newScene, addSceneObject, reparentSceneObject, removeSceneObjects } from '../shared/scenes.js';
+import { newScene, addSceneObject, reparentSceneObject, removeSceneObjects, placeSceneInstance } from '../shared/scenes.js';
 import { newJoint, newJointId } from '../shared/joints.js';
 import { newPanel, validatePanel, panelPhysics, curtainStrips, PANEL_DEFAULTS } from '../shared/panel.js';
 import { createPath } from '../shared/paths.js';
@@ -15,6 +15,10 @@ import { knownCommandTypes } from '../shared/engine-script.js';
 
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
 const sprite = (id = 'sprite_a', name = 'A') => ({ id, kind: 'sprite', name, width: 32, height: 32, src: PNG });
+const WAV = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x24, 0, 0, 0, 0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20,
+  0x10, 0, 0, 0, 1, 0, 1, 0, 0x40, 0x1f, 0, 0, 0x80, 0x3e, 0, 0, 2, 0, 0x10, 0, 0x64, 0x61, 0x74, 0x61, 0, 0, 0]);
+const soundAsset = (id, name, byte = 1) => ({ id, kind: 'sound', name, format: 'wav',
+  src: `data:audio/wav;base64,${Buffer.concat([WAV, Buffer.from([byte])]).toString('base64')}` });
 const panels = () => newPanel({ width: 30, height: 192, opacity: .4 });
 
 const body = (kind = 'dynamic') => ({ body: kind, shape: 'box', width: 32, height: 32, depth: 32, radius: 16,
@@ -684,4 +688,133 @@ test('portable node imports remap every sub-event parent independently for each 
     assert.equal(copied[offset + 1].parentId, copied[offset].id);
     assert.equal(copied[offset + 2].parentId, copied[offset + 1].id);
   }
+});
+
+/* ------------------------------------- portable references the file can and cannot carry */
+
+test('a rule that plays a sound by name carries that sound into another project', () => {
+  const source = createProject();
+  source.assets = [soundAsset('snd_wav_a', 'Boom', 1)];
+  const scene = newScene('Noisy');
+  const node = addSceneObject(scene, { name: 'Emitter' });
+  scene.events = [{ id: 'noise', name: 'Noise', enabled: true, once: false, ownerId: node.id,
+    condition: { type: 'onStart' }, actions: [{ type: 'playSound', sound: 'Boom', volume: .5 }] }];
+  source.scenes = [scene];
+  validateProject(source);
+  const document = exportNodeFile(scene, node.id, { assets: source.assets });
+  assert.deepEqual(document.assets.map(asset => asset.id), ['snd_wav_a'], 'the named sound travels with the rule');
+
+  const destination = createProject();
+  const plan = planNodeFileInstall(document, { assets: destination.assets || [] });
+  destination.assets = [...(destination.assets || []), ...plan.addAssets];
+  const container = layoutContainer(destination);
+  applyNodeFile(container, document, { assetRemap: plan.assetRemap, maxEntities: 100000, maxEvents: 100000 });
+  destination.events = container.events;
+  destination.map.joints = container.joints;
+  assert.doesNotThrow(() => validateProject(destination), 'the rule imports into a project that never had that sound');
+  assert.equal(destination.assets.some(asset => asset.kind === 'sound' && asset.name === 'Boom'), true);
+  assert.equal(destination.events.some(event => event.name === 'Noise'), true);
+});
+
+test('a rule naming a project sky preset or save list is left out, and the import still lands', () => {
+  const source = createProject();
+  source.variables.kills = 0;
+  source.skyPresets = [{ id: 'sky_dusk', name: 'Dusk', skybox: {} }];
+  const scene = newScene('Preset');
+  const node = addSceneObject(scene, { name: 'Preset node' });
+  scene.events = [
+    { id: 'sky', name: 'Sky', enabled: true, once: false, ownerId: node.id,
+      condition: { type: 'onStart' }, actions: [{ type: 'setSkyPreset', preset: 'Dusk' }] },
+    { id: 'save', name: 'Save list', enabled: true, once: false, ownerId: node.id,
+      condition: { type: 'onStart' }, actions: [{ type: 'saveVariables', file: 'auto', variables: 'kills' }] },
+  ];
+  source.scenes = [scene];
+  validateProject(source);
+  const document = exportNodeFile(scene, node.id, { assets: source.assets });
+  assert.deepEqual(document.events, [], 'rules naming the source project tables do not travel');
+  assert.match(document.warnings.join(' '), /left out/);
+
+  const destination = createProject();
+  const container = layoutContainer(destination);
+  applyNodeFile(container, document, { maxEntities: 100000, maxEvents: 100000 });
+  destination.events = container.events;
+  destination.map.joints = container.joints;
+  assert.doesNotThrow(() => validateProject(destination), 'the object itself still imports');
+});
+
+test('a rule opening an engine screen survives a portable round trip', () => {
+  const source = createProject();
+  const scene = newScene('Menu');
+  const node = addSceneObject(scene, { name: 'Menu node' });
+  scene.events = [{ id: 'pause_rule', name: 'Open pause', enabled: true, once: false, ownerId: node.id,
+    condition: { type: 'onStart' }, actions: [{ type: 'setGameScreen', screen: 'pause' }] }];
+  source.scenes = [scene];
+  validateProject(source);
+  const document = exportNodeFile(scene, node.id, { assets: source.assets });
+  assert.deepEqual(document.events.map(event => event.id), ['pause_rule'], 'every project has the engine screens');
+
+  const destination = createProject();
+  const container = layoutContainer(destination);
+  applyNodeFile(container, document, { maxEntities: 100000, maxEvents: 100000 });
+  destination.events = container.events;
+  destination.map.joints = container.joints;
+  assert.doesNotThrow(() => validateProject(destination));
+  assert.equal(destination.events.some(event => event.name === 'Open pause'), true);
+});
+
+test('conflicting portable sounds preserve their bytes and remap both component IDs and named rules', () => {
+  const source = createProject();
+  source.assets = [soundAsset('snd_wav_a', 'Boom', 1)];
+  const scene = newScene('Sound');
+  const speaker = addSceneObject(scene, { name: 'Speaker',
+    sound: { autoplay: true, loop: true, volume: 1, radius: 512, assetId: 'snd_wav_a' } });
+  scene.events = [{ id: 'play_boom', ownerId: speaker.id, enabled: true, once: true,
+    condition: { type: 'onStart' }, actions: [{ type: 'playSound', sound: 'Boom', volume: .5 }] }];
+  source.scenes = [scene];
+  validateProject(source);
+  const document = exportNodeFile(scene, speaker.id, { assets: source.assets });
+
+  for (const id of ['snd_wav_a', 'snd_wav_b']) {
+    const destination = createProject();
+    destination.assets = [soundAsset(id, 'Boom', 2), soundAsset('reserved_name', 'Boom_2', 3)];
+    validateProject(destination);
+    const plan = planNodeFileInstall(document, { assets: destination.assets });
+    assert.equal(plan.addAssets.length, 1, "a different sound must not silently replace the file's audio");
+    const incoming = plan.addAssets[0];
+    assert.equal(incoming.src, source.assets[0].src);
+    assert.equal(incoming.name, 'Boom_3', 'the imported name is unique even when its first suffix is taken');
+    destination.assets = [...destination.assets, ...plan.addAssets];
+    const container = layoutContainer(destination);
+    applyNodeFile(container, document, { assetRemap: plan.assetRemap, soundNameRemap: plan.soundNameRemap, maxEntities: 100000 });
+    destination.events = container.events;
+    destination.map.joints = container.joints;
+    assert.doesNotThrow(() => validateProject(destination));
+    assert.equal(destination.map.entities.find(entity => entity.name === 'Speaker').sound.assetId, incoming.id);
+    assert.equal(destination.events.find(event => event.actions.some(action => action.type === 'playSound')).actions[0].sound, incoming.name);
+    const repeated = planNodeFileInstall(document, { assets: destination.assets });
+    assert.deepEqual(repeated.addAssets, [], 'importing the renamed sound again must reuse its existing payload');
+    assert.equal(repeated.soundNameRemap.get('Boom'), incoming.name);
+  }
+});
+
+test('an exported scene instance lands at the pointer instead of at its old map coordinates', () => {
+  const project = createProject();
+  const assembly = newScene('Stack');
+  const crate = addSceneObject(assembly, { name: 'Crate', x: 0, y: 0 });
+  addSceneObject(assembly, { name: 'Lid', x: 32, y: 0, parentId: crate.id });
+  project.scenes = [assembly];
+  const placed = placeSceneInstance(project, assembly, { x: 900, y: 400 });
+  validateProject(project);
+  const document = exportNodeFile(layoutContainer(project), placed.entities[0].id, {});
+
+  const destination = createProject();
+  const container = layoutContainer(destination);
+  const added = applyNodeFile(container, parseNodeFile(nodeFileText(document)), { x: 10, y: 10,
+    maxEntities: 100000, maxEvents: 100000 });
+  destination.events = container.events;
+  destination.map.joints = container.joints;
+  validateProject(destination);
+  const imported = destination.map.entities.filter(entity => added.ids.includes(entity.id));
+  assert.deepEqual(imported.map(entity => [entity.name, entity.x, entity.y]),
+    [['Stack', 10, 10], ['Crate', 10, 10], ['Lid', 42, 10]], 'the group corner lands where it was dropped');
 });

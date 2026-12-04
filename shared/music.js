@@ -355,6 +355,9 @@ export function musicReport(levelId, resolution) {
   if (reason === 'explicit') return `Music: ${asset.name} (declared for ${levelId}).`;
   if (reason === 'map-lump') return `Music: ${asset.name} (named after the map).`;
   if (reason === 'classic') return `Music: ${asset.name} (classic ${levelId} track).`;
+  // A level that explicitly asks for silence has no asset to name: falling through to the
+  // placeholder line read `asset.name` and aborted the whole import with a TypeError.
+  if (reason === 'silent') return `Music: none. ${levelId} declares \`music = ""\`, so the level is silent.`;
   const tried = candidates.join(' / ');
   return `No music is declared for level ${levelId}: MAPINFO has no music entry, the map name is not `
     + `MAPxx/ExMy and none of ${tried} exists in this WAD, so the ${tracks} imported track(s) could not be `

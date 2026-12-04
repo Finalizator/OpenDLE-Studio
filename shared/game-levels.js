@@ -21,6 +21,15 @@ const sharedKeys = new Set(['version', 'title', 'gameId', 'gameVersion', 'assets
 export function applyLevelMusic(data, levelId, explicit, assets, warnings) {
   const resolution = resolveMusicAsset(assets, levelId, explicit);
   if (!resolution.asset) {
+    // `music = ""` asks for silence, and the level's own project already carries the track its
+    // single-map import resolved. Leaving that in place played the map's default under a level
+    // that asked for none, so the silence has to clear the inherited pair.
+    if (resolution.reason === 'silent') {
+      const environment = { ...(data.environment || {}) };
+      delete environment.music;
+      delete environment.musicAsset;
+      data.environment = environment;
+    }
     warnings?.add(musicReport(levelId, resolution));
     return data;
   }

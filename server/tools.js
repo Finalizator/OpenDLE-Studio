@@ -212,7 +212,7 @@ export function applyTool(project, name, args, context = {}) {
   const definition = toolDefinitions.find(tool => tool.name === name);
   if (!definition) throw new Error(`Unknown tool: ${name}`);
   const input = z.object(definition.shape).strict().parse(args);
-  let next = structuredClone(project);
+  let next = structuredClone(project), report = null;
   switch (name) {
     case 'project_get': return { project: next, changed: false };
     case 'addons_list': return { changed: false, addons: (next.addons || []).map(addon => ({
@@ -323,7 +323,7 @@ export function applyTool(project, name, args, context = {}) {
           if (value) actor.flags[flag] = true; else delete actor.flags[flag];
         }
       }
-      if (input.sounds) Object.assign(actor.sounds, input.sounds);
+      if (input.sounds) Object.assign(actor.sounds ||= {}, input.sounds);
       if (input.translation !== undefined) {
         // Specs are baked into sprite assets at import, so this edits the data the
         // next import (or a reimport) repaints from.
@@ -385,8 +385,9 @@ export function applyTool(project, name, args, context = {}) {
       const translated = weaponScriptRules(next, { sheetId: sheet.id, groupId: group?.id });
       const fresh = translated.events.filter(event => !owned.has(event.weaponActor));
       next.events.push(...fresh);
-      input.skipped = [...translated.skipped, ...translated.events.filter(event => owned.has(event.weaponActor))
-        .map(event => ({ name: event.weaponActor, reasons: ['already translated'] }))];
+      report = { translated: fresh.map(event => event.weaponActor), skipped: [
+        ...translated.skipped, ...translated.events.filter(event => owned.has(event.weaponActor))
+          .map(event => ({ name: event.weaponActor, reasons: ['already translated'] }))] };
       break;
     }
     case 'engine_add_wall_walk_demo': installWallWalkDemo(next); break;
@@ -424,7 +425,13 @@ export function applyTool(project, name, args, context = {}) {
         // silently re-point an existing player that was not asked to turn.
         if (!Object.hasOwn(args, 'angle')) delete move.angle;
         Object.assign(next.map.entities.find(entity => entity.type === 'player'), move);
-      } else next.map.entities.push({ id: newId('entity'), ...input });
+      } else {
+        const entity = { id: newId('entity'), ...input };
+        // A light object is only a light when it carries its light settings: the
+        // renderer skips an entity without them, and this tool has no light fields.
+        if (entity.type === 'light') entity.light = { color: '#ffbd72', intensity: 1, radius: 192 };
+        next.map.entities.push(entity);
+      }
       break;
     case 'map_update_wall': {
       const wall = next.map.walls.find(item => item.id === input.id);
@@ -489,7 +496,10 @@ export function applyTool(project, name, args, context = {}) {
         const changes = Object.fromEntries(['slope', 'length', 'facing', ...PROFILE_FIELDS]
           .filter(key => input[key] !== undefined).map(key => [key, input[key]]));
         normalizeRamp(entity, changes);
-        bindRampPath(next, entity, input.pathId, { profile: input.profile || entity.ramp.profile || 'ridge' });
+        // Rebinding snaps the ramp onto the path's first waypoint and drops the object
+        // offsets around it; editing the path it already uses must keep the placement.
+        if (entity.ramp.pathId !== input.pathId)
+          bindRampPath(next, entity, input.pathId, { profile: input.profile || entity.ramp.profile || 'ridge' });
         if (input.name) entity.name = input.name;
       } else addRamp(next, { ...input, length: input.length ?? 64 });
       break;
@@ -505,7 +515,7 @@ export function applyTool(project, name, args, context = {}) {
   validateProject(next);
   syncRampModels(next);
   validateProject(next);
-  return { project: next, changed: true };
+  return { project: next, changed: true, ...(report ? { report } : {}) };
 }
 
 export function jsonSchemaForTool(tool) {

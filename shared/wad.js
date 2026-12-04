@@ -274,7 +274,11 @@ export function mapInfoMusic(wad, mapName) {
     .map(lump => new TextDecoder('latin1').decode(new Uint8Array(wad.buffer, lump.start, lump.size)));
   if (!sources.length) return null;
   try {
-    return parseLevelRoutes(sources).get(String(mapName).toUpperCase())?.music || null;
+    const route = parseLevelRoutes(sources).get(String(mapName).toUpperCase());
+    // `music = ""` is a declaration — a level that asks for silence. Collapsing it to null with
+    // `||` made a single-map import treat it as "nothing declared" and resolve a placeholder
+    // track, so the map played music it explicitly did not ask for.
+    return route && Object.hasOwn(route, 'music') ? route.music : null;
   } catch {
     return null;
   }

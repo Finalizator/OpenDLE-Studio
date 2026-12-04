@@ -147,11 +147,20 @@ const properties = new Set(INSTANCE_PROPERTY_NAMES);
 const playerStats = new Set(PLAYER_STATS);
 export function expressionContext(project, event, state, dt = 0, { selection } = {}) {
   const entities = () => state?.entities || project.map.entities;
+  // A missile is not a map entity - `pickedInstances` says the same - so `for each projectile` makes
+  // the missile the rule's `$self`, and an expression naming `$self` has to be able to find it. The
+  // command side already resolves a missile owner; this is the same answer for a property read.
+  const instances = () => state?.projectiles?.length ? [...entities(), ...state.projectiles] : entities();
   function targets(id, picks = state?.picks) {
     if (id === '$self') {
-      const matches = event.ownerId ? entities().filter(e => e.id === event.ownerId) : entities().filter(e => e.type === event.forEachType);
-      if (!matches.length && (state || !event.forEachType)) throw new Error(`Expression references unknown object/context: ${id}`);
-      return matches;
+      // No owner and no for-each type means there is no object context at all: that is the authoring
+      // mistake validation refuses. A context that exists but whose instance is gone - removed
+      // earlier in this rule, or a missile in flight - answers nothing, so the actions after it
+      // still finish, exactly as `count` of a destroyed instance answers zero.
+      if (!event.ownerId && !event.forEachType) throw new Error(`Expression references unknown object/context: ${id}`);
+      return event.ownerId
+        ? instances().filter(e => e.id === event.ownerId)
+        : instances().filter(e => e.type === event.forEachType);
     }
     const byId = entities().filter(e => e.id === id);
     if (byId.length) return byId;
@@ -197,8 +206,14 @@ export function expressionContext(project, event, state, dt = 0, { selection } =
       if (kind === 'acsarray') return readAcsArray(state, args[0], Number(args[1]) || 0, Number(args[2]) || 0);
       // The live arrays when a game is running, the authored grid otherwise: the designer's preview
       // reads real values before Play has started.
-      if (kind === 'array') return readArrayCell(state?.arrays ?? project.arrays, args[0],
-        Number(args[1]) || 0, Number(args[2]) || 0);
+      if (kind === 'array') {
+        // A computed index has no value while the rule is being written, and `readArrayCell` refuses
+        // anything that is not a number. Coercing with `Number(value) || 0` read cell (0, 0) for a
+        // text or boolean index - a cell the rule never named - so the value is passed through and
+        // only a literal index is read at authoring time.
+        if (args.slice(1).some(value => value === undefined)) return 0;
+        return readArrayCell(state?.arrays ?? project.arrays, args[0], args[1], args[2]);
+      }
       if (kind === 'arrayrows' || kind === 'arraycolumns') {
         const shape = arrayShape(state?.arrays ?? project.arrays, args[0]);
         return kind === 'arrayrows' ? shape.rows : shape.columns;

@@ -103,6 +103,22 @@ function resizeNode(entity, origin, factors) {
   for (const key of ['sound', 'light']) if (origin[key]?.radius !== undefined) {
     entity[key] = { ...origin[key], radius: Math.min(8192, Math.max(1, origin[key].radius * factors.x)) };
   }
+  // A ramp is geometry built from its run and its width, so scaling has to change those numbers
+  // rather than an unused sprite scale: length runs along its facing (x), width across it (y), and
+  // a height drag keeps the slope by scaling the run. Uniform scale changes both.
+  if (origin.ramp) {
+    const ramp = { ...origin.ramp };
+    const uniform = factors.x === factors.y && factors.y === factors.z;
+    const along = uniform ? factors.x : factors.z !== 1 ? factors.z : factors.y !== 1 ? 1 : factors.x;
+    const across = uniform ? factors.x : factors.x !== 1 ? 1 : factors.y;
+    if (along !== 1) {
+      ramp.length = Math.min(65536, Math.max(8, Math.round((Number(origin.ramp.length) || 256) * along * 100) / 100));
+      if (Number.isFinite(origin.ramp.height)) ramp.height = Math.round(origin.ramp.height * along * 100) / 100;
+    }
+    if (across !== 1) ramp.width = Math.min(65536, Math.max(8, Math.round((Number(origin.ramp.width) || 256) * across * 100) / 100));
+    entity.ramp = ramp;
+    return;
+  }
   if (!component && !origin.modelAsset && !origin.sound && !origin.light
     && origin.type !== 'camera' && !['node3d', 'marker', 'camera'].includes(origin.nodeKind)) {
     entity.spriteScale = Math.min(16, Math.max(.05, (origin.spriteScale ?? 1) * factors.x));
@@ -141,7 +157,7 @@ export function transformSceneNodes(scene, baseline, id, mode, delta, grid = 0, 
     turn = multiplyQuaternion(modelOrientation(pose), [-q[0], -q[1], -q[2], q[3]]);
   }
   let factors = { x: delta.scale ?? 1, y: delta.scale ?? 1, z: delta.scale ?? 1 };
-  if (mode === 'scale' && delta.axis && sceneNodeDimensions(root)) factors = { x: 1, y: 1, z: 1, [delta.axis]: delta.scale ?? 1 };
+  if (mode === 'scale' && delta.axis && (root.ramp || sceneNodeDimensions(root))) factors = { x: 1, y: 1, z: 1, [delta.axis]: delta.scale ?? 1 };
   if (mode === 'form') {
     const dimensions = sceneNodeDimensions(root);
     if (!dimensions) throw new Error('Form needs a mesh, sprite plane, screen, panel, area or collider');
@@ -157,7 +173,11 @@ export function transformSceneNodes(scene, baseline, id, mode, delta, grid = 0, 
     factors = { x: 1, y: 1, z: 1, [delta.axis || 'x']: formed.size / dimensions[field] };
     const resized = structuredClone(root);
     resizeNode(resized, root, factors);
-    const nextHeight = sceneNodeDimensions(resized).height;
+    const resizedDimensions = sceneNodeDimensions(resized);
+    // A plane, screen or projector has no depth of its own: the gizmo still offers the face, but
+    // dragging it must not slide the node sideways as if it were resized.
+    if (!resizedDimensions || resizedDimensions[field] === dimensions[field]) return [...ids];
+    const nextHeight = resizedDimensions.height;
     shift.x = direction.x * formed.shift;
     shift.y = direction.y * formed.shift;
     shift.z = direction.z * formed.shift + (dimensions.height - nextHeight) / 2;

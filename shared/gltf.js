@@ -34,6 +34,105 @@ export function readModel(bytes, format) {
   return { json, binary };
 }
 
+/**
+ * The bytes of one glTF buffer.
+ *
+ * A GLB keeps its geometry in the binary chunk, but a `.gltf` carries it as a `data:` URI and may
+ * split a document over several buffers. A reader that assumes the single GLB chunk therefore
+ * reads nothing at all for an embedded `.gltf` — the collider, the terrain surface and the
+ * thumbnail all go through here so every model the importer accepts can be read back.
+ */
+export function modelBufferBytes(json, binary, index = 0) {
+  const buffer = json?.buffers?.[index];
+  if (!buffer) throw new Error(`Model buffer ${index} is missing`);
+  if (typeof buffer.uri === 'string') {
+    if (!buffer.uri.startsWith('data:')) throw new Error(`Model buffer ${index} is not embedded`);
+    return decodeDataURI(buffer.uri);
+  }
+  // Only the buffer without a URI may be the GLB chunk, and the GLB reader stores it as index 0.
+  if (index === 0 && binary) return binary;
+  throw new Error(`Model buffer ${index} has no data`);
+}
+
+const accessorTypes = {
+  5120: Int8Array, 5121: Uint8Array, 5122: Int16Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array,
+};
+function readComponent(view, offset, type) {
+  switch (type) {
+    case 5120: return view.getInt8(offset);
+    case 5121: return view.getUint8(offset);
+    case 5122: return view.getInt16(offset, true);
+    case 5123: return view.getUint16(offset, true);
+    case 5125: return view.getUint32(offset, true);
+    case 5126: return view.getFloat32(offset, true);
+    default: throw new Error(`Unsupported model component type ${type}`);
+  }
+}
+
+/** Scalar/vector accessor values, including interleaving, sparse overrides and normalization. */
+export function modelAccessor(json, binary, index, buffers = new Map()) {
+  const record = json.accessors?.[index];
+  if (!record) throw new Error(`Model accessor ${index} is missing`);
+  const components = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 }[record.type];
+  const Type = accessorTypes[record.componentType];
+  if (!components || !Type) throw new Error(`Model accessor ${index} has an unsupported type`);
+  const viewData = index => {
+    const view = json.bufferViews?.[index];
+    if (!view) throw new Error(`Model accessor references missing buffer view ${index}`);
+    const bufferIndex = view.buffer ?? 0;
+    if (!buffers.has(bufferIndex)) buffers.set(bufferIndex, modelBufferBytes(json, binary, bufferIndex));
+    const bytes = buffers.get(bufferIndex);
+    return { view, data: new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength) };
+  };
+  const values = new Type(record.count * components);
+  const elementSize = components * Type.BYTES_PER_ELEMENT;
+  if (record.bufferView !== undefined) {
+    const { view, data } = viewData(record.bufferView);
+    const start = (view.byteOffset || 0) + (record.byteOffset || 0);
+    const stride = view.byteStride || elementSize;
+    for (let element = 0; element < record.count; element++)
+      for (let component = 0; component < components; component++)
+        values[element * components + component] = readComponent(data,
+          start + element * stride + component * Type.BYTES_PER_ELEMENT, record.componentType);
+  }
+  if (record.sparse) {
+    const { count, indices, values: replacements } = record.sparse;
+    const source = viewData(indices.bufferView), replacement = viewData(replacements.bufferView);
+    const indexType = accessorTypes[indices.componentType];
+    if (![5121, 5123, 5125].includes(indices.componentType)) throw new Error('Invalid sparse model index type');
+    let previous = -1;
+    for (let element = 0; element < count; element++) {
+      const target = readComponent(source.data, (source.view.byteOffset || 0) + (indices.byteOffset || 0) +
+        element * indexType.BYTES_PER_ELEMENT, indices.componentType);
+      check(target > previous && target < record.count, 'Sparse model indices must increase within the accessor');
+      previous = target;
+      for (let component = 0; component < components; component++)
+        values[target * components + component] = readComponent(replacement.data,
+          (replacement.view.byteOffset || 0) + (replacements.byteOffset || 0) +
+          element * elementSize + component * Type.BYTES_PER_ELEMENT, record.componentType);
+    }
+  }
+  if (record.normalized) {
+    const maximum = { 5120: 127, 5121: 255, 5122: 32767, 5123: 65535 }[record.componentType];
+    check(maximum, 'Invalid normalized model component type');
+    return { values: Float32Array.from(values, value => Math.max(-1, value / maximum)), components, count: record.count };
+  }
+  return { values, components, count: record.count };
+}
+
+/** Expand each supported surface topology into the triangle list used by collision and thumbnails. */
+export function modelTriangleIndices(mode = 4, source) {
+  if (mode === 4) return source;
+  const triangles = [];
+  if (mode !== 5 && mode !== 6) return triangles;
+  for (let index = 2; index < source.length; index++) {
+    if (mode === 6) triangles.push(source[0], source[index - 1], source[index]);
+    else if (index % 2) triangles.push(source[index - 1], source[index - 2], source[index]);
+    else triangles.push(source[index - 2], source[index - 1], source[index]);
+  }
+  return triangles;
+}
+
 const unsupported = new Set(['KHR_draco_mesh_compression', 'EXT_meshopt_compression', 'KHR_texture_basisu']);
 const supported = new Set(['KHR_materials_unlit', 'KHR_texture_transform', 'KHR_materials_clearcoat',
   'KHR_materials_emissive_strength', 'KHR_materials_ior', 'KHR_materials_specular', 'KHR_materials_sheen',
@@ -63,8 +162,19 @@ export function validateModelDocument(json, binaryLength = 0) {
     for (const target of primitive.targets || []) for (const accessorIndex of Object.values(target || {}))
       check(Number.isInteger(accessorIndex) && json.accessors?.[accessorIndex], 'Model morph target references an invalid accessor');
   }
-  for (const texture of json.textures || []) if (texture.source !== undefined)
-    check(Number.isInteger(texture.source) && json.images?.[texture.source], 'Model texture references an invalid image');
+  for (const texture of json.textures || []) {
+    if (texture.source !== undefined)
+      check(Number.isInteger(texture.source) && json.images?.[texture.source], 'Model texture references an invalid image');
+    if (texture.sampler !== undefined)
+      check(Number.isInteger(texture.sampler) && json.samplers?.[texture.sampler], 'Model texture sampler is out of range');
+  }
+  for (const skin of json.skins || []) {
+    for (const joint of skin.joints || [])
+      check(Number.isInteger(joint) && json.nodes?.[joint], 'Model skin references an invalid node');
+    if (skin.inverseBindMatrices !== undefined)
+      check(Number.isInteger(skin.inverseBindMatrices) && json.accessors?.[skin.inverseBindMatrices],
+        'Model skin references an invalid accessor');
+  }
   let budget = 0;
   for (const [index, buffer] of (json.buffers || []).entries()) {
     check(Number.isSafeInteger(buffer.byteLength) && buffer.byteLength >= 0, 'Invalid model buffer size');
@@ -129,9 +239,20 @@ export function modelMetadata(json) {
   const names = new Set();
   return {
     animations: (json.animations || []).map((clip, index) => {
-      let name = clip.name || `animation_${index}`;
-      while (names.has(name)) name = `${name}_${index}`;
-      check(typeof name === 'string' && name.length <= 200, 'Animation clip name exceeds 200 characters');
+      // glTF puts no length on a clip name, while a project record is capped at 200 characters;
+      // the cap is the project's, so a legal name is shortened instead of failing the import.
+      // A taken name is re-suffixed with a counter that always advances: deriving the candidate
+      // from the previous candidate could regenerate the same taken name for ever.
+      let name = String(clip.name || `animation_${index}`).slice(0, 200);
+      if (names.has(name)) {
+        const base = name.slice(0, 190);
+        for (let suffix = index; ; suffix += 1) {
+          const tail = `_${suffix}`;
+          name = base.slice(0, 200 - tail.length) + tail;
+          if (!names.has(name)) break;
+        }
+      }
+      check(name.length <= 200, 'Animation clip name exceeds 200 characters');
       names.add(name); clip.name = name;
       return name;
     }),

@@ -46,6 +46,49 @@ function physics(t, p) {
   t.after(() => state.physics.dispose());
   return state;
 }
+
+function classicFloorProject(special, { floor = 64, neighbours = [0, 32] } = {}) {
+  const project = corridor();
+  project.events = project.events.filter(event => !event.id.startsWith('world_special_'));
+  Object.assign(project.map.sectors[1], { floorHeight: floor, ceilingHeight: 128, tag: 9 });
+  project.map.sectors[0].floorHeight = neighbours[0];
+  project.map.sectors[2].floorHeight = neighbours[1];
+  Object.assign(project.map.walls[1], { special, tag: 9 });
+  installWorldScripts(project, []);
+  validateProject(project);
+  return project;
+}
+
+for (const [special, expected] of [[45, 32], [70, 40]]) {
+  test(`classic floor-lower special ${special} stops at the highest neighbour${special === 70 ? ' plus eight' : ''}`, () => {
+    const project = classicFloorProject(special), state = createRuntime(project);
+    tick(project, state, 1, [], ['KeyE']);
+    tick(project, state, 100);
+    assert.equal(state.sectors[1].floorHeight, expected);
+  });
+}
+
+test('classic slow stairs move a quarter map unit per native tic', () => {
+  const project = classicFloorProject(7, { floor: 0, neighbours: [0, 0] }), state = createRuntime(project);
+  tick(project, state, 1, [], ['KeyE']);
+  tick(project, state, 8);
+  assert.equal(state.sectors[1].floorHeight, 2, 'ST_SLOW=2, SPEED=arg/8, at 35 tics/second');
+  tick(project, state, 24);
+  assert.equal(state.sectors[1].floorHeight, 8);
+});
+
+test('classic door hold time is 150 tics rather than four seconds', () => {
+  const project = corridor(), state = createRuntime(project);
+  validateProject(project);
+  tick(project, state, 1, [], ['KeyE']);
+  tick(project, state, 62);
+  assert.equal(state.sectors[1].ceilingHeight, 124);
+  tick(project, state, 145);
+  assert.equal(state.sectors[1].ceilingHeight, 124, 'door remains open until its native 150-tic wait expires');
+  tick(project, state, 10);
+  assert.ok(state.sectors[1].ceilingHeight < 124);
+});
+
 test('E uses a door within64 units; live collision opens and closes with the visible sector', t => {
   const p = corridor(), s = physics(t, p);
   tick(p, s, 20, ['KeyW']);
@@ -393,7 +436,8 @@ test('classic Doom specials keep Doom numbering and the newly performed ones run
   project.events = [];
   // A tagged room with a tag-19 lowering floor, a tag-97 teleport with a landing
   // marker, and a tag-25 crushing ceiling: Doom numbers, not Hexen ones.
-  assert.equal(specialName(19, 'classic'), 'W1 Floor Lower to Lowest');
+  assert.equal(specialName(19, 'classic'), 'W1 Floor Lower to Highest',
+    'GZDoom xlat/base.txt translates classic 19 to Floor_LowerToHighest');
   assert.equal(specialName(19), 'Thing_Stop', 'the Hexen table keeps its own meaning');
   assert.equal(classicSpecialSupported(19), true);
   assert.equal(classicSpecialSupported(48), false, 'Boom scrolling is not performed');

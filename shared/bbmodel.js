@@ -437,16 +437,21 @@ export function bbmodelToGltf(model, { scale = 1 / BBMODEL_UNITS_PER_METRE, samp
     const buckets = new Map();
     for (const faceName of FACE_ORDER) {
       const face = element.faces?.[faceName];
-      if (!face || face.texture === null || face.texture === undefined) continue;
-      const material = materialFor(face.texture);
-      if (material === null) continue;
+      // `texture: null` is the explicit blank face, but a cube can also have no texture at all
+      // (Blockbench writes nothing, or `false`): it is still drawn there, with a placeholder
+      // material, so those faces become geometry without a material instead of vanishing.
+      if (!face || face.texture === null) continue;
+      const textured = face.texture !== false && face.texture !== undefined;
+      const material = textured ? materialFor(face.texture) : null;
+      if (textured && material === null) continue;
+      const key = material ?? 'untextured';
       const [uvWidth, uvHeight] = uvSize(textureAt(face.texture));
       const rect = element.box_uv ? boxUvRect(faceName, bounds.size, uvOffset, element.mirror_uv) : vector4(face.uv);
       const uvs = faceUvCorners(rect, face.rotation, uvWidth, uvHeight);
       const corners = faceCorners(faceName, bounds.from, bounds.to);
       const normal = FACE_NORMALS[faceName];
-      if (!buckets.has(material)) buckets.set(material, { positions: [], normals: [], uvs: [], indices: [], count: 0 });
-      const bucket = buckets.get(material);
+      if (!buckets.has(key)) buckets.set(key, { positions: [], normals: [], uvs: [], indices: [], count: 0 });
+      const bucket = buckets.get(key);
       const base = bucket.count;
       for (const [index, corner] of corners.entries()) {
         bucket.positions.push((corner[0] - origin[0]) * unit, (corner[1] - origin[1]) * unit, (corner[2] - origin[2]) * unit);
@@ -465,7 +470,9 @@ export function bbmodelToGltf(model, { scale = 1 / BBMODEL_UNITS_PER_METRE, samp
           NORMAL: accessors.attribute(bucket.normals, 'VEC3'),
           TEXCOORD_0: accessors.attribute(bucket.uvs, 'VEC2'),
         },
-        indices: accessors.indices(bucket.indices), material, mode: 4,
+        indices: accessors.indices(bucket.indices),
+        ...(typeof material === 'number' ? { material } : {}),
+        mode: 4,
       });
     }
     meshes.push({ name: nameOf(element, meshes.length), primitives });
@@ -508,11 +515,25 @@ export function bbmodelToGltf(model, { scale = 1 / BBMODEL_UNITS_PER_METRE, samp
   if (!outlinerRoots.length) outlinerRoots = registerOutliner(model.outliner?.children);
   const childrenOf = uuid => outlinerChildren.get(uuid) ?? (Array.isArray(groups.get(uuid)?.children) ? groups.get(uuid).children : []);
 
+  // Marks a whole subtree as accounted for, so the leftovers pass below cannot re-add the
+  // children of something that was deliberately not exported.
+  function skipSubtree(uuid) {
+    for (const child of childrenOf(uuid)) {
+      const id = typeof child === 'string' ? child : child?.uuid;
+      if (!id || visited.has(id)) continue;
+      visited.add(id);
+      skipSubtree(id);
+    }
+  }
+
   function buildNode(uuid, parentOrigin) {
     if (!uuid || visited.has(uuid)) return null;
     visited.add(uuid);
     const group = groups.get(uuid), element = elements.get(uuid);
     if (group) {
+      // Blockbench's own exporters leave a group (and everything under it) out of the model when
+      // its outliner export toggle is off; the whole subtree has to go with it.
+      if (group.export === false) { skipSubtree(uuid); return null; }
       const origin = vector(group.origin);
       const index = addNode(group, parentOrigin, vector(group.rotation));
       const children = [];

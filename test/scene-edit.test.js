@@ -90,7 +90,7 @@ test('live drags measure sector and object changes from the drag baseline', () =
   }
   dragSelection(project, baseline, { kind: 'sector', id: sector.id, surface: 'floorHeight' }, 'move', { x: 0, y: 0, z: 0 }, 16);
   assert.equal(project.map.sectors[0].floorHeight, floor);
-  for (const turn of [30, 60, 90]) {
+  for (const turn of [30, 60, 90, 0]) {
     dragSelection(project, baseline, { kind: 'entity', id: entity.id }, 'rotate', { angle: turn }, 16);
     assert.equal(project.map.entities[1].angle, angle + turn);
   }
@@ -99,6 +99,32 @@ test('live drags measure sector and object changes from the drag baseline', () =
     assert.equal(project.map.entities[1].spriteScale, scale);
   }
   validateProject(project);
+});
+
+for (const mode of ['rotate', 'scale']) test(`ordinary layout multi-selections ${mode} as one set`, () => {
+  const project = createProject();
+  project.events = [];
+  const first = project.map.entities[1];
+  Object.assign(first, { x: 0, y: 0, angle: 0 });
+  first.physics = { body: 'dynamic', shape: 'box', width: 24, height: 40, depth: 24, radius: 12,
+    mass: 1, friction: .7, restitution: 0, sensor: false, lockRotation: true };
+  project.map.entities.push({ ...structuredClone(first), id: 'second', x: 64 });
+  validateProject(project);
+  const baseline = structuredClone(project);
+  const selection = { kind: 'entity', id: first.id, group: [first.id, 'second'] };
+  const delta = mode === 'rotate' ? { angle: 90 } : { scale: 2 };
+  for (const apply of ['drag', 'incremental']) {
+    const draft = structuredClone(project);
+    if (apply === 'drag') dragSelection(draft, baseline, selection, mode, delta, 0);
+    else transformSelection(draft, selection, mode, delta, 0);
+    const second = draft.map.entities.find(item => item.id === 'second');
+    assert.ok(Math.abs(second.x - (mode === 'rotate' ? 0 : 128)) < 1e-8, `${apply} carries the other selected object`);
+    assert.ok(Math.abs(second.y - (mode === 'rotate' ? 64 : 0)) < 1e-8);
+    if (mode === 'rotate') assert.equal(second.angle, 90);
+    else assert.equal(second.spriteScale, 2);
+    assert.deepEqual(second.physics, first.physics, 'ordinary visual transforms do not resize physical primitives');
+    validateProject(draft);
+  }
 });
 
 test('sector groups move by the primary surface offset without drifting or snapping relative heights', () => {
@@ -294,6 +320,9 @@ test('a multi-selection travels with the object that was dragged', () => {
   const baseSecond = liveBaseline.map.entities.find(entity => entity.id === second.id);
   assert.equal(moved.x - baseFirst.x, 48);
   assert.equal(follow.x - baseSecond.x, 48, 'the rest of the set travels exactly as far as the object in hand');
+  dragSelection(live, liveBaseline, { kind: 'entity', id: first.id, group: [first.id, second.id] },
+    'move', { x: 0, y: 0, z: 0 }, 16);
+  assert.equal(follow.x, baseSecond.x, 'returning the grabbed object to its origin restores the whole set');
   // Dragging alone still moves one object.
   const alone = structuredClone(project);
   dragSelection(project, alone, { kind: 'entity', id: second.id }, 'move', { x: 16, y: 0, z: 0 }, 16);

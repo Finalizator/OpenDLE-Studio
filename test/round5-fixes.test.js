@@ -142,9 +142,7 @@ test('monster attacks do Doom’s damage, not a profile written the other way ro
   assert.deepEqual(sample('A_VileAttack'), { low: 20, high: 20 });
 });
 
-test('a secret exit you walk through is a walk line, not a switch', () => {
-  // Doom's line 51 is W1 (crossed); only 11 is pressed. It was wired to `use`, so walking over a
-  // secret exit did nothing.
+test('classic secret exit switch 51 uses USE, as GZDoom xlat/base.txt specifies', () => {
   const project = createProject();
   project.events = [];
   installEngineScripts(project);
@@ -156,6 +154,6 @@ test('a secret exit you walk through is a walk line, not a switch', () => {
   project.map.entities = [{ ...project.map.entities[0], x: 0, y: 0, angle: 0 }];
   installWorldScripts(project, []);
   const rule = project.events.find(event => event.name.startsWith('Exit level'));
-  assert.equal(rule.condition.mode, 'cross');
+  assert.equal(rule.condition.mode, 'use');
   assert.equal(rule.actions[0].exit, 'secret');
 });

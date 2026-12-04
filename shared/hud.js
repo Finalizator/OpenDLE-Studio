@@ -475,10 +475,13 @@ export function installDefaultHUD(project) {
   };
   const bottom = { left: 0, right: 1, top: 1, bottom: 1 };
   add('Status bar', 'panel', { anchors: bottom, x: 0, y: -68, width: 0, height: 68, background: '#20262df5', z: 10 });
-  for (const [stat, x, label] of [['bullets', .18, 'AMMO'], ['health', .4, 'HEALTH'], ['armor', .62, 'ARMOR']]) {
+  // The ammo field counts what the weapon in hand fires, not the bullet reserve: `{bullets}` left it
+  // reading 50 while a shotgun was selected and frozen while that shotgun fired. `ammo` is the
+  // engine's own binding for the selected weapon, and it draws nothing for fist and chainsaw.
+  for (const [value, x, label] of [['{ammo}', .18, 'AMMO'], ['{health}%', .4, 'HEALTH'], ['{armor}%', .62, 'ARMOR']]) {
     const anchors = { left: x, right: x, top: 1, bottom: 1 };
     add(`${label} label`, 'text', { anchors, x: -65, y: -23, width: 130, height: 18, text: label, fontSize: 12, z: 11, color: '#b5bdc7' });
-    add(`${label} value`, 'text', { anchors, x: -65, y: -63, width: 130, height: 38, text: `{${stat}}${stat === 'bullets' ? '' : '%'}`, fontSize: 32, z: 11, color: '#ee7755' });
+    add(`${label} value`, 'text', { anchors, x: -65, y: -63, width: 130, height: 38, text: value, fontSize: 32, z: 11, color: '#ee7755' });
   }
   add('Health meter', 'bar', { anchors: bottom, x: 0, y: -71, width: 0, height: 3, binding: 'health', color: '#dc6549', background: '#101216', z: 11 });
   add('Engine label', 'text', { anchors: { left: .84, right: .84, top: 1, bottom: 1 }, x: -60, y: -56,
@@ -505,7 +508,11 @@ export function installDefaultHUD(project) {
   const rule = (name, condition, actions) => rules.push({ id: id(`hud_rule_${name}`), name, sheetId: sheet.id,
     enabled: true, once: false, condition, actions });
   rule('damage_feedback', { type: 'hudStatChanged', stat: 'health', direction: 'decreased' }, [{ type: 'playHUDAnimation', animationId: damage.id }]);
-  rule('shot_feedback', { type: 'hudStatChanged', stat: 'bullets', direction: 'decreased' }, [{ type: 'playHUDAnimation', animationId: shot.id }]);
+  // Every ammo kind the weapons spend, not only bullets: the shotgun, rocket launcher, plasma gun
+  // and BFG fired without a crosshair pulse because the feedback watched `bullets` alone.
+  for (const ammo of ['bullets', 'shells', 'rockets', 'cells'])
+    rule(`shot_feedback_${ammo}`, { type: 'hudStatChanged', stat: ammo, direction: 'decreased' },
+      [{ type: 'playHUDAnimation', animationId: shot.id }]);
   rule('cursor', { type: 'keyPressed', key: 'Tab' }, [{ type: 'setHUDCursor', mode: 'toggle' }]);
   rule('resume', { type: 'hudClicked', elementId: resume.id }, [{ type: 'setHUDCursor', mode: 'game' }]);
   project.events.unshift(...rules);

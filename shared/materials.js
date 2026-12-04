@@ -158,9 +158,10 @@ export function surfaceMaterial(project, surface) {
   return materialById(project, surface.material || surface.material_middle || null);
 }
 
-/** Drops a material and every assignment that named it. */
+/** Drops a material, every assignment that named it, and the editor copies it generated. */
 export function removeMaterial(project, materialId) {
-  project.materials = (project.materials || []).filter(material => material.id !== materialId);
+  const material = materialById(project, materialId);
+  project.materials = (project.materials || []).filter(item => item.id !== materialId);
   for (const brush of project.map.brushes || []) {
     for (const face of brush.faces || []) if (face.material === materialId) delete face.material;
   }
@@ -170,4 +171,39 @@ export function removeMaterial(project, materialId) {
       if (wall.left?.[key] === materialId) delete wall.left[key];
     }
   }
+  dropPreviews(project, material);
+}
+
+/**
+ * Takes back the preview images a deleted material made for the editor.
+ *
+ * A preview is the material's own cheap copy, never a map the project draws with, so it goes with
+ * the material — the panel replaces these assets in place to stop them accumulating, and nothing
+ * else in the editor can delete an asset at all, which is what made them permanent once orphaned.
+ * An id something else still names — a wall the creator painted with a preview copy, another
+ * material's channel — is not the deleted material's to take away.
+ */
+function dropPreviews(project, material) {
+  const generated = new Set(Object.values(material?.preview?.channels || {}));
+  if (!generated.size) return;
+  const kept = referencedIds(project, generated);
+  project.assets = (project.assets || []).filter(asset => !generated.has(asset.id) || kept.has(asset.id));
+}
+
+/** Which of these ids any part of the project still names, walked because an id can live anywhere. */
+function referencedIds(project, ids) {
+  const found = new Set();
+  const seen = new WeakSet();
+  const visit = value => {
+    if (typeof value === 'string') { if (ids.has(value)) found.add(value); return; }
+    if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value)) return;
+    if (seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) { for (const item of value) visit(item); return; }
+    for (const key of Object.keys(value)) visit(value[key]);
+  };
+  // The asset table is where the ids are *defined*, not where they are drawn: its records name
+  // themselves and nothing else.
+  for (const [key, value] of Object.entries(project)) if (key !== 'assets') visit(value);
+  return found;
 }
