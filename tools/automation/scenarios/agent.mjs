@@ -44,11 +44,23 @@ export async function run({ page }) {
   check('it names the MCP endpoint and the tools it shares with Copilot',
     /\/mcp · \d+ tools shared with Copilot/.test(opened.mcp || ''), opened.mcp);
   check('it opens idle with a composer and an explanation', opened.state === 'idle' && opened.composer
-    && /undoable step/.test(opened.notice || ''), opened);
+    && /undoable step|no \.env edit or restart/.test(opened.notice || ''), opened);
 
-  // 0. The gear: the key and model can be set here, without editing .env or restarting.
-  await page.evaluate(`document.querySelector('.agent-window .agent-gear').click()`);
+  // 0. Settings are reachable from the window itself, visibly: a labelled button, not a glyph.
+  const entry = await page.evaluate(`(() => {
+    const button = document.querySelector('.agent-window .agent-gear');
+    const rect = button.getBoundingClientRect();
+    return { text: button.textContent, width: Math.round(rect.width), height: Math.round(rect.height),
+      border: getComputedStyle(button).borderTopWidth, setup: document.querySelector('.agent-setup')?.textContent };
+  })()`);
+  check('the header has a labelled Settings button, not a bare icon',
+    /Settings/.test(entry.text) && entry.width >= 50 && entry.height >= 14 && entry.border === '1px', entry);
+  check('an unconfigured window offers a way to set the key up', entry.setup === 'Set up DeepSeek', entry);
+
+  await page.evaluate(`document.querySelector('.agent-window .agent-setup').click()`);
   await page.waitFor(`!document.querySelector('.agent-settings').hidden`, { timeout: 10000, label: 'the settings panel' });
+  check('that button opens the settings panel',
+    await page.evaluate(`document.querySelector('.agent-gear').getAttribute('aria-expanded') === 'true'`));
   const panel = await page.evaluate(`(() => {
     const box = document.querySelector('.agent-settings');
     return { model: box.querySelector('.agent-model-input').value, suggestions: [...box.querySelectorAll('#agent-models option')].map(o => o.value),

@@ -6368,8 +6368,8 @@ describe the engine differently. `server/agent.js` holds the loop: one provider
 deadline, a ten-round tool limit, and a tool failure returned to the model instead
 of ending the turn.
 
-The gear in the window's header sets the provider for every AI path, without editing
-`.env` or restarting:
+The **⚙ Settings** button in the window's header — and the *Set up DeepSeek* action on the
+first-run notice — sets the provider for every AI path, without editing `.env` or restarting:
 
 - `GET /api/ai/settings` reports `configured`, `model`, `source` (`saved`,
   `environment` or `none`), `keyHint` (the last four characters) and the suggested

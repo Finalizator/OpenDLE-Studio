@@ -183,14 +183,16 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
     settingsStatus.classList.toggle('error', !configured);
   };
 
-  const openSettings = async () => {
+  const showSettings = async open => {
     if (!settingsBox) return;
-    settingsBox.hidden = !settingsBox.hidden;
-    if (settingsBox.hidden) return;
+    settingsBox.hidden = !open;
+    panel?.querySelector('.agent-gear')?.setAttribute('aria-expanded', String(open));
+    if (!open) return;
     try { renderSettings(await api('/api/ai/settings')); }
     catch (error) { settingsStatus.textContent = describeError(error); }
     settingsKey.focus();
   };
+  const openSettings = () => showSettings(settingsBox ? settingsBox.hidden : false);
 
   const saveSettings = async () => {
     settingsSave.disabled = true;
@@ -281,10 +283,12 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
     const head = node('header', 'agent-head');
     const dot = node('span', 'agent-dot');
     badge = node('span', 'agent-badge', 'Ready');
-    const gear = node('button', 'agent-gear', '⚙');
+    // A labelled button, not a bare glyph: an icon the author does not recognise is a setting
+    // nobody finds. It sits next to the title so a narrow window cannot push it out of reach.
+    const gear = node('button', 'agent-gear', '⚙ Settings');
     gear.type = 'button';
     gear.title = 'DeepSeek API key and model';
-    gear.setAttribute('aria-label', 'Account and model settings');
+    gear.setAttribute('aria-expanded', 'false');
     gear.addEventListener('click', () => { openSettings(); });
     const close = node('button', 'agent-close', '×');
     close.type = 'button';
@@ -292,7 +296,7 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
     close.setAttribute('aria-label', 'Close the Agent');
     close.addEventListener('click', () => destroy());
     headerModel = node('span', 'agent-model', `${info.model}`);
-    head.append(dot, node('strong', 'agent-title', 'Agent'), headerModel, badge, gear, close);
+    head.append(dot, node('strong', 'agent-title', 'Agent'), gear, headerModel, badge, close);
     head.addEventListener('pointerdown', event => {
       if (event.target.closest('button')) return;
       const rect = panel.getBoundingClientRect();
@@ -350,10 +354,16 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
 
   const greet = info => {
     if (!info.configured && info.settings) renderSettings(info.settings);
-    const how = info.configured
-      ? `DeepSeek is configured (${info.model}). `
-      : 'DeepSeek is not configured: set DEEPSEEK_API_KEY in the local .env and restart the server. ';
-    notice(`${how}Ask for a change and it is applied as one undoable step. The same ${info.tools.length} tools are published over MCP, so Copilot can drive this studio too.`, 'info');
+    const line = info.configured
+      ? `DeepSeek is configured (${info.model}). Ask for a change and it is applied as one undoable step.`
+      : 'No DeepSeek key yet. Set one up in this window — no .env edit or restart.';
+    const row = notice(`${line} The same ${info.tools.length} tools are published over MCP, so Copilot can drive this studio too.`, 'info');
+    if (!info.configured) {
+      const setup = node('button', 'primary agent-setup', 'Set up DeepSeek');
+      setup.type = 'button';
+      setup.addEventListener('click', () => { showSettings(true); });
+      row.append(setup);
+    }
   };
 
   const open = async () => {
