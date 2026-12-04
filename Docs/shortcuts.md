@@ -141,6 +141,18 @@ appropriate single selection.
 | Left / Right | Collapse / expand a branch, or move to the parent / first child. |
 | Home / End | Select the first / last tree row. |
 
+## Agent window
+
+**Menu → Agent** opens the chat; closing it discards the conversation. The
+composer keeps the usual field behaviour.
+
+| Context | Shortcut | Action |
+| --- | --- | --- |
+| Agent composer | Enter | Send the message. |
+| Agent composer | Shift+Enter | Add a line without sending. |
+| Agent transcript | Stop | Cancel the running turn; nothing from it is applied. |
+| Agent changes | Undo | Revert the turn's edits as one step. |
+
 ## Timeline, scripts and other controls
 
 | Context | Shortcut | Action |

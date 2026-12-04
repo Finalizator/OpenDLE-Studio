@@ -86,8 +86,10 @@ assets, so there is no separate build between editing and testing.*
   window in degrees, layered pictures with blends, drift and animation, saved
   presets a rule can switch to, and panoramas in PNG, JPEG, TGA, DDS, HDR, EXR or
   TIFF — including `.dds` cubemaps.
-- **AI-ready tools:** MCP integration and optional DeepSeek-assisted edits,
-  with drafts reviewed before applying.
+- **AI-ready tools:** the **Agent** chat in the Menu builds and fixes the project
+  through DeepSeek using every engine tool, applying each turn as one undoable step;
+  the same tools are published over MCP, so Copilot or another MCP client can drive
+  the studio too. The one-shot DeepSeek panel still reviews a draft before applying.
 - **Extend your workflow:** install project addons or add drop-in scriptlet
   generators, and edit any texture, flat, sprite or sky in
   [PixiEditor](Docs/pixieditor.md). See [extensions](Docs/extensions.md) and

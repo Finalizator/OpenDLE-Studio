@@ -996,3 +996,50 @@ dialog.shader-look input[type="range"] { width: 100%; accent-color: var(--accent
 dialog.shader-look p { margin: 10px 0 0; font-size: 11px; line-height: 1.45; }
 dialog.shader-look button { width: 100%; margin-top: 8px; }
 dialog.shader-look .shader-look-close { background: var(--raised); border-color: var(--border); }
+
+/* ---------------------------------------------------------------------------------------------
+   Agent window
+   A chat that is created from the Menu and destroyed when closed. It floats over the editor
+   rather than taking a tab, so a conversation never costs workspace when it is not open.
+   --------------------------------------------------------------------------------------------- */
+.agent-window { position: fixed; right: 18px; bottom: 18px; z-index: 60; width: min(420px, 92vw);
+  height: min(560px, 78dvh); display: flex; flex-direction: column; background: var(--panel);
+  border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 18px 48px #000000a6; overflow: hidden; }
+.agent-head { display: flex; align-items: center; gap: 7px; padding: 7px 9px; background: var(--raised);
+  border-bottom: 1px solid var(--border); cursor: move; touch-action: none; user-select: none; }
+.agent-dot { width: 7px; height: 7px; border-radius: 50%; background: #7fc08a; flex-shrink: 0; }
+.agent-window[data-state=busy] .agent-dot { background: var(--accent); }
+.agent-title { font-size: 11px; }
+.agent-model { color: var(--muted); font-size: 10px; margin-left: auto; }
+.agent-badge { font-size: 9px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border);
+  color: var(--muted); background: var(--panel); }
+.agent-badge.busy { color: #2b2416; background: var(--accent); border-color: var(--accent); }
+.agent-close { border: 0; background: none; color: var(--muted); font-size: 15px; line-height: 1; padding: 0 3px; }
+.agent-close:hover { color: var(--text); }
+.agent-mcp { display: flex; align-items: center; gap: 8px; padding: 5px 9px; border-bottom: 1px solid var(--border);
+  background: #3d3d3d; }
+.agent-mcp-text { color: var(--muted); font-size: 9.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-copy { margin-left: auto; font-size: 9.5px; flex-shrink: 0; }
+.agent-log { flex: 1; overflow: auto; padding: 10px; display: flex; flex-direction: column; gap: 7px; }
+.agent-row { display: flex; }
+.agent-user { justify-content: flex-end; }
+.agent-bubble { max-width: 88%; padding: 6px 9px; border-radius: 8px; white-space: pre-wrap;
+  overflow-wrap: anywhere; line-height: 1.5; background: var(--raised); }
+.agent-user .agent-bubble { background: var(--accent); color: #2b2416; }
+.agent-assistant .agent-bubble { background: #3f3f3f; border: 1px solid var(--border); }
+.agent-notice { font-size: 10px; padding: 5px 8px; border-radius: 6px; background: #3d3d3d;
+  border: 1px solid var(--border); color: var(--muted); line-height: 1.5; }
+.agent-error { border-color: #8b4a4a; color: #ffc9c9; background: #4a3333; }
+.agent-tools { display: flex; flex-wrap: wrap; gap: 4px; }
+.agent-chip { font-family: monospace; font-size: 9.5px; padding: 1px 6px; border-radius: 999px;
+  border: 1px solid var(--border); background: #3a3a3a; color: var(--muted); }
+.agent-chip-error { border-color: #8b4a4a; color: #ffc9c9; }
+.agent-changes { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 6px;
+  border: 1px solid var(--border); background: #3d3d3d; font-size: 10px; }
+.agent-changes-text { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-changes button { margin-left: auto; }
+.agent-changes button + button { margin-left: 0; }
+.agent-compose { border-top: 1px solid var(--border); padding: 8px; background: #3d3d3d; }
+.agent-input { width: 100%; resize: vertical; min-height: 44px; max-height: 140px; font: inherit; }
+.agent-actions { display: flex; align-items: center; gap: 7px; margin-top: 6px; }
+.agent-hint { color: var(--muted); font-size: 9px; margin-left: auto; }

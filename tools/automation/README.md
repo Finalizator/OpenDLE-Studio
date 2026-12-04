@@ -7,6 +7,7 @@ few numbers, which is what keeps a long automation session cheap for this machin
 ```sh
 npm run automation:brushes     # draw, move (Top + Front), grip-resize, 3D move, 3D face drag
 npm run automation:menus       # the right-click menu carries the brush commands
+npm run automation:agent       # the Agent window: open, apply, undo, stop, destroy
 npm run automation:maps        # a Quake .map as a new project, and as a layout beside the open one
 npm run automation:game        # builds a bundled export and drives the real player window
 node tools/automation/run.mjs brushes --port 3000

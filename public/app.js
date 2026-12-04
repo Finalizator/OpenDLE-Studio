@@ -51,6 +51,7 @@ import { createScriptletRegistry } from '/shared/scriptlets.js';
 import { createHUDEditor } from './hud-editor.js';
 import { createHUDView } from './hud-view.js';
 import { WEAPONS } from '/shared/player-state.js';
+import { createAgentWindow } from './agent.js';
 import { readServiceResponse } from './service-response.js';
 import { requestWithSession } from './service-session.js';
 import { createAudioPlayer } from './audio.js';
@@ -3490,6 +3491,21 @@ function renderEngineTweaks() {
 // same server rather than a folder to find. It has a button of its own in the Menu, one in the
 // header so it is never hidden, and F1 — the shortcut every editor uses.
 const openEngineDocs = () => { window.open('/docs/', '_blank', 'noopener'); };
+/**
+ * The Agent window is created on demand and destroyed when closed: its transcript, its server
+ * conversation and any in-flight request live only as long as the window does.
+ */
+const agentWindow = createAgentWindow({
+  api,
+  save: () => savePendingProject(),
+  apply: (next, message) => replaceDocument(next, message),
+  undo: () => { const button = $('undo'); if (!button.disabled) button.click(); },
+  editVersion: () => editVersion,
+  revision: () => revision,
+  document: () => project,
+  status,
+});
+$('menu-agent').addEventListener('click', () => guard(() => agentWindow.toggle())());
 $('engine-docs').addEventListener('click', openEngineDocs);
 $('engine-docs-header').addEventListener('click', openEngineDocs);
 $('engine-tweaks-reset').addEventListener('click', guard(() => {

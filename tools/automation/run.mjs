@@ -28,6 +28,7 @@ const scenarios = {
   'sector-selection': () => import('./scenarios/sector-selection.mjs'),
   'wall-opening': () => import('./scenarios/wall-opening.mjs'),
   menus: () => import('./scenarios/menus.mjs'),
+  agent: () => import('./scenarios/agent.mjs'),
   invisible: () => import('./scenarios/invisible.mjs'),
   skybox: () => import('./scenarios/skybox.mjs'),
   water: () => import('./scenarios/water.mjs'),

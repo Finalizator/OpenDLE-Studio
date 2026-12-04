@@ -6347,6 +6347,27 @@ For example, an `events_add_rule` call can attach a proximity + E-key event:
 
 Use an existing non-player entity's ID as `ownerId`. Omit it for a scene rule.
 
+### The Agent window
+
+**Menu → Agent** opens a chat that works on the open document. It is created when
+opened and destroyed when closed: the transcript, the server-side conversation and
+any in-flight request go with it, and a closed conversation answers HTTP 404.
+
+- `POST /api/agent` opens a conversation (at most four at once) and returns the
+  DeepSeek model, the MCP endpoint, and the tool names it shares with Copilot.
+- `POST /api/agent/<id>` runs one turn. A document small enough to send travels
+  with the message, so unsaved edits are what the chat sees; a campaign too large
+  to send falls back to the saved project and then requires a current `revision`
+  (409 otherwise). The reply carries the edited project, which the studio applies
+  as one undoable change — the server never saves it.
+- `DELETE /api/agent/<id>` destroys the conversation.
+
+A turn uses the same `applyTool` operations as MCP and the reviewed DeepSeek panel,
+including a shared system prompt (`assistantSystemPrompt`) so the three paths cannot
+describe the engine differently. `server/agent.js` holds the loop: one provider
+deadline, a ten-round tool limit, and a tool failure returned to the model instead
+of ending the turn.
+
 ## Architecture
 
 - `shared/project.js`: versioned project model, validation and editing helpers.

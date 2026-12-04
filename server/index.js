@@ -10,6 +10,7 @@ import { validateProject } from '../shared/project.js';
 import { LIMITS } from '../shared/limits.js';
 import { applyTool, toolDefinitions } from './tools.js';
 import { proposeChanges } from './deepseek.js';
+import { runAgentTurn } from './agent.js';
 import { importWad } from './import.js';
 import { readWad } from '../shared/wad.js';
 import { openLocalBrowser } from './browser.js';
@@ -567,6 +568,80 @@ export function createApp({
       res.json({ ...result, revision: snapshot.revision });
     } finally {
       aiBusy = false;
+    }
+  });
+  // The Agent window: a chat that keeps its own transcript, so the conversation can be destroyed
+  // when the window closes instead of lingering in the server's memory.
+  const agentSessions = new Map();
+  const AGENT_SESSIONS = 4;
+  // A closed window deletes its conversation, but a browser tab can also die without saying so.
+  // Pruning and, at the limit, giving up the oldest idle conversation keeps a forgotten window from
+  // using up the studio's chat slots for ever.
+  const AGENT_SESSION_TTL = 6 * 60 * 60 * 1000;
+  const pruneAgentSessions = () => {
+    const now = Date.now();
+    for (const [id, session] of agentSessions) {
+      if (!session.busy && now - session.lastUsed > AGENT_SESSION_TTL) agentSessions.delete(id);
+    }
+  };
+  const agentInfo = req => ({
+    configured: Boolean(apiKey), model,
+    // The same endpoint a Copilot/VS Code MCP host points at; the token is the one this page
+    // already uses for every request, so nothing new is exposed by copying it.
+    mcp: { url: `${req.protocol}://${req.get('host')}/mcp`, token },
+    tools: toolDefinitions.map(tool => tool.name),
+  });
+  app.post('/api/agent', (req, res) => {
+    pruneAgentSessions();
+    if (agentSessions.size >= AGENT_SESSIONS) {
+      const idle = [...agentSessions].filter(([, session]) => !session.busy).sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0];
+      if (!idle) return res.status(429).json({ error: `${AGENT_SESSIONS} Agent conversations are open and all are working; close one` });
+      agentSessions.delete(idle[0]);
+    }
+    const id = randomBytes(16).toString('hex');
+    agentSessions.set(id, { history: [], busy: false, createdAt: Date.now(), lastUsed: Date.now() });
+    res.set('Cache-Control', 'no-store').json({ sessionId: id, ...agentInfo(req) });
+  });
+  app.delete('/api/agent/:id', (req, res) => {
+    const existed = agentSessions.delete(req.params.id);
+    res.json({ closed: existed });
+  });
+  app.post('/api/agent/:id', async (req, res) => {
+    const session = agentSessions.get(req.params.id);
+    if (!session) return res.status(404).json({ error: 'This Agent conversation was closed' });
+    if (session.busy) return res.status(429).json({ error: 'The Agent is still answering the previous message' });
+    const snapshot = store.snapshot();
+    // A chat works on the document in front of the author, unsaved edits included, so a project
+    // small enough to send is used as it stands. A campaign too large to send falls back to the
+    // saved project, and then the save has to be current: the reply describes a document the
+    // author is not looking at otherwise.
+    let project = snapshot.project;
+    if (req.body?.project !== undefined) {
+      try { validateProject(req.body.project); }
+      catch (error) { return res.status(400).json({ error: `The project sent with the message is not valid: ${error.message}` }); }
+      project = req.body.project;
+    } else if (req.body?.revision !== undefined && req.body.revision !== snapshot.revision) {
+      return res.status(409).json({ error: 'Save your project before asking the Agent to change it' });
+    }
+    session.busy = true;
+    session.lastUsed = Date.now();
+    const detached = new AbortController();
+    const stopWhenGone = () => { if (!res.writableEnded) detached.abort(); };
+    res.on('close', stopWhenGone);
+    try {
+      const result = await runAgentTurn({
+        history: session.history, project,
+        prompt: req.body?.prompt, apiKey, model, fetchImpl, signal: detached.signal,
+      });
+      session.history.push({ role: 'user', content: String(req.body.prompt) },
+        { role: 'assistant', content: result.reply });
+      res.json({ ...result, revision: snapshot.revision });
+    } catch (error) {
+      // A closed window has nobody to answer; anything else is reported to the chat.
+      if (!res.destroyed) res.status(error.status >= 400 && error.status < 600 ? error.status : 502).json({ error: error.message });
+    } finally {
+      res.off('close', stopWhenGone);
+      session.busy = false;
     }
   });
   app.post('/mcp', async (req, res) => {
