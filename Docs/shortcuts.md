@@ -61,7 +61,8 @@ The mode digits require a brush or component selection and the layout tab.
 Face, edge and corner modes preserve corresponding component selections when
 possible. In 3D, selected corners and edges have axis arrows; edge mode draws
 and picks edges through geometry. Surface meshes and solid brushes have
-different operation limits; see the [brush overview](../README.md#create-without-starting-from-code).
+different operation limits; see [world editing](./world-editing.md) for the tools and
+their limits.
 Escape closes the extrusion amend controls; undo reverses the extrusion.
 
 ### Cutting and knife tools

@@ -46,75 +46,12 @@ assets, so there is no separate build between editing and testing.*
 
 ## Create without starting from code
 
-For keyboard and mouse controls by editor context, see the
-[shortcut reference](./Docs/shortcuts.md).
-
-- **Visual world editing:** build and edit sectors, rooms, materials, lighting
-  and objects in 2D and 3D. In the 3D Cut tool, choose **Draw wall shape**,
-  click an outline on a Doom wall and press Enter or click the first corner to
-  select it. Delete the selected shape to open the wall, or enter a depth and
-  choose **Extrude selected wall shape** to create a perpendicular passage.
-  Extrusion ends at the requested depth as a capped tunnel, or connects to a
-  parallel room wall there; obstructed or overlapping paths are rejected.
-  Arbitrary-shaped tunnels cannot connect across multiple far-wall segments.
-  Selecting a wall outlines its remaining surface around openings; a portal's
-  upper or lower band is highlighted where clicked.
-  Alt bypasses grid snapping. Ctrl/Cmd-click or Shift-click brushes and faces to
-  toggle them in a selection; Ctrl/Cmd-drag draws a 2D or 3D selection box, and
-  Shift-drag or Ctrl/Cmd+Shift-drag adds to the selection. The box previews
-  its selection while dragging; Escape restores the previous selection. The 2D
-  box intersects projected brush faces; the 3D box uses projected bounds. Face,
-  edge and corner boxes affect only the selected brushes. In Edge mode (4) and
-  Corner mode (3), Ctrl/Cmd-click, Shift-click or a marquee selects components
-  for group movement in 2D, 3D or the inspector. Clicking a brush face picks
-  its nearest edge or corner. Switching between faces, edges and corners
-  preserves corresponding selections where possible.
-  Ctrl/Cmd+A toggles all brushes or all faces, edges or corners of the selected brushes;
-  Ctrl/Cmd+I inverts that selection. Drag or push selected faces together
-  along their respective normals. Escape cancels a 2D drag before it is
-  committed. In Face mode, Shift+E extrudes selected faces outward by a
-  specified distance as new convex brushes; their caps remain selected. The
-  extrusion controls amend distance, direction and even extend live as one
-  undo step. Directions must point outward from every selected face. Undo
-  restores the geometry and selection together. Brushes start as convex solids.
-  Deleting faces, edges or corners converts them to editable surface meshes:
-  deleting an edge removes its adjacent faces, and deleting a corner removes
-  it from each face. Open boundaries remain open in rendering and collision.
-  Selected edges and corners have 3D axis arrows for constrained movement;
-  Alt bypasses grid snapping. Edge mode draws the edited brushes' edges through
-  other geometry so occluded edges can be picked. Numeric coordinates in the
-  inspector allow precise positioning. **Hollow** replaces a convex brush with
-  separate convex wall brushes, selected together so they can be moved as a
-  group; individual walls can then be edited separately.
-  Face mode offers **Inset selected faces** (Shift+I); Edge mode offers
-  **Loop cut** (Shift+R). The inset and loop offset controls update live in
-  one undo step. Loop cuts follow triangle and quad strips; inset requires
-  planar convex faces. To cut a planar face, select it and choose **Mesh knife**:
-  in 3D, click free points or snap to its corners and edges, then press Enter.
-  Open paths can end inside the face, triangulating it around the cut. Clicking
-  the first point closes an interior loop, whose new face can be deleted to make a window. Paths can
-  cross adjacent faces when a point is placed on each shared edge or corner.
-  Shift snaps edge points to quarters or the face center; Ctrl/Cmd snaps free
-  points to the assigned texture's pixel grid. Escape cancels, Backspace removes
-  the last point, and switching tools applies a valid path. Each cut is one undo
-  step. Paths must visit each planar face at most once. Alternatively,
-  split a face between two selected non-adjacent corners or edge midpoints.
-  Select at least three planar corners and use **Create face** (Shift+F) to
-  close a boundary; three corners of an existing quad split it instead.
-  **Invert selected faces** reverses their normals while preserving texture
-  placement.
-  Surface meshes can be concave and edited in 2D and 3D, but solid clipping,
-  hollowing, CSG and water volumes still require convex brushes.
-  Before conversion, partial edge and corner edits are limited to 40 corners
-  per brush and are refused if they would merge corners, put one inside the
-  solid, remove a selected edge, or exceed 64 faces.
-  The brush inspector and context menu offer **Knife: split with a line**:
-  click two points in a 2D view, then press Enter to split the solid into two
-  brushes, or Escape to cancel. Points follow the grid (Alt bypasses snapping).
-  This solid-plane knife is separate from the selected-component mesh knife.
-  Ctrl/Cmd-click or Shift-click sector surfaces to select several; their floor
-  or ceiling heights move together in 3D and in the inspector, retaining their
-  relative heights. Other sector properties edit only the primary sector.
+- **Visual world editing:** build and edit sectors, rooms, materials, lighting and
+  objects in 2D and 3D with grid snapping or exact inspector values. Hollow a room,
+  extrude, inset and loop-cut faces, break a brush into editable surface meshes, and
+  open or tunnel through Doom walls with the 3D cut tool. The
+  [world editing guide](Docs/world-editing.md) covers the tools, their limits and the
+  pointer behaviour; the [shortcut reference](Docs/shortcuts.md) lists every binding.
 - **Editable gameplay:** attach visual events to objects, use local variables,
   expressions and named signals, and customize imported gameplay. Game-wide and object-local
   scripts are separate authoring scopes; see
@@ -220,6 +157,10 @@ guides with a readable layout, plus an auto-generated **module reference** — e
 `shared/`, `server/` and `public/` with each export's doc comment — and the **event catalogue**,
 every condition and action with its fields, read from the engine itself.
 
+- [World editing](Docs/world-editing.md): selection, brushes, hollowing, face tools,
+  surface meshes and Doom wall openings and tunnels.
+- [Shortcut reference](Docs/shortcuts.md): every keyboard and pointer binding, by
+  editor context.
 - [Node editor, terminals and doors](Docs/node-editor.md): viewport controls,
   reusable node import/export, local variables, signals and a step-by-step code lock.
 - [Visual scripting reference](Docs/visual-scripting.md): event scopes, phases,
