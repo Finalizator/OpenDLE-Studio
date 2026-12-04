@@ -1,0 +1,10 @@
+{
+  "name": "player-walk-monsters",
+  "iwad": "Projects/Doom2.wad",
+  "map": "MAP01",
+  "skill": 3,
+  "demo": "walk",
+  "tics": 120,
+  "action": "idle",
+  "watch": "ZombieMan"
+}

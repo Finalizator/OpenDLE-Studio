@@ -53,14 +53,11 @@ test('a distant monster fires about a fifth of its chase tics, not all of them',
   const frames = 4000;
   let missiles = 0;
   for (let frame = 0; frame < frames; frame++) {
-    const entity = { ...state.entities[0], id: 'm', actorName: 'DoomImp', actorId: 'actor_doomimp', health: 60,
-      x: state.player.x + 600, y: state.player.y, angle: 180, z: 0, actorState: undefined,
-      states: { frames: [
-        { kind: 'frame', label: 'See', sprite: 'TROO', letter: 'A', duration: 4, actions: [] },
-        { kind: 'frame', label: 'Missile', sprite: 'TROO', letter: 'B', duration: 4, actions: [] }],
-      labels: { See: 0, Missile: 1 } } };
+    const entity = { id: 'm', type: 'enemy', actorName: 'DoomImp', actorId: 'actor_doomimp', health: 60,
+      x: state.player.x + 600, y: state.player.y, angle: 180, z: 0, targetId: '$player' };
     state.entities = [state.entities[0], entity];
-    ACTIONS.A_Chase({ project, state, entity, actor: { name: 'DoomImp', speed: 8, radius: 20 }, args: [], named: {} });
+    state.enemyMoves.delete(entity.id);
+    ACTIONS.A_Chase({ project, state, entity, actor: project.actors[0], args: [], named: {} });
     if (entity.stateLabel === 'Missile' || entity.actorState?.index === 1) missiles++;
   }
   const rate = missiles / frames;

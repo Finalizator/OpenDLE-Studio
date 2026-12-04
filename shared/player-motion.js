@@ -92,15 +92,24 @@ export function thrustFor(axis, { run = false, speedMultiplier = 1 } = {}) {
  * decides whether a jump carries the speed the player left the ground with.
  */
 export function advanceMomentum(momentum, thrust, { grounded = true, blocked = null } = {}) {
-  // In the air Doom applies no friction and only a 256th of the thrust, so a jump keeps
-  // the speed it left the ground with and steering barely changes it.
-  const friction = grounded ? DOOM_FRICTION : 1;
+  return thrustMomentum(frictionMomentum(momentum, thrust, { grounded, blocked }), thrust, { grounded });
+}
+
+export function thrustMomentum(momentum, thrust, { grounded = true } = {}) {
+  if (momentum === ZERO && !(thrust.x || thrust.y || thrust.z)) return ZERO;
   const gain = grounded ? 1 : DOOM_AIR_CONTROL;
-  const previous = { x: momentum.x * friction, y: momentum.y * friction, z: momentum.z * friction };
+  return { x: momentum.x + thrust.x * gain, y: momentum.y + thrust.y * gain, z: momentum.z + thrust.z * gain };
+}
+
+/** Friction follows the move, before an actor can add damage thrust later in the tic. */
+export function frictionMomentum(momentum, thrust, { grounded = true, blocked = null } = {}) {
+  const pushed = thrust.x || thrust.y || thrust.z;
+  if (grounded && !pushed && Math.max(Math.abs(momentum.x), Math.abs(momentum.y), Math.abs(momentum.z)) < DOOM_STOP_SPEED) return ZERO;
+  const friction = grounded ? DOOM_FRICTION : 1;
   const next = {
-    x: previous.x + thrust.x * gain,
-    y: previous.y + thrust.y * gain,
-    z: previous.z + thrust.z * gain,
+    x: momentum.x * friction,
+    y: momentum.y * friction,
+    z: momentum.z * friction,
   };
   // Doom zeroes an axis the player could not move along, so walking into a wall does not
   // build up speed that is released the moment the wall opens.
@@ -109,9 +118,6 @@ export function advanceMomentum(momentum, thrust, { grounded = true, blocked = n
     if (blocked.y) next.y = 0;
     if (blocked.z) next.z = 0;
   }
-  const speed = Math.hypot(next.x, next.y, next.z);
-  const pushed = thrust.x || thrust.y || thrust.z;
-  if (!pushed && speed < DOOM_STOP_SPEED) return ZERO;
   return next;
 }
 

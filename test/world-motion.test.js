@@ -313,7 +313,7 @@ test('classic monster deaths end at normal corpse frames, never the next gib or 
     assert.equal(spriteAsset(p, s, enemy), `${prefix}${letters.at(-1)}0`);
   }
 });
-test('Freedoom shelf bonuses are collected from the lower floor without jumping or climbing a 32-unit step', { skip: !existsSync(freedoom) }, t => {
+test('classic pickup reach cannot collect the set-back Freedoom bonus across a 32-unit step', { skip: !existsSync(freedoom) }, t => {
   const { project: p } = importWad(readFileSync(freedoom), 'MAP01');
   p.map.entities = p.map.entities.filter(e => e.type !== 'enemy');
   const s = physics(t, p), player = s.entities.find(e => e.type === 'player');
@@ -324,8 +324,8 @@ test('Freedoom shelf bonuses are collected from the lower floor without jumping 
   tick(p, s, 20, ['KeyW']);
   assert.ok(s.player.x >= 300, 'capsule remains on the lower side of the shelf');
   assert.ok(Math.abs(s.player.z + 64) < 1, 'player never jumps onto the shelf');
-  assert.equal(s.entities.some(e => e.id === 'thing6'), false, 'set-back health bonus is within pickup reach');
-  assert.equal(s.playerStats.health, 42);
+  assert.equal(s.entities.some(e => e.id === 'thing6'), true, 'the native 16-unit player stops outside the pickup box');
+  assert.equal(s.playerStats.health, 41);
   assert.ok(s.entities.some(e => e.id === 'thing7'), 'next bonus is not collected from too far away');
 });
 // The Doom 2 staircase in MAP01: 8-unit steps onto landings narrower than the capsule, with
@@ -356,7 +356,9 @@ test('missiles advance over time, select flight frames and leave a finite impact
   assert.ok(s.projectiles.length, 'the plasma rifle fired');
   const projectile = s.projectiles.at(-1), start = { x: projectile.x, y: projectile.y };
   stepRuntime(p, s, .02, new Set());
-  assert.ok(Math.abs(Math.hypot(projectile.x - start.x, projectile.y - start.y) - 17.5) < .001);
+  assert.equal(Math.hypot(projectile.x - start.x, projectile.y - start.y), 0, 'native missiles wait for a completed tic');
+  stepRuntime(p, s, 1 / 35 - .02, new Set());
+  assert.ok(Math.abs(Math.hypot(projectile.x - start.x, projectile.y - start.y) - projectile.speed / 35) < .001);
   assert.ok(clipFrame(p, projectile.clipId, projectile.age).assetId);
   let impact;
   for (let i = 0; i < 200; i++) {

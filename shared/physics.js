@@ -4,6 +4,7 @@ import {
   PLAYER_CYLINDER, SURFACE_REACH, WORLD_UP, dot as dotMap, playerBasis, surfaceKind, upVector,
 } from './gravity.js';
 import { actorOf } from './actor-runtime.js';
+import { doomBodyPlanes, doomWallBlocksBody } from './combat.js';
 import { tiltQuaternion } from './source-motion.js';
 import { wedgeCorners } from './ramp.js';
 import { SV_STEPSIZE, categorizePosition, playerMove } from './try-player-move.js';
@@ -70,6 +71,7 @@ export function validatePhysicsState(snapshot, expectedIds) {
   const vector = (value, keys) => object(value) && Object.keys(value).length === keys.length &&
     keys.every(key => Number.isFinite(value[key]));
   if (!object(snapshot) || snapshot.version !== 1 || !Array.isArray(snapshot.bodies)) fail('unsupported snapshot');
+  if (snapshot.classicPosition != null && !vector(snapshot.classicPosition, ['x', 'y', 'z'])) fail('invalid classic position');
   const ids = new Set();
   for (const body of snapshot.bodies) {
     if (!object(body) || typeof body.id !== 'string' || ids.has(body.id) ||
@@ -307,15 +309,66 @@ function crossesSegment(a, b, wall) {
   return t > 1e-6 && t <= 1 && u >= 0 && u <= 1 ? t : null;
 }
 
+function doomSlideMove(state, start, delta, bottom) {
+  const position = { ...start };
+  let velocity = { ...delta }, collided = false;
+  const steps = 1 + Math.floor(Math.max(Math.abs(delta.x), Math.abs(delta.y)) / 15);
+  for (let step = 0; step < steps; step++) {
+    const slide = doomSlideStep(state, position, { x: velocity.x / steps, y: velocity.y / steps }, bottom);
+    position.x += slide.x; position.y += slide.y;
+    if (slide.velocity) {
+      collided = true;
+      velocity = { x: slide.velocity.x * steps, y: slide.velocity.y * steps };
+    }
+    if (!velocity.x && !velocity.y) break;
+  }
+  return { x: position.x - start.x, y: position.y - start.y, velocity: collided ? velocity : null };
+}
+
+function doomSlideStep(state, start, delta, bottom) {
+  const position = { ...start }, velocity = { ...delta };
+  let remaining = { ...delta }, collided = false;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const end = { x: position.x + remaining.x, y: position.y + remaining.y };
+    const walls = state.walls.filter(wall => doomWallBlocksBody(state, wall, end.x, end.y, 16, bottom, 56));
+    if (!walls.length) { position.x = end.x; position.y = end.y; break; }
+    collided = true;
+    const leadX = remaining.x > 0 ? 16 : -16, leadY = remaining.y > 0 ? 16 : -16;
+    let nearest = 1, hit = null;
+    for (const wall of walls) for (const [x, y] of [[leadX, leadY], [-leadX, leadY], [leadX, -leadY]]) {
+      const corner = { x: position.x + x, y: position.y + y };
+      const fraction = crossesSegment(corner, { x: corner.x + remaining.x, y: corner.y + remaining.y }, wall);
+      if (fraction !== null && fraction <= nearest) { nearest = fraction; hit = wall; }
+    }
+    if (!hit) {
+      const blocked = (x, y) => state.walls.some(wall => doomWallBlocksBody(state, wall, x, y, 16, bottom, 56));
+      if (!blocked(position.x, end.y)) { position.y = end.y; velocity.x = 0; }
+      else if (!blocked(end.x, position.y)) { position.x = end.x; velocity.y = 0; }
+      else { velocity.x = 0; velocity.y = 0; }
+      break;
+    }
+    const fraction = Math.max(0, nearest - 1 / 32);
+    position.x += remaining.x * fraction; position.y += remaining.y * fraction;
+    const dx = hit.end.x - hit.start.x, dy = hit.end.y - hit.start.y, lengthSquared = dx * dx + dy * dy;
+    const project = vector => {
+      const along = (vector.x * dx + vector.y * dy) / lengthSquared;
+      return { x: dx * along, y: dy * along };
+    };
+    remaining = project({ x: remaining.x * (1 - nearest), y: remaining.y * (1 - nearest) });
+    Object.assign(velocity, remaining);
+    if (Math.hypot(remaining.x, remaining.y) < 1e-9) break;
+  }
+  return { x: position.x - start.x, y: position.y - start.y, velocity: collided ? velocity : null };
+}
+
 /**
  * The actor an entity stands in for, if that actor is solid enough to block the player.
  *
- * Doom clears `MF_SOLID` when a monster dies (its death states call `A_NoBlocking`), so a
- * corpse does not stop the player and only a living actor gets a collider.
+ * Death states clear `MF_SOLID` with `A_NoBlocking`; dying alone does not clear it.
  */
 function solidActor(project, entity) {
   if (entity.type !== 'enemy' && entity.type !== 'decoration') return null;
-  if (entity.type === 'enemy' && !(entity.health > 0)) return null;
+  if (entity.solid === false) return null;
   const actor = actorOf(project, entity);
   if (!actor || !(actor.radius > 0) || !(actor.height > 0)) return null;
   // `-SOLID` never blocks. A decoration without `+SOLID` does not block either: a missing
@@ -382,6 +435,9 @@ export function createPhysics(project, state, R, triangulate) {
   // The water bodies of this level, read once with the world: a level's brushes are fixed while
   // it is played, so a query is a walk down a short list rather than a rebuild of geometry.
   const levelWater = waterVolumes(project.map?.brushes);
+  const classicPlanes = state.sectors.length > 0 && !project.terrain && !project.map.brushes?.length &&
+    !state.sectors.some(sector => sector.threeDFloors?.length) &&
+    !state.entities.some(entity => entity.type !== 'player' && entity.physics && entity.physics.body !== 'none');
   // Impulse joints and the fixed bodies a world-side joint pins to.
   const jointHandles = [], pinnedHandles = [];
   let dynamicCollider = null, worldRevision = -1;
@@ -420,7 +476,11 @@ export function createPhysics(project, state, R, triangulate) {
   // Colliders taken out of the world while their body lives on (a monster that died). A
   // disabled collider still stops the character controller, so "not blocking" means detached.
   const detachedColliders = new Set();
+  let playerContacts = new Set();
+  let frictionGrounded = null;
   let contacts = new Set(), started = new Set(), ended = new Set(), accumulator = 0, verticalSpeed = 0, grounded = false;
+  let playerTicsStarted = false;
+  let classicPosition = null;
   let ledgeFallen = false;
   // Consecutive substeps the player was stopped on, per world axis. Steps are climbed over
   // a substep or two, so a single blocked substep is not a wall; pressing into one keeps the
@@ -785,14 +845,14 @@ export function createPhysics(project, state, R, triangulate) {
     const actorHeight = actorHeights.get(entity.id);
     if (actorHeight !== undefined) {
       // An actor is moved by the actor runtime, not by Rapier, so its collider follows the
-      // actor. A dead one stops blocking, the way Doom's `A_NoBlocking` clears `MF_SOLID`.
+      // actor. It stops blocking only when its state clears solidity.
       body.setNextKinematicTranslation({ x: entity.x / PHYSICS_SCALE,
         y: (entity.z + actorHeight / 2) / PHYSICS_SCALE, z: entity.y / PHYSICS_SCALE });
       // A solid decoration has no health to lose, so it always blocks. Disabling the collider
       // is not enough: the character controller still shape-casts against a disabled collider,
       // which left every corpse a wall. The collider is taken out of the world instead, and
       // its broad-phase mapping is dropped so a recycled handle cannot be mistaken for it.
-      const blocking = entity.type === 'enemy' ? entity.health > 0 : true;
+      const blocking = Boolean(solidActor(project, entity));
       const collider = colliders.get(entity.id);
       if (collider && !blocking && !detachedColliders.has(entity.id)) {
         colliderIds.delete(collider.handle);
@@ -801,7 +861,7 @@ export function createPhysics(project, state, R, triangulate) {
       }
       return;
     }
-    const position = body.translation(), q = body.rotation();
+    const position = entity.id === playerId && classicPosition ? classicPosition : body.translation(), q = body.rotation();
     const height = entity.type === 'player' ? 56 : entity.physics.height;
     entity.x = position.x * PHYSICS_SCALE; entity.y = position.z * PHYSICS_SCALE;
     // Feet are half a capsule below the centre along the player's own up axis, so
@@ -835,6 +895,7 @@ export function createPhysics(project, state, R, triangulate) {
     const shift = (PLAYER_CYLINDER.halfHeight - extent) / PHYSICS_SCALE;
     const target = { x: position.x + axis.x * shift, y: position.y + axis.y * shift, z: position.z + axis.z * shift };
     const quaternion = capsuleRotation(axis);
+    classicPosition = null;
     body.setTranslation(target, true); body.setRotation(quaternion, true);
     body.setNextKinematicTranslation(target); body.setNextKinematicRotation(quaternion);
     world.propagateModifiedBodyPositionsToColliders();
@@ -936,6 +997,25 @@ export function createPhysics(project, state, R, triangulate) {
     /** Starts a frame's worth of `collisionStarted`/`collisionEnded`, as `step` does per frame. */
     beginPlayerFrame() { started = new Set(); ended = new Set(); },
     get contacts() { return contacts; }, get started() { return started; }, get ended() { return ended; }, get grounded() { return grounded; },
+    get frictionGrounded() { return frictionGrounded; },
+    preparePlayerTic() {
+      if (playerTicsStarted) return;
+      playerTicsStarted = true;
+      if (!classicPlanes || upMap[2] < .999 || verticalSpeed !== 0) return;
+      const body = bodies.get(playerId), position = body.translation();
+      const planes = doomBodyPlanes(state, position.x * PHYSICS_SCALE, position.z * PHYSICS_SCALE, 16);
+      const bottom = position.y * PHYSICS_SCALE - 28;
+      if (!planes || bottom < planes.floor || bottom - planes.floor > .5) return;
+      const groundedPosition = { ...position, y: (planes.floor + 28) / PHYSICS_SCALE };
+      body.setTranslation(groundedPosition, true); body.setNextKinematicTranslation(groundedPosition);
+      world.propagateModifiedBodyPositionsToColliders();
+      grounded = true; syncEntity(state.entities.find(entity => entity.id === playerId));
+    },
+    get playerVerticalSpeed() { return verticalSpeed * PHYSICS_SCALE; },
+    launchPlayer(speed) {
+      verticalSpeed = speed / PHYSICS_SCALE;
+      grounded = false; jumping = speed > 0; ledgeFallen = speed > 0; frictionGrounded = null;
+    },
     /**
      * Consecutive substeps the player was stopped on, per map axis.
      *
@@ -967,7 +1047,7 @@ export function createPhysics(project, state, R, triangulate) {
         })),
         active: [...active], contacts: [...contacts], started: [...started], ended: [...ended],
         forces: [...forces].map(([id, force]) => [id, { ...force }]), accumulator, verticalSpeed, grounded,
-        up: [...upMap],
+        up: [...upMap], classicPosition: classicPosition ? { ...classicPosition } : null,
       };
     },
     restoreState(snapshot) {
@@ -993,6 +1073,12 @@ export function createPhysics(project, state, R, triangulate) {
       contacts = new Set(snapshot.contacts); started = new Set(snapshot.started); ended = new Set(snapshot.ended);
       forces.clear(); for (const [id, force] of snapshot.forces) forces.set(id, { ...force });
       ({ accumulator, verticalSpeed, grounded } = snapshot);
+      classicPosition = snapshot.classicPosition ? { ...snapshot.classicPosition } : null;
+      playerTicsStarted = true;
+      playerContacts = new Set(snapshot.contacts.filter(key => JSON.parse(key).includes(playerId)));
+      frictionGrounded = null; achievedVelocity = null;
+      jumping = !grounded && verticalSpeed > 0; ledgeFallen = !grounded;
+      blocked = { x: 0, z: 0 }; contactNormals.length = 0;
       upMap = upVector(snapshot.up);
       events.clear();
       world.propagateModifiedBodyPositionsToColliders();
@@ -1001,7 +1087,9 @@ export function createPhysics(project, state, R, triangulate) {
         entity.z = initialUnbodiedHeights.get(entity.id);
     },
     step(dt, movement) {
-      started = new Set(); ended = new Set();
+      if (!movement.tic && !movement.worldOnly) { started = new Set(); ended = new Set(); }
+      const step = movement.tic ? 1 / 35 : FIXED_STEP;
+      world.timestep = FIXED_STEP;
       // Consecutive substeps each axis was stopped on; see the getter below.
       if (movement.up && dotMap(upVector(movement.up), upMap) < .999999) orientPlayer(movement.up);
       const axis = toRapier(upMap);
@@ -1010,11 +1098,13 @@ export function createPhysics(project, state, R, triangulate) {
       // reported. Dividing by the substeps that really ran, rather than by the frame time, is
       // what makes the number exact: a frame that ran one 1/60s substep and claimed 1/35s would
       // otherwise understate the speed by a third.
-      const startBody = bodies.get(playerId)?.translation();
+      const startBody = classicPosition || bodies.get(playerId)?.translation();
       const startSubsteps = accumulator;
+      let collisionVelocity = null;
       // Movement arrives in map space; gravity and the move both follow the up axis.
       const velocity = toRapier([movement.x || 0, movement.y || 0, movement.z || 0]);
-      accumulator = Math.min(accumulator + dt, FIXED_STEP * 8);
+      if (!movement.tic) accumulator = Math.min(accumulator + dt, FIXED_STEP * 8);
+      let remaining = movement.tic ? dt : accumulator;
       // A movement model can supply its own jump impulse (`sv_jumpvelocity`).
       const jumpSpeed = Number.isFinite(movement.jumpSpeed) ? movement.jumpSpeed / PHYSICS_SCALE : DOOM_JUMP_SPEED;
       // In deep water the swimmer moves to a speed of their own choosing instead of falling: the
@@ -1026,117 +1116,180 @@ export function createPhysics(project, state, R, triangulate) {
       // A jump is the one upward move that ignores the ground; stepping up onto a ledge also
       // raises the player, and that must still count as standing. A swimmer's stroke is the
       // swim model's business, so it does not also impulse the capsule.
-      if (movement.jump && grounded && swimVertical === null) { verticalSpeed = jumpSpeed; grounded = false; jumping = true; }
-      while (accumulator + 1e-9 >= FIXED_STEP) {
-        for (const [id, body] of bodies) if (body.isDynamic()) {
+      if (movement.jump && grounded && swimVertical === null) { verticalSpeed = jumpSpeed; grounded = false; jumping = true; ledgeFallen = true; }
+      while (remaining + 1e-9 >= step) {
+        for (const [id, body] of bodies) if (!movement.tic && body.isDynamic()) {
           body.resetForces(true);
           const force = forces.get(id);
           if (force) body.addForce({ x: force.x, y: force.z, z: force.y }, true);
           floatInWater(body);
         }
-        forces.clear();
+        if (!movement.tic) forces.clear();
         const body = bodies.get(playerId), collider = colliders.get(playerId);
-        // A player who walks off a ledge has no downward speed yet, and GZDoom gives that
-        // one tic twice the gravity, which is what makes a Doom step-down feel sharp.
-        // A movement model that carries its own gravity passes `movement.gravity`, and 0
-        // means "none at all": the vertical motion is then the model's, not this one's.
-        const fell = !grounded && verticalSpeed <= 0 && !ledgeFallen;
-        if (grounded) ledgeFallen = false; else if (fell) ledgeFallen = true;
-        // A grounded player is pressed into the floor only just enough to stay in contact.
-        // Half a unit a substep used to do it, but the controller tolerates only its own
-        // 0.005 m offset before pushing back out, so the capsule oscillated by 0.4 units every
-        // substep — which reads as the whole view jiggling while walking. This is a twentieth of
-        // that, well inside the offset, so the press is absorbed instead of answered.
-        if (swimVertical !== null) {
-          const waterDrag = Math.min(1, Math.max(.1, Number(swim.settings.drag) || 3) * FIXED_STEP);
-          verticalSpeed += (swimVertical - verticalSpeed) * waterDrag;
-        } else {
-          verticalSpeed = grounded ? GGROUND_PRESS
-            : Math.max(-50, verticalSpeed - gravity / PHYSICS_SCALE * FIXED_STEP * (fell ? LEDGE_GRAVITY : 1));
-        }
-        const fall = verticalSpeed * FIXED_STEP;
-        // Snap-to-ground keeps a walking player glued to a step-down instead of bouncing off
-        // it, but it also swallows a jump: it pulls the character back down over up to
-        // GROUND_SNAP units of the move, so a jump whose first substep rises less than that is
-        // cancelled the instant it starts. Half-Life's jump is 160 units/s, which is 2.7 units
-        // in a substep — under the snap distance — so jumping simply did nothing under the
-        // Source movement model. It is only ever what holds a player down, so a rising player
-        // does not get it.
-        if (verticalSpeed > 0) controller.disableSnapToGround();
-        else controller.enableSnapToGround(GROUND_SNAP / PHYSICS_SCALE);
-        const move = {
-          x: velocity.x / PHYSICS_SCALE * FIXED_STEP + axis.x * fall,
-          y: velocity.y / PHYSICS_SCALE * FIXED_STEP + axis.y * fall,
-          z: velocity.z / PHYSICS_SCALE * FIXED_STEP + axis.z * fall,
-        };
-        const query = { flags: R.QueryFilterFlags.EXCLUDE_SENSORS, groups: undefined,
-          filter: candidate => candidate.parent()?.handle !== body.handle };
-        controller.computeColliderMovement(collider, move, query.flags, query.groups, query.filter);
-        // A walking player takes the step the map allows, whatever the capsule could cast over.
-        if (grounded && axis.y > .999) stepUpOnto(state, world, body, collider, move, controller.computedMovement(), controller, query);
-        const corrected = controller.computedMovement(), position = body.translation();
-        body.setNextKinematicTranslation({ x: position.x + corrected.x, y: position.y + corrected.y, z: position.z + corrected.z });
-        // A wall is the controller being asked to move and given (almost) nothing, while the
-        // vertical part of the move shows it is not climbing a step instead. This is measured
-        // here rather than from the frame's positions because the controller only runs a
-        // substep when its accumulator fills: at 100 frames a second most frames move the
-        // capsule nowhere, and reading that as a wall reset the player's momentum ten times
-        // in three seconds, so it never reached walking speed.
-        const requested = { x: move.x, z: move.z };
-        const climbed = Math.abs(corrected.x * axis.x + corrected.y * axis.y + corrected.z * axis.z) > STEP_TOLERANCE;
-        const stoppedX = !climbed && Math.abs(requested.x) > BLOCK_TOLERANCE && Math.abs(corrected.x) < Math.abs(requested.x) * BLOCK_FRACTION;
-        const stoppedZ = !climbed && Math.abs(requested.z) > BLOCK_TOLERANCE && Math.abs(corrected.z) < Math.abs(requested.z) * BLOCK_FRACTION;
-        blocked.x = stoppedX ? blocked.x + 1 : 0;
-        blocked.z = stoppedZ ? blocked.z + 1 : 0;
-        world.step(events);
-        // Rapier's own grounded test follows world +Y, so it only answers for an
-        // upright player; on a wall the contact rays decide instead. It also reports a
-        // contact the rays cannot find, which left a player hanging in mid-air after a
-        // gravity change, so an upright player has to satisfy both.
-        grounded = axis.y > .999 ? controller.computedGrounded() && standingOnSurface() : standingOnSurface();
-        // A player on the way up from a jump is not on the ground, whatever the contact rays
-        // say. The ground test reaches GROUND_SNAP units below the capsule, which is more than a
-        // jump rises in its first substep (Half-Life's 160 units/s is 2.7), so without this the
-        // rise was read as still standing, gravity was reset, and the jump did nothing. Only a
-        // jump: stepping up onto a ledge also raises the player, and that is still standing.
-        if (jumping && verticalSpeed > 0) grounded = false;
-        else if (verticalSpeed <= 0) jumping = false;
-        const characterContacts = new Set();
-        contactNormals.length = 0;
-        for (let i = 0; i < controller.numComputedCollisions(); i++) {
-          const collision = controller.computedCollision(i);
-          const other = colliderIds.get(collision.collider.handle);
-          if (other) characterContacts.add(pairKey(playerId, other));
-          // The surface the capsule ran into, in map space. Source's movement slides the
-          // velocity along each of these (`ClipVelocity`), which is what turns a fall onto a
-          // surf ramp into speed along the ramp instead of a stop.
-          const normal = collision.normal1;
-          if (normal) {
-            const mapped = toMap(normal);
-            const length = Math.hypot(mapped[0], mapped[1], mapped[2]);
-            if (length > 1e-6) contactNormals.push({ x: mapped[0] / length, y: mapped[1] / length, z: mapped[2] / length });
+        if (!movement.worldOnly) {
+          const classic = movement.tic && classicPlanes && axis.y > .999 && !swim;
+          if (!classic) classicPosition = null;
+          // A player who walks off a ledge has no downward speed yet, and GZDoom gives that
+          // one tic twice the gravity, which is what makes a Doom step-down feel sharp.
+          // A movement model that carries its own gravity passes `movement.gravity`, and 0
+          // means "none at all": the vertical motion is then the model's, not this one's.
+          const fell = !grounded && verticalSpeed <= 0 && !ledgeFallen;
+          if (grounded) ledgeFallen = false; else if (fell) ledgeFallen = true;
+          // A grounded player is pressed into the floor only just enough to stay in contact.
+          // Half a unit a substep used to do it, but the controller tolerates only its own
+          // 0.005 m offset before pushing back out, so the capsule oscillated by 0.4 units every
+          // substep — which reads as the whole view jiggling while walking. This is a twentieth of
+          // that, well inside the offset, so the press is absorbed instead of answered.
+          if (swimVertical !== null) {
+            const waterDrag = Math.min(1, Math.max(.1, Number(swim.settings.drag) || 3) * step);
+            verticalSpeed += (swimVertical - verticalSpeed) * waterDrag;
+          } else if (!classic) {
+            verticalSpeed = grounded ? GGROUND_PRESS
+              : Math.max(-50, verticalSpeed - gravity / PHYSICS_SCALE * step * (fell ? LEDGE_GRAVITY : 1));
+          }
+          const oldBottom = (classicPosition || body.translation()).y * PHYSICS_SCALE - PLAYER_CYLINDER.halfHeight;
+          const fall = classic ? 0 : verticalSpeed * step;
+          // Snap-to-ground keeps a walking player glued to a step-down instead of bouncing off
+          // it, but it also swallows a jump: it pulls the character back down over up to
+          // GROUND_SNAP units of the move, so a jump whose first substep rises less than that is
+          // cancelled the instant it starts. Half-Life's jump is 160 units/s, which is 2.7 units
+          // in a substep — under the snap distance — so jumping simply did nothing under the
+          // Source movement model. It is only ever what holds a player down, so a rising player
+          // does not get it.
+          if (verticalSpeed > 0) controller.disableSnapToGround();
+          else controller.enableSnapToGround(GROUND_SNAP / PHYSICS_SCALE);
+          const move = {
+            x: velocity.x / PHYSICS_SCALE * step + axis.x * fall,
+            y: velocity.y / PHYSICS_SCALE * step + axis.y * fall,
+            z: velocity.z / PHYSICS_SCALE * step + axis.z * fall,
+          };
+          const query = { flags: R.QueryFilterFlags.EXCLUDE_SENSORS, groups: undefined,
+            filter: candidate => candidate.parent()?.handle !== body.handle };
+          controller.computeColliderMovement(collider, move, query.flags, query.groups, query.filter);
+          // A walking player takes the step the map allows, whatever the capsule could cast over.
+          if (grounded && axis.y > .999) stepUpOnto(state, world, body, collider, move, controller.computedMovement(), controller, query);
+          const corrected = controller.computedMovement(), position = classicPosition || body.translation();
+          let actorStoppedX = false, actorStoppedZ = false;
+          if (movement.tic) {
+            let flatContacts = true;
+            for (let i = 0; i < controller.numComputedCollisions(); i++) {
+              const normal = controller.computedCollision(i).normal1;
+              if (!normal || Math.abs(normal.y) < .9999) { flatContacts = false; break; }
+            }
+            if (flatContacts) { corrected.x = move.x; corrected.z = move.z; }
+          }
+          if (classic) {
+            const slide = doomSlideMove(state, { x: position.x * PHYSICS_SCALE, y: position.z * PHYSICS_SCALE },
+              { x: move.x * PHYSICS_SCALE, y: move.z * PHYSICS_SCALE }, oldBottom);
+            corrected.x = slide.x / PHYSICS_SCALE; corrected.z = slide.y / PHYSICS_SCALE;
+            collisionVelocity = slide.velocity;
+            const blockedByActor = (dx, dy) => state.entities.some(entity => {
+              const actor = solidActor(project, entity);
+              if (!actor || entity.solid === false) return false;
+              const bottom = entity.z ?? floorAt(entity), height = entity.height ?? actor.height;
+              const radius = 16 + (entity.radius ?? actor.radius);
+              return bottom < oldBottom + 56 && bottom + height > oldBottom &&
+                Math.abs(entity.x - (position.x + dx) * PHYSICS_SCALE) < radius &&
+                Math.abs(entity.y - (position.z + dy) * PHYSICS_SCALE) < radius;
+            });
+            if (blockedByActor(move.x, move.z)) {
+              if (!blockedByActor(0, move.z)) { corrected.x = 0; corrected.z = move.z; actorStoppedX = true; }
+              else if (!blockedByActor(move.x, 0)) { corrected.x = move.x; corrected.z = 0; actorStoppedZ = true; }
+              else { corrected.x = 0; corrected.z = 0; actorStoppedX = true; actorStoppedZ = true; }
+            }
+            let planes = doomBodyPlanes(state, (position.x + corrected.x) * PHYSICS_SCALE,
+              (position.z + corrected.z) * PHYSICS_SCALE, 16);
+            if (planes && (planes.floor - oldBottom > 24 || planes.ceiling - planes.floor < 56 ||
+              planes.ceiling - oldBottom < 56)) {
+              corrected.x = 0; corrected.z = 0;
+              planes = doomBodyPlanes(state, position.x * PHYSICS_SCALE, position.z * PHYSICS_SCALE, 16);
+            }
+            if (planes) {
+              frictionGrounded = oldBottom <= planes.floor;
+              const priorVelocity = grounded && !jumping ? 0 : verticalSpeed;
+              const gravityMultiplier = priorVelocity === 0 && (grounded || fell) ? LEDGE_GRAVITY : 1;
+              let bottom = oldBottom + priorVelocity * step * PHYSICS_SCALE;
+              bottom = Math.min(bottom, planes.ceiling - 56);
+              grounded = bottom <= planes.floor;
+              if (grounded) { bottom = planes.floor; if (verticalSpeed < 0) verticalSpeed = 0; }
+              else {
+                verticalSpeed -= gravity / PHYSICS_SCALE * step * gravityMultiplier;
+                if (bottom + 56 >= planes.ceiling && priorVelocity > 0) verticalSpeed = 0;
+              }
+              corrected.y = (bottom - oldBottom) / PHYSICS_SCALE;
+            }
+          }
+          if (!classic) frictionGrounded = null;
+          if (classic) classicPosition = { x: position.x + corrected.x, y: position.y + corrected.y, z: position.z + corrected.z };
+          body.setNextKinematicTranslation({ x: position.x + corrected.x, y: position.y + corrected.y, z: position.z + corrected.z });
+          if (movement.tic) {
+            body.setTranslation({ x: position.x + corrected.x, y: position.y + corrected.y, z: position.z + corrected.z }, true);
+            world.propagateModifiedBodyPositionsToColliders();
+          }
+          // A wall is the controller being asked to move and given (almost) nothing, while the
+          // vertical part of the move shows it is not climbing a step instead. This is measured
+          // here rather than from the frame's positions because the controller only runs a
+          // substep when its accumulator fills: at 100 frames a second most frames move the
+          // capsule nowhere, and reading that as a wall reset the player's momentum ten times
+          // in three seconds, so it never reached walking speed.
+          const requested = { x: move.x, z: move.z };
+          const climbed = Math.abs(corrected.x * axis.x + corrected.y * axis.y + corrected.z * axis.z) > STEP_TOLERANCE;
+          const stoppedX = !climbed && Math.abs(requested.x) > BLOCK_TOLERANCE && Math.abs(corrected.x) < Math.abs(requested.x) * BLOCK_FRACTION;
+          const stoppedZ = !climbed && Math.abs(requested.z) > BLOCK_TOLERANCE && Math.abs(corrected.z) < Math.abs(requested.z) * BLOCK_FRACTION;
+          blocked.x = actorStoppedX ? 3 : stoppedX ? blocked.x + 1 : 0;
+          blocked.z = actorStoppedZ ? 3 : stoppedZ ? blocked.z + 1 : 0;
+          // Rapier's own grounded test follows world +Y, so it only answers for an
+          // upright player; on a wall the contact rays decide instead. It also reports a
+          // contact the rays cannot find, which left a player hanging in mid-air after a
+          // gravity change, so an upright player has to satisfy both.
+          if (!classic) grounded = axis.y > .999 ? controller.computedGrounded() && standingOnSurface() : standingOnSurface();
+          // A player on the way up from a jump is not on the ground, whatever the contact rays
+          // say. The ground test reaches GROUND_SNAP units below the capsule, which is more than a
+          // jump rises in its first substep (Half-Life's 160 units/s is 2.7), so without this the
+          // rise was read as still standing, gravity was reset, and the jump did nothing. Only a
+          // jump: stepping up onto a ledge also raises the player, and that is still standing.
+          if (jumping && verticalSpeed > 0) grounded = false;
+          else if (verticalSpeed <= 0) jumping = false;
+          playerContacts = new Set();
+          contactNormals.length = 0;
+          for (let i = 0; i < controller.numComputedCollisions(); i++) {
+            const collision = controller.computedCollision(i);
+            const other = colliderIds.get(collision.collider.handle);
+            if (other) playerContacts.add(pairKey(playerId, other));
+            // The surface the capsule ran into, in map space. Source's movement slides the
+            // velocity along each of these (`ClipVelocity`), which is what turns a fall onto a
+            // surf ramp into speed along the ramp instead of a stop.
+            const normal = collision.normal1;
+            if (normal) {
+              const mapped = toMap(normal);
+              const length = Math.hypot(mapped[0], mapped[1], mapped[2]);
+              if (length > 1e-6) contactNormals.push({ x: mapped[0] / length, y: mapped[1] / length, z: mapped[2] / length });
+            }
           }
         }
+        if (!movement.tic) world.step(events);
         events.drainCollisionEvents((a, b, begin) => {
           const left = colliderIds.get(a), right = colliderIds.get(b);
           if (!left || !right || left === right) return;
           const key = pairKey(left, right);
           if (begin) active.add(key); else active.delete(key);
         });
-        const next = new Set([...active, ...characterContacts]);
+        const next = new Set([...active, ...playerContacts]);
         for (const key of next) if (!contacts.has(key)) started.add(key);
         for (const key of contacts) if (!next.has(key)) ended.add(key);
         contacts = next;
-        accumulator -= FIXED_STEP;
+        remaining -= step;
+        if (!movement.tic) accumulator -= step;
       }
       sync();
+      if (movement.worldOnly) return;
       achievedVelocity = null;
       if (startBody) {
-        const now = bodies.get(playerId).translation();
+        const now = classicPosition || bodies.get(playerId).translation();
         // The time actually simulated, not the frame time: the accumulator carries over, so a
         // frame can run two substeps of the fixed step while it only asked for 1/35 of a
         // second. Dividing by the frame time instead measured 1.17 times the real speed.
-        const seconds = Math.max(0, startSubsteps + dt - accumulator);
+        const seconds = movement.tic ? dt : Math.max(0, startSubsteps + dt - accumulator);
         // `null` when no substep ran this frame, which is most frames at a high frame rate.
         // Reporting 0 instead made a movement model that adopts this velocity wipe its own
         // speed on every such frame, and the player crawled at a fraction of the run speed.
@@ -1146,6 +1299,7 @@ export function createPhysics(project, state, R, triangulate) {
           z: (now.y - startBody.y) * PHYSICS_SCALE / seconds,
         };
       }
+      return collisionVelocity;
     },
 
     /**
@@ -1162,6 +1316,7 @@ export function createPhysics(project, state, R, triangulate) {
     movePlayer(dt, movement) {
       const body = bodies.get(playerId), collider = colliders.get(playerId);
       if (!body || !collider || !(dt > 0)) return null;
+      world.timestep = FIXED_STEP;
       // **One** `TryPlayerMove` per call, over the whole tic. Source does exactly this, and the
       // count is what matters: every collision clips the velocity, so splitting a tic into two
       // substeps clips twice as often and a ramp hands back a different speed. Splitting on the
@@ -1202,6 +1357,10 @@ export function createPhysics(project, state, R, triangulate) {
       const position = entity.type === 'player'
         ? { x: x / PHYSICS_SCALE, y: (bottom + PLAYER_CYLINDER.halfHeight * upMap[2] + .4) / PHYSICS_SCALE, z: y / PHYSICS_SCALE }
         : { x: x / PHYSICS_SCALE, y: (bottom + (baseAtOrigin ? 0 : height / 2)) / PHYSICS_SCALE, z: y / PHYSICS_SCALE };
+      if (id === playerId && classicPosition) {
+        position.y = (bottom + PLAYER_CYLINDER.halfHeight) / PHYSICS_SCALE;
+        classicPosition = { ...position };
+      }
       body.setTranslation(position, true);
       if (body.isKinematic()) body.setNextKinematicTranslation(position);
       body.setLinvel({ x: 0, y: 0, z: 0 }, true);

@@ -62,20 +62,31 @@ export async function traceScenario(scenario, { log = () => {} } = {}) {
   const buffer = readFileSync(iwad);
   const { project, warnings } = importWad(buffer, scenario.map || 'MAP01');
   const map = project.map;
+  if (scenario.soloMonsters) map.entities = map.entities.filter(entity => !actorOf(project, entity)?.flags?.MONSTER);
+  if (scenario.playerStart) {
+    const player = map.entities.find(entity => entity.type === 'player');
+    player.x = scenario.playerStart.x;
+    player.y = -scenario.playerStart.y;
+  }
 
   // The actor the scenario watches is placed where GZDoom put it (see `spawn`), so both
   // traces describe the same thing at the same coordinates. GZDoom's `summon` decides the
   // spot from the crosshair, which is not reproducible here; reading the first tic of its
   // trace is, and a scenario written by hand can pass `spawn` itself.
-  let spawned = scenario.spawn ? spawnWatched(project, scenario) : null;
+  const naturalWatch = Boolean(scenario.watch && !scenario.spawnActor);
+  let spawned = naturalWatch ? map.entities.find(entity =>
+    actorOf(project, entity)?.name.toLowerCase() === scenario.watch.toLowerCase()) :
+    scenario.spawn ? spawnWatched(project, scenario) : null;
+  if (naturalWatch && !spawned) throw new Error(`The map has no ${scenario.watch} to watch`);
+  let secondary = scenario.secondSpawn ? spawnWatched(project, { spawn: scenario.secondSpawn }, 'odt_second') : null;
 
   const state = createRuntime(project, {
     // OpenDLE names the skill setting `difficulty` (1-5); a scenario speaks GZDoom's skill.
     settings: { difficulty: scenario.skill ?? 3, viewSize: 11, fov: 90 },
     screen: 'playing',
     gameMode: true,
+    rngSeed: scenario.rngSeed ?? 1,
   });
-  state.doomRandom = { seed: (scenario.rngSeed ?? 1) >>> 0, streams: new Map() };
   if (scenario.playerInvulnerable) state.playerStats.invulnerable = Infinity;
   settleGroundActors(state);
   // The runtime builds its entities from the map, so the object pushed above is not the one
@@ -83,7 +94,11 @@ export async function traceScenario(scenario, { log = () => {} } = {}) {
   // state (`tics=-1`) while the state machine runs on a different object.
   if (spawned) {
     spawned = state.entities.find(entity => entity.id === spawned.id) || spawned;
-    alignToFirstSample(spawned, project, scenario.spawn);
+    if (!naturalWatch) alignToFirstSample(spawned, project, scenario.spawn);
+  }
+  if (secondary) {
+    secondary = state.entities.find(entity => entity.id === secondary.id);
+    alignToFirstSample(secondary, project, scenario.secondSpawn);
   }
 
   // The preview always has a physics world, so a trace without one measures the fallback
@@ -104,27 +119,35 @@ export async function traceScenario(scenario, { log = () => {} } = {}) {
   // OpenDLE stores Doom's map with y flipped, so its angle runs the other way round:
   // a GZDoom heading of 90° is -90° here, and the trace negates it back when writing.
   if (action === 'aim' && player) player.angle = -(scenario.angle ?? 90) * Math.PI / 180;
+  if (scenario.playerHealth !== undefined) {
+    stepRuntime(project, state, 0, new Set());
+    state.playerStats.health = scenario.playerHealth;
+    state.feedback.health = scenario.playerHealth;
+  }
   // A demo's tic stream is the scenario's input; `run` is what the demo's own movement
   // values say about speed, and the keys that mean it are Shift, or `alwaysRun`.
   const timeline = scenario.demo ? TIMELINES[scenario.demo] : null;
   const inputs = timeline ? ticInputs(timeline) : [];
-  const running = timeline ? inputs.some(input => Math.abs(input.forward) >= NORM_FORWARD.run || Math.abs(input.side) >= NORM_SIDE.run) : false;
-  if (running) state.settings.alwaysRun = true;
+  if (timeline) state.settings.alwaysRun = false;
   // The timeline carries the same eight idle tics GZDoom throws away (see `DEMO_PREROLL`),
   // so command N is the command for traced tic N and nothing has to be skipped here.
   const lead = timeline ? (scenario.demoLead ?? 0) : 0;
   for (let tic = 0; tic <= tics; tic++) {
-    // GZDoom prints its sample at the end of the tic it names, so a trace that printed
-    // before stepping would describe the previous tic and every position would lag by one.
     const index = tic;
-    // GZDoom samples a tic between the momentum update and the position update: its
-    // velocity for tic N is the speed the player leaves tic N at, while the position is
-    // the one tic N started from (`y[N + 1] - y[N]` equals `v[N]` in every trace). Reading
-    // the position from before the step puts both traces on the same instant.
-    const beforeStep = { x: player.x, y: player.y, z: player.z };
-    stepRuntime(project, state, TIC, index < lead ? new Set() : keysFor(inputs[index] || {}, { run: running }));
-    lines.push(playerLine(tic, player, state, project, beforeStep));
-    if (spawned) lines.push(watchLine(tic, spawned, state, project));
+    const input = inputs[index] || {};
+    const running = Math.abs(input.forward || 0) >= NORM_FORWARD.run * 256 ||
+      Math.abs(input.side || 0) >= NORM_SIDE.run * 256;
+    // WorldTick follows player input but precedes actor movement and state actions.
+    stepRuntime(project, state, TIC, index < lead ? new Set() : keysFor(input, { run: running }),
+      new Set(), { playerThink() {
+        lines.push(playerLine(tic, player, state, project));
+        if (spawned) lines.push(watchLine(tic, spawned, state, project, 'watch', [spawned, secondary]));
+        if (secondary) lines.push(watchLine(tic, secondary, state, project, 'second', [spawned, secondary]));
+        if (scenario.traceChildren) {
+          const children = state.entities.filter(entity => entity !== spawned && entity.actorName === 'LostSoul');
+          children.forEach((entity, index) => lines.push(watchLine(tic, entity, state, project, `skull${index}`, [spawned, secondary])));
+        }
+      } });
   }
   lines.push(`ODT END tics=${tics}`);
   return { lines, state, project, warnings };
@@ -139,7 +162,7 @@ function playerLine(tic, player, state, project, position) {
   const z = at.z ?? floor;
   const health = state.playerStats?.health ?? player.health ?? 0;
   return `ODT ${tic} player cls=DoomPlayer x=${fixed(at.x)} y=${fixed(toGzdoomY(at.y))} z=${fixed(z)}`
-    + ` vx=${fixed(velocity.x)} vy=${fixed(toGzdoomY(velocity.y))} vz=${fixed(velocity.z ?? 0)}`
+    + ` vx=${fixed(velocity.x)} vy=${fixed(toGzdoomY(velocity.y))} vz=${fixed((state.physics?.playerVerticalSpeed ?? 0) / 35 + (velocity.z ?? 0))}`
     + ` angle=${fixed(toGzdoomAngle(player.angle))} pitch=${fixed(player.pitch ?? 0)}`
     + ` health=${Math.round(health)} tics=-1`;
 }
@@ -158,12 +181,12 @@ const toGzdoomAngle = radians => (Number.isFinite(radians) ? -(radians * 180) / 
  * player when the scenario asks for it, because GZDoom's trace handler turns it once for the
  * same reason: a monster with its back turned never sees the player.
  */
-export function spawnWatched(project, scenario) {
+export function spawnWatched(project, scenario, prefix = 'odt_watch') {
   const spawn = scenario.spawn;
   const actors = project.actors || [];
   const actor = actors.find(entry => entry.name.toLowerCase() === String(spawn.class).toLowerCase());
   const entity = {
-    id: `odt_watch_${String(spawn.class).toLowerCase()}`,
+    id: `${prefix}_${String(spawn.class).toLowerCase()}`,
     type: 'enemy',
     name: spawn.class,
     actorName: spawn.class,
@@ -171,11 +194,7 @@ export function spawnWatched(project, scenario) {
     x: spawn.x,
     y: -spawn.y,
     angle: -spawn.angle,
-    // Height is deliberately *not* carried: GZDoom places the actor mid-air and lets it fall,
-    // and the headless runtime has no physics, so an actor started at that height never lands
-    // — and a monster above its floor refuses every step (`moveEnemy` will not walk down more
-    // than 24 units). Vertical motion is physics, which needs Rapier in the trace; the actor
-    // is placed on the floor so the horizontal behaviour can be compared now.
+    ...(Number.isFinite(spawn.z) ? { z: spawn.z } : {}),
     elevation: 0,
     ...(actor ? { health: Math.max(1, actor.health || 20) } : {}),
   };
@@ -201,25 +220,32 @@ function alignToFirstSample(entity, project, spawn) {
     const frame = frames[index];
     if (frame.kind !== 'frame') break;
     if (frame.letter !== spawn.frame) continue;
-    entity.actorState = { ...(entity.actorState || {}), index, tics: (spawn.tics ?? frame.duration) + 1, entered: true };
+    entity.actorState = { ...(entity.actorState || {}), index, tics: spawn.tics ?? frame.duration, entered: true };
     return;
   }
 }
 
 /** One line for the watched actor, in the same shape GZDoom's tracer prints. */
-export function watchLine(tic, entity, state, project) {
-  const velocity = entity.velocity || { x: 0, y: 0, z: 0 };
+export function watchLine(tic, entity, state, project, tag = 'watch', watched = []) {
+  const velocity = entity.skullfly
+    ? { x: entity.skullfly.vx / 35, y: entity.skullfly.vy / 35, z: entity.skullfly.vz / 35 }
+    : entity.velocity || { x: (entity.vx || 0) / 35, y: (entity.vy || 0) / 35, z: (entity.vz || 0) / 35 };
   // The sectors live on the runtime, not on the project: reading them from the project gave
   // a floor of zero, and the first divergence reported was that invented height.
   const floor = sectorAt(state.sectors ?? [], entity.x, entity.y)?.floorHeight ?? 0;
   const runtime = entity.actorState || {};
   const actor = actorOf(project, entity);
   const frame = actor?.states?.frames?.[runtime.index ?? -1];
-  return `ODT ${tic} watch cls=${entity.actorName || entity.name} x=${fixed(entity.x)} y=${fixed(toGzdoomY(entity.y))} z=${fixed(entity.z ?? floor)}`
+  const move = state.enemyMoves?.get(entity.id);
+  const target = entity.targetId === '$player' ? 0
+    : entity.targetId ? watched.findIndex(actor => actor?.id === entity.targetId) + 1 || -1 : -1;
+  return `ODT ${tic} ${tag} cls=${entity.actorName || entity.name} x=${fixed(entity.x)} y=${fixed(toGzdoomY(entity.y))} z=${fixed(entity.z ?? floor)}`
     + ` vx=${fixed(velocity.x)} vy=${fixed(toGzdoomY(velocity.y))} vz=${fixed(velocity.z ?? 0)}`
     + ` angle=${fixed(-(entity.angle ?? 0))} pitch=0.000`
     + ` health=${Math.round(entity.health ?? 0)} tics=${runtime.tics ?? -1}`
-    + ` spr=0 frame=${frame?.letter?.charCodeAt?.(0) ?? -1}`;
+    + ` spr=0 frame=${frame?.letter ? frame.letter.charCodeAt(0) - 65 : -1}`
+    + ` movedir=${move?.direction === 8 ? 8 : (8 - (move?.direction ?? 0)) % 8}`
+    + ` movecount=${fixed((move?.remaining ?? 0) / (entity.actorSpeed || actor?.speed || 8))} target=${target}`;
 }
 
 const fixed = value => (Number.isFinite(value) ? value : 0).toFixed(3);

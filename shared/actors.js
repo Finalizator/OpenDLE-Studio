@@ -141,6 +141,8 @@ export function compileActorRecord(actor, { knownActors = new Map(), index = 0 }
     damageFactors: factors,
     radius: clamp(numberProp(properties, 'Radius', 20), 0, 100000),
     height: clamp(numberProp(properties, 'Height', 56), 0, 100000),
+    deathHeight: clamp(numberProp(properties, 'DeathHeight', -1), -1, 100000),
+    burnHeight: clamp(numberProp(properties, 'BurnHeight', -1), -1, 100000),
     mass: clamp(numberProp(properties, 'Mass', 100), 0, 1e12),
     reactionTime: clamp(numberProp(properties, 'ReactionTime', 8), 0, 1000),
     defThreshold: clamp(numberProp(properties, 'DefThreshold', 100), 0, 1000000),
@@ -226,6 +228,13 @@ export const VANILLA_ACTORS = [
     walkFrames: 'ABCD', walkTics: 5, attackFrames: 'EF', attackTics: 6, attackLastTics: 5,
     deathFrames: 'HIJKLMN', deathTics: 5, painFrames: 'O', painTics: 3,
     drops: [{ item: 'Chaingun', chance: 256, amount: 1 }] },
+  { name: 'WolfensteinSS', doomedNum: 84, health: 50, speed: 8, painChance: 170, radius: 20, height: 56, mass: 100,
+    flags: ['MONSTER', 'COUNTKILL', 'SHOOTABLE', 'SOLID', 'FLOORCLIP'], sprite: 'SSWV',
+    sounds: { see: 'wolfss/sight', pain: 'wolfss/pain', death: 'wolfss/death', active: 'wolfss/active', attack: 'wolfss/attack' },
+    seeAction: 'A_Look', walkAction: 'A_Chase', missileAction: 'A_CPosAttack', meleeAction: 'A_CPosAttack',
+    walkFrames: 'AABBCCDD', walkTics: 3, attackFrames: 'EFGFGF', attackTics: 4, attackLastTics: 1,
+    deathFrames: 'IJKLM', deathTics: 5, painFrames: 'HH', painTics: 3,
+    drops: [{ item: 'Clip', chance: 256, amount: 5 }] },
   { name: 'DoomImp', doomedNum: 3001, health: 60, speed: 8, painChance: 200, radius: 20, height: 56, mass: 100,
     flags: ['MONSTER', 'COUNTKILL', 'SHOOTABLE', 'SOLID', 'FLOORCLIP'], sprite: 'TROO',
     sounds: { see: 'impsit', pain: 'imppain', death: 'impdth', active: 'impact' },
@@ -250,8 +259,8 @@ export const VANILLA_ACTORS = [
     seeAction: 'A_Look', walkAction: 'A_Chase', missileAction: 'A_HeadAttack', meleeAction: 'A_HeadAttack',
     walkFrames: 'A', walkTics: 3, attackFrames: 'BCD', attackTics: 6, attackLastTics: 6,
     deathFrames: 'GHIJK', deathTics: 8, painFrames: 'EF', painTics: 3, projectile: 'CacodemonBall' },
-  { name: 'LostSoul', doomedNum: 3006, health: 100, speed: 8, painChance: 256, radius: 16, height: 56, mass: 50,
-    flags: ['MONSTER', 'COUNTKILL', 'SHOOTABLE', 'SOLID', 'FLOAT', 'NOGRAVITY'], sprite: 'SKUL',
+  { name: 'LostSoul', doomedNum: 3006, health: 100, speed: 8, damage: 3, painChance: 256, radius: 16, height: 56, mass: 50,
+    flags: ['MONSTER', 'COUNTKILL', 'SHOOTABLE', 'SOLID', 'FLOAT', 'NOGRAVITY', 'DONTFALL', 'RETARGETAFTERSLAM'], sprite: 'SKUL',
     sounds: { see: 'skulsit', pain: 'skulpain', death: 'skuldth', active: 'skulact' },
     seeAction: 'A_Look', walkAction: 'A_Chase', missileAction: 'A_SkullAttack', meleeAction: 'A_SkullAttack',
     walkFrames: 'AB', walkTics: 6, attackFrames: 'CD', attackTics: 6, attackLastTics: 6,
@@ -274,7 +283,7 @@ export const VANILLA_ACTORS = [
     seeAction: 'A_Look', walkAction: 'A_Chase', missileAction: 'A_BspiAttack', meleeAction: 'A_BspiAttack',
     walkFrames: 'ABCDEF', walkTics: 6, attackFrames: 'GH', attackTics: 6, attackLastTics: 6,
     deathFrames: 'JKLMNOP', deathTics: 6, painFrames: 'I', painTics: 3, projectile: 'ArachnotronPlasma' },
-  { name: 'Revenant', doomedNum: 66, health: 300, speed: 10, painChance: 128, radius: 20, height: 56, mass: 500,
+  { name: 'Revenant', doomedNum: 66, health: 300, speed: 10, painChance: 100, radius: 20, height: 56, mass: 500,
     flags: ['MONSTER', 'COUNTKILL', 'SHOOTABLE', 'SOLID', 'FLOORCLIP'], sprite: 'SKEL',
     sounds: { see: 'skelsit', pain: 'skelpai', death: 'skeldth', active: 'skelact' },
     seeAction: 'A_Look', walkAction: 'A_Chase', missileAction: 'A_SkelMissile', meleeAction: 'A_SkelMissile',
@@ -286,20 +295,20 @@ export const VANILLA_ACTORS = [
     seeAction: 'A_Look', walkAction: 'A_Chase', missileAction: 'A_FatAttack1', meleeAction: 'A_FatAttack1',
     walkFrames: 'ABCDEF', walkTics: 8, attackFrames: 'GH', attackTics: 8, attackLastTics: 8,
     deathFrames: 'KLMNOPQRST', deathTics: 8, painFrames: 'IJ', painTics: 3, projectile: 'FatShot' },
-  { name: 'Archvile', doomedNum: 64, health: 700, speed: 12, painChance: 40, radius: 20, height: 56, mass: 500,
+  { name: 'Archvile', doomedNum: 64, health: 700, speed: 15, painChance: 10, radius: 20, height: 56, mass: 500,
     flags: ['MONSTER', 'COUNTKILL', 'SHOOTABLE', 'SOLID', 'FLOORCLIP'], sprite: 'VILE',
     sounds: { see: 'vilesit', pain: 'vilepain', death: 'viledth', active: 'vileact' },
     seeAction: 'A_Look', walkAction: 'A_VileChase', missileAction: 'A_VileAttack', meleeAction: 'A_VileAttack',
     walkFrames: 'ABCDEF', walkTics: 4, attackFrames: 'GHIJKLMNOP', attackTics: 7, attackLastTics: 7,
     deathFrames: 'QRSTUVWXYZ', deathTics: 7, painFrames: 'Q', painTics: 3, projectile: 'ArchvileFire' },
-  { name: 'SpiderMastermind', doomedNum: 7, health: 3000, speed: 18, painChance: 40, radius: 128, height: 100, mass: 1000,
-    flags: ['MONSTER', 'COUNTKILL', 'SHOOTABLE', 'SOLID', 'FLOORCLIP', 'BOSS'], sprite: 'SPID',
+  { name: 'SpiderMastermind', doomedNum: 7, health: 3000, speed: 12, painChance: 40, radius: 128, height: 100, mass: 1000,
+    flags: ['MONSTER', 'COUNTKILL', 'SHOOTABLE', 'SOLID', 'FLOORCLIP', 'BOSS', 'NORADIUSDMG'], sprite: 'SPID',
     sounds: { see: 'spisit', pain: 'spipain', death: 'spidth', active: 'spiact' },
     seeAction: 'A_Look', walkAction: 'A_Chase', missileAction: 'A_SPosAttack', meleeAction: 'A_SPosAttack',
     walkFrames: 'ABCDEF', walkTics: 5, attackFrames: 'GH', attackTics: 6, attackLastTics: 6,
     deathFrames: 'JKLMNOPQRS', deathTics: 6, painFrames: 'I', painTics: 3 },
   { name: 'Cyberdemon', doomedNum: 16, health: 4000, speed: 16, painChance: 20, radius: 40, height: 110, mass: 1000,
-    flags: ['MONSTER', 'COUNTKILL', 'SHOOTABLE', 'SOLID', 'FLOORCLIP', 'BOSS'], sprite: 'CYBR',
+    flags: ['MONSTER', 'COUNTKILL', 'SHOOTABLE', 'SOLID', 'FLOORCLIP', 'BOSS', 'NORADIUSDMG'], sprite: 'CYBR',
     sounds: { see: 'cybsit', pain: 'cybpain', death: 'cybdth', active: 'cybact' },
     seeAction: 'A_Look', walkAction: 'A_Chase', missileAction: 'A_CyberAttack', meleeAction: 'A_CyberAttack',
     walkFrames: 'ABCD', walkTics: 6, attackFrames: 'EFG', attackTics: 8, attackLastTics: 8,
@@ -366,6 +375,7 @@ const VANILLA_ATTACK_ACTIONS = {
   ZombieMan: { Missile: [FACE, 'A_PosAttack', null] },
   ShotgunGuy: { Missile: [FACE, 'A_SposAttackUseAtkSound', null] },
   ChaingunGuy: { Missile: [FACE, 'A_CPosAttack', 'A_CPosAttack', 'A_CPosRefire'] },
+  WolfensteinSS: { Missile: [FACE, FACE, 'A_CPosAttack', FACE, 'A_CPosAttack', 'A_CPosRefire'] },
   DoomImp: { Melee: [FACE, FACE, 'A_TroopAttack'], Missile: [FACE, FACE, 'A_TroopAttack'] },
   Demon: { Melee: [FACE, FACE, 'A_SargAttack'] },
   Spectre: { Melee: [FACE, FACE, 'A_SargAttack'] },
@@ -382,7 +392,7 @@ const VANILLA_ATTACK_ACTIONS = {
   PainElemental: { Missile: [FACE, FACE, FACE, 'A_PainAttack'] },
 };
 const VANILLA_ATTACK_BRIGHT = {
-  ShotgunGuy: '010', ChaingunGuy: '0110', Cacodemon: '001', LostSoul: '1111',
+  ShotgunGuy: '010', ChaingunGuy: '0110', WolfensteinSS: '001010', Cacodemon: '001', LostSoul: '1111',
   Arachnotron: '1111', Revenant: '1100', Fatso: '0100100100', Archvile: '11111111111',
   SpiderMastermind: '1111', PainElemental: '0011',
 };
@@ -439,7 +449,7 @@ function measuredStates(actor, measured) {
       if (bright && bright.length !== attack.length) throw new Error(`Missing measured ${actor.name} ${label} brightness`);
       attack.forEach((entry, index) => { entry.bright = bright?.[index] === '1'; });
     }
-    const target = label === 'Missile' && ['ChaingunGuy', 'Arachnotron', 'SpiderMastermind'].includes(actor.name)
+    const target = label === 'Missile' && ['ChaingunGuy', 'WolfensteinSS', 'Arachnotron', 'SpiderMastermind'].includes(actor.name)
       ? 'Missile+1' : label === 'Missile' && actor.name === 'LostSoul' ? 'Missile+2' : 'See';
     push(label, [...attack, { kind: 'goto', target }]);
   }
@@ -448,15 +458,34 @@ function measuredStates(actor, measured) {
   push('Pain', [...withAction(framesOf('Pain'), (measured.Pain || []).length - 1, 'A_Pain', false),
     { kind: 'goto', target: 'See' }]);
 
-  // Death ends on a state that holds forever, which the measurement reports as -1.
   const death = framesOf('Death');
   if (death.length) {
-    const last = death.length - 1;
-    death[0].actions = [{ name: 'A_Scream', args: [], named: {} }];
-    death[last - 1 >= 0 ? last - 1 : 0].actions = [{ name: 'A_NoBlocking', args: [], named: {} }];
+    const actions = {
+      ZombieMan: ['I', 'J'], ShotgunGuy: ['I', 'J'], ChaingunGuy: ['I', 'J'], WolfensteinSS: ['J', 'K'],
+      DoomImp: ['J', 'L'], Demon: ['J', 'L'], Spectre: ['J', 'L'],
+      Cacodemon: ['H', 'K'], LostSoul: ['G', 'I'], HellKnight: ['J', 'L'],
+      BaronOfHell: ['J', 'L', 'O'], Arachnotron: ['J', 'K', 'P'], Revenant: ['N', 'O'],
+      Fatso: ['L', 'M', 'T'], Archvile: ['R', 'S'], SpiderMastermind: ['J', 'K', 'S'],
+      Cyberdemon: ['I', 'M', 'P'], PainElemental: ['I', 'L'],
+    }[actor.name];
+    if (actions) {
+      withAction(death, death.findIndex(frame => frame.letter === actions[0]), 'A_Scream', false);
+      withAction(death, death.findIndex(frame => frame.letter === actions[1]),
+        actor.name === 'PainElemental' ? 'A_PainDie' : 'A_NoBlocking', false);
+      if (actions[2]) withAction(death, death.findIndex(frame => frame.letter === actions[2]), 'A_BossDeath', false);
+    }
   }
-  push('Death', [...death, { kind: 'stop' }]);
-  if (measured.XDeath) push('XDeath', [...framesOf('XDeath'), { kind: 'stop' }]);
+  push('Death', [...death, { kind: death.at(-1)?.duration < 0 ? 'stop' : 'null' }]);
+  if (measured.XDeath) {
+    const gib = framesOf('XDeath');
+    const actions = { ZombieMan: ['N', 'O'], ShotgunGuy: ['N', 'O'],
+      ChaingunGuy: ['P', 'Q'], DoomImp: ['O', 'Q'], WolfensteinSS: ['O', 'P'] }[actor.name];
+    if (actions) {
+      withAction(gib, gib.findIndex(frame => frame.letter === actions[0]), 'A_XScream', false);
+      withAction(gib, gib.findIndex(frame => frame.letter === actions[1]), 'A_NoBlocking', false);
+    } else for (const frame of gib) frame.actions = death.find(entry => entry.letter === frame.letter)?.actions || [];
+    push('XDeath', [...gib, { kind: gib.at(-1)?.duration < 0 ? 'stop' : 'null' }]);
+  }
   push('Raise', [...framesOf('Raise'), { kind: 'goto', target: 'See' }]);
   return { frames, labels };
 }
@@ -711,7 +740,7 @@ export function buildVanillaActors() {
   const monsters = VANILLA_ACTORS.map((entry, index) => ({
     id: `actor_${entry.name.toLowerCase()}`,
     name: entry.name, parent: 'Actor', doomedNum: entry.doomedNum, replaces: null,
-    health: entry.health, speed: entry.speed, damage: 0,
+    health: entry.health, speed: entry.speed, damage: entry.damage ?? 0,
     painChance: entry.painChance, painChances: {}, damageFactors: {},
     radius: entry.radius, height: entry.height, mass: entry.mass, reactionTime: 8,
     fastSpeed: 0, damageType: null, species: null, renderStyle: null, alpha: null, scale: null,

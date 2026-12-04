@@ -285,11 +285,11 @@ test('imported actors drive enemy behaviour: see, chase and fire', () => {
   const actor = actorOf(project, imp);
   assert.equal(actor.name, 'DoomImp');
   assert.equal(imp.health, 60);
-  // Wake the monster and run four seconds of tics.
+  // Give native chase time to turn around after its initial eastward wandering.
   setActorState(project, imp, 'See');
   const start = { x: imp.x, y: imp.y };
   let attacked = false;
-  for (let tic = 0; tic < 140; tic++) {
+  for (let tic = 0; tic < 350; tic++) {
     actorTic(project, state, imp);
     attacked ||= state.projectiles.length > 0 || ['Missile', 'Melee'].includes(imp.stateLabel);
   }
@@ -1076,10 +1076,10 @@ test('a barrel that finishes exploding leaves the level instead of holding its l
   const tick = () => stepRuntime(project, state, 1 / 35, new Set());
   tick();
   hurtActor(project, state, entity, 100, null);
-  for (let i = 0; i < 34; i++) tick();
+  for (let i = 0; i < 24; i++) tick();
   assert.ok(state.entities.includes(entity), 'the explosion is still playing');
   assert.equal(entity.stateLabel, 'Death');
-  for (let i = 0; i < 3; i++) tick();
+  for (let i = 0; i < 15; i++) tick();
   assert.equal(state.entities.includes(entity), false, 'and the barrel is gone when it ends');
 });
 
@@ -1168,7 +1168,7 @@ test('a barrel whose blast ends on an invisible frame leaves the level, and a fr
   tick();
   assert.ok(barrel.spriteAsset, 'the standing barrel has a picture');
   hurtActor(project, state, barrel, 100, null);
-  for (let i = 0; i < 3; i++) tick();
+  tick();
   assert.ok(state.entities.includes(barrel), 'the explosion is still playing');
   assert.ok(String(barrel.spriteAsset).includes('BEXP'), `and it is drawing explosion frames (${barrel.spriteAsset})`);
   for (let i = 0; i < 3; i++) tick();

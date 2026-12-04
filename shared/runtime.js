@@ -9,12 +9,12 @@ import { isExpression, evaluateExpression, expressionContext, scalar } from './e
 import { createHUDState, advanceHUD, playHUDAnimation, clearFinishedHUD, validateHUDProperty, hudScreenShown, MAIN_HUD_SCREEN } from './hud.js';
 import { createArrayState } from './arrays.js';
 import { postFxParamDefault } from './post-fx.js';
-import { TIC_RATE, stepActors, advanceThrusts, stepThingGravity, stepProjectiles, runProjectileDeath, beginWeapon, weaponTic, playWeaponState,
-  initialiseActorEntities, installActorProjectileSprites, missileProjectile, saySound, hurtActor, runActions,
+import { TIC_RATE, stepActors, advanceThrusts, advanceActorThrust, stepThingGravity, stepProjectiles, runProjectileDeath, beginWeapon, weaponTic, playWeaponState,
+  initialiseActorEntities, initialiseMapActorStates, installActorProjectileSprites, missileProjectile, saySound, hurtActor, runActions,
   setActorState, actorStateBusy, explodeAt, homeMissile, bfgSpray, projectileActor, labelIndex,
   actorTarget, setActorTarget, actorFlag, actorOf, actorShootable, projectActorIndex, canProjectileHurt } from './actor-runtime.js';
-import { SLOW_TURN_RATIO, SLOW_TURN_TICS, TURN_SPEED, ZERO_MOMENTUM, advanceMomentum, bamPerDegreePerSecond, bobFor,
-  momentumSpeed, resetMomentum, thrustFor, thrustTowards, turnStep } from './player-motion.js';
+import { SLOW_TURN_RATIO, SLOW_TURN_TICS, TURN_SPEED, ZERO_MOMENTUM, bamPerDegreePerSecond, bobFor,
+  frictionMomentum, momentumSpeed, resetMomentum, thrustFor, thrustMomentum, thrustTowards, turnStep } from './player-motion.js';
 import { HL2_MOVEMENT, clampHorizontal, horizontalStep, measuredVelocity } from './source-motion.js';
 import { wallOpeningCoversBody } from './wall-openings.js';
 
@@ -188,6 +188,8 @@ function archetypeMatches(state, picks, source) {
   const matching = pickedInstances(state, picks, source.forEachType);
   const archetype = requiredArchetype(source);
   if (!archetype) return matching;
+  if (source.forEachType === 'projectile') return matching.filter(projectile =>
+    projectile.actorName?.toLowerCase() === archetype);
   const only = entityLookup(state).byActor?.get(archetype);
   if (!only?.length) return [];
   // A pick has already narrowed the type; intersect with it rather than walking everything.
@@ -309,7 +311,8 @@ function settleSpawnCeiling(project, entities, sectors) {
 }
 
 export function createRuntime(project, { settings = {}, screen = 'playing', gameMode = false, progress, addons = null,
-  saveFiles = null } = {}) {
+  saveFiles = null, rngSeed = 1 } = {}) {
+  if (!Number.isInteger(rngSeed) || rngSeed < 0 || rngSeed > 0xffffffff) throw new Error('Doom RNG seed must be an unsigned 32-bit integer');
   // Missile artwork has to exist before the renderer builds its sprite index.
   installActorProjectileSprites(project);
   const spawn = project.map.entities.find(entity => entity.type === 'player');
@@ -354,7 +357,7 @@ export function createRuntime(project, { settings = {}, screen = 'playing', game
     newGameLevel: project.game && project.gameMenus?.episodes?.length === 1 ? project.gameMenus.episodes[0].levelId : null,
     player: { x: spawn.x, y: spawn.y, angle: spawn.angle * Math.PI / 180, pitch: 0, up: [...WORLD_UP] },
     // Momentum is Doom's, in map units per tic; see shared/player-motion.js.
-    momentum: { x: 0, y: 0, z: 0 }, playerClock: 0, turnHeld: 0, turnRequest: 0,
+    momentum: { x: 0, y: 0, z: 0 }, playerClock: 0, playerJumpQueued: false, turnHeld: 0, turnRequest: 0,
     // Half-Life movement is opt-in; a project that installs it runs this model instead.
     motionModel: 'doom', motionSettings: { ...HL2_MOVEMENT }, motion: { x: 0, y: 0, z: 0 },
     sourceGrounded: false,
@@ -374,7 +377,7 @@ export function createRuntime(project, { settings = {}, screen = 'playing', game
     // campaign carry-over: entering with 50 health is not 50 damage.
     hudState: createHUDState(project, playerStats),
     randomSeed: 1,
-    ...(progress?.doomRandom ? { doomRandom: structuredClone(progress.doomRandom) } : {}),
+    doomRandom: progress?.doomRandom ? structuredClone(progress.doomRandom) : { seed: rngSeed, streams: new Map() },
     sounds: [],
     // Rumbles a rule asked for this frame, drained by whatever is holding the controllers.
     rumbles: [],
@@ -456,6 +459,7 @@ export function createRuntime(project, { settings = {}, screen = 'playing', game
     physics: null,
     scripts: null,
   };
+  initialiseMapActorStates(project, state);
   if (addons) setAddonHooks(state, addons);
   // The one thing an actor definition can do that leaves the level: Doom's `G_ExitLevel`, which
   // the Icon of Sin's last frame calls. An exit line and the boss go through the same transition,
@@ -968,7 +972,7 @@ function advanceScreenFade(state, dt) {
   if (progress >= 1) { state.screenFade = null; state.screenFadeFrom = null; }
 }
 
-export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
+export function stepRuntime(project, state, dt, keys, pressed = new Set(), observers = null) {
   if (state.worldTerminalActive) {
     keys = new Set(keys); pressed = new Set(pressed);
     for (const key of ['Mouse0', 'Mouse2']) { keys.delete(key); pressed.delete(key); }
@@ -1087,7 +1091,6 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
   advanceCameras(project, state, dt);
   // Things the map left in the air fall under the map's own gravity, which is how Lullaby's
   // title map rains its stars. It runs after the planes so a star lands on the floor it sees.
-  stepThingGravity(project, state, dt);
   stage('sectors');
   const manualUse = !hud.cursor && state.playerStats.health > 0 && pressed.has('KeyE');
   const usedWall = manualUse ? useWall(state) : null;
@@ -1137,7 +1140,7 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
   // are only built when that path is actually taken.
   const canMove = state.physics ? null : (cacheFor(state).canMove ||= fallbackMovement(state));
   const previousPosition = { x: player.x, y: player.y };
-  const grounded = state.physics ? state.physics.grounded : true;
+  let grounded = state.physics ? state.physics.grounded : true;
   const jumpHeld = state.settings.jumping && !hud.cursor && state.playerStats.health > 0 &&
     (state.scriptedInput ? state.input.jump : pressed.has('Space'));
   const bunnyhop = state.bunnyhop ||= { multiplier: 1, chain: 0, airborne: false, lastJump: -Infinity, lastLanding: -Infinity };
@@ -1169,7 +1172,15 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
   state.playerClock -= wholeTics;
   // A project can run Half-Life's movement instead of Doom's; see shared/source-motion.js.
   const sourceModel = state.motionModel === 'source' ? state.motionSettings : null;
-  if (sourceModel) state.physics?.beginPlayerFrame?.();
+  state.physics?.syncWorld();
+  state.physics?.beginPlayerFrame?.();
+  state.playerJumpQueued ||= Boolean(jumpHeld);
+  const playerJump = state.playerJumpQueued;
+  if (tics) state.playerJumpQueued = false;
+  if (tics && !sourceModel && !swimming && state.physics?.preparePlayerTic) {
+    state.physics.preparePlayerTic();
+    grounded = state.physics.grounded;
+  }
   for (let tic = 0; tic < tics; tic++) {
     if (turnBam) {
       const radians = state.scriptedInput
@@ -1192,7 +1203,7 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
       const tick = 1 / TIC_RATE;
       // `CheckJumpButton`, once: `jumpHeld` is the press edge, not the held key. A swimmer's
       // stroke is the water's, exactly as it is under the controller.
-      if (grounded && jumpHeld && !swimming) {
+      if (grounded && playerJump && tic === 0 && !swimming) {
         state.motion = { x: state.motion.x, y: state.motion.y, z: sourceModel.jumpSpeed };
         state.sourceGrounded = false;
       }
@@ -1233,18 +1244,41 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
     // event turns gravity onto a wall: forward and strafe stay on that surface.
     const basis = playerBasis(player.up), cosHeading = Math.cos(player.angle), sinHeading = Math.sin(player.angle);
     state.momentum ||= { x: 0, y: 0, z: 0 };
-    const advanced = advanceMomentum(state.momentum, {
+    const worldThrust = {
       x: (basis.forward[0] * cosHeading + basis.right[0] * sinHeading) * thrust.forward
         + (basis.right[0] * cosHeading - basis.forward[0] * sinHeading) * thrust.side,
       y: (basis.forward[1] * cosHeading + basis.right[1] * sinHeading) * thrust.forward
         + (basis.right[1] * cosHeading - basis.forward[1] * sinHeading) * thrust.side,
       z: (basis.forward[2] * cosHeading + basis.right[2] * sinHeading) * thrust.forward
         + (basis.right[2] * cosHeading - basis.forward[2] * sinHeading) * thrust.side,
-    }, { grounded });
+    };
+    const advanced = thrustMomentum(state.momentum, worldThrust, { grounded });
     // A stopped player gets its own zero: the shared one is frozen, and the wall-stop code
     // further down zeroes axes on `state.momentum`. Storing the frozen object made a player
     // pressed against a wall throw and kill the preview.
     state.momentum = advanced === ZERO_MOMENTUM ? { x: 0, y: 0, z: 0 } : advanced;
+    observers?.playerThink?.();
+    const velocity = momentumSpeed(state.momentum);
+    if (waterScale < 1) { velocity.x *= waterScale; velocity.y *= waterScale; }
+    const tick = 1 / TIC_RATE, dx = velocity.x * tick, dy = velocity.y * tick;
+    const before = { x: player.x, y: player.y };
+    if (state.physics) {
+      const clipped = state.physics.step(tick, { ...velocity, tic: true, jump: playerJump && tic === 0, up: player.up,
+        water: water ? { level: water.level, settings: water.settings, pitch: player.pitch || 0, forward: forwardAxis } : null });
+      if (clipped) { state.momentum.x = clipped.x; state.momentum.y = clipped.y; }
+      grounded = state.physics.grounded;
+    } else {
+      const currentFloor = sectorAt(state.sectors, player.x, player.y)?.floorHeight;
+      if (canMove(player.x + dx, player.y, currentFloor)) player.x += dx;
+      if (canMove(player.x, player.y + dy, currentFloor)) player.y += dy;
+    }
+    const stopped = state.physics?.blocked ?? {
+      x: Math.abs(dx) > BLOCKED_STEP && player.x === before.x ? WALL_SUBSTEPS : 0,
+      y: Math.abs(dy) > BLOCKED_STEP && player.y === before.y ? WALL_SUBSTEPS : 0,
+    };
+    const friction = frictionMomentum(state.momentum, worldThrust, { grounded: state.physics?.frictionGrounded ?? grounded,
+      blocked: { x: stopped.x >= WALL_SUBSTEPS, y: stopped.y >= WALL_SUBSTEPS } });
+    state.momentum = friction === ZERO_MOMENTUM ? { x: 0, y: 0, z: 0 } : friction;
   }
   state.sourceGrounded = grounded;
   if (tics) {
@@ -1262,21 +1296,14 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
   // body actually travels at rather than to the momentum the model accumulates: a player who
   // steps out of a pool has not forgotten how to run.
   const velocity = sourceModel ? { ...state.motion } : momentumSpeed(state.momentum);
-  if (waterScale < 1 && !sourceModel) { velocity.x *= waterScale; velocity.y *= waterScale; }
   const dx = velocity.x * dt, dy = velocity.y * dt, dz = velocity.z * dt;
-  state.physics?.syncWorld();
-  if (state.physics && sourceModel) {
+  if (state.physics) {
+    if (!sourceModel) state.physics.step(dt, { worldOnly: true });
     // The Source model already moved, on each tic it ran. A frame that ran none has nothing to
     // move and is left alone; the surfaces are still read, because a condition can ask about them
     // on any frame.
     if (projectUsesSurfaces(project)) state.surfaces = state.physics.probeSurfaces?.(player.up) || [];
-  } else if (state.physics) {
-    state.physics.step(dt, { x: velocity.x, y: velocity.y, z: velocity.z, jump: jumpHeld, up: player.up,
-      water: water ? { level: water.level, settings: water.settings, pitch: player.pitch || 0, forward: forwardAxis } : null });
-    // Surfaces the capsule touches, for the wall-walking events and conditions.
-    if (projectUsesSurfaces(project)) state.surfaces = state.physics.probeSurfaces?.(player.up) || [];
-  }
-  else {
+  } else if (sourceModel) {
     const currentFloor = sectorAt(state.sectors, player.x, player.y)?.floorHeight;
     if (canMove(player.x + dx, player.y, currentFloor)) player.x += dx;
     if (canMove(player.x, player.y + dy, currentFloor)) player.y += dy;
@@ -1291,21 +1318,6 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
       state.motion = clampHorizontal({ x: measured.x, y: measured.y, z: 0 }, sourceModel);
       state.momentum = { x: state.motion.x / TIC_RATE, y: state.motion.y / TIC_RATE, z: 0 };
     }
-  }
-  // Doom drops the momentum of an axis the player could not move along, so pushing at a
-  // wall does not bank speed that is released when it opens. The physics world reports which
-  // axes the character controller was stopped on; without one, the plain walking path moves
-  // the player exactly as far as it asked to or not at all.
-  if (state.momentum && !sourceModel) {
-    // A physics world reports it, because it is the only thing that knows whether a move was
-    // refused; the plain walking path moves the player exactly as far as it asked to or not
-    // at all, so it can answer the same question itself.
-    const stopped = state.physics?.blocked ?? {
-      x: Math.abs(dx) > BLOCKED_STEP && player.x === previousPosition.x ? WALL_SUBSTEPS : 0,
-      y: Math.abs(dy) > BLOCKED_STEP && player.y === previousPosition.y ? WALL_SUBSTEPS : 0,
-    };
-    if (stopped.x >= WALL_SUBSTEPS) state.momentum.x = 0;
-    if (stopped.y >= WALL_SUBSTEPS) state.momentum.y = 0;
   }
   stage('physics');
   // Nothing can be crossed by a player who has not moved, and walking the whole wall
@@ -1340,6 +1352,7 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
       }
       if (byActor.size) actorFrameRoots.set(phase, byActor);
     }
+    stepThingGravity(project, state, dt, { skipEnemies: true });
     stepActors(project, state, dt, (entity, actor, action, context) => {
       const name = String(entity.actorName || '').toLowerCase();
       const owned = [...actorFrameRoots.values()].some(byActor => byActor.get(name)?.some(event => event.enabled));
@@ -1350,9 +1363,9 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
         for (const phase of actorFrameRoots.keys()) runRules(phase, false, frame.actorTrigger);
       } finally { frame.actorTrigger = previous; }
       return { owned, ranAI: trigger.ranAI };
-    });
+    }, entity => advanceActorThrust(project, state, entity));
     // Blast momentum, on the same tic clock: a barrel a blast shoved travels before it goes off.
-    advanceThrusts(project, state, dt);
+    advanceThrusts(project, state, dt, { skipEnemies: true });
     // An actor whose state reached S_NULL is gone, not a frame held for ever: a destroyed
     // barrel leaves the level the way Doom's does.
     for (const entity of [...state.entities]) if (entity.actorState?.gone) removeEntityFromLevel(state, entity);
@@ -1365,14 +1378,22 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
   stage('actors');
   stepProjectiles(project, state, dt);
   settleGroundActors(state);
-  advanceProjectiles(state, dt, projectile => runProjectileDeath(project, state, projectile),
-    (entity, amount, source, damageType) => hurtActor(project, state, entity, amount, source, damageType),
+  advanceProjectiles(state, dt, projectile => {
+    const actor = projectileActor(project, projectile);
+    const index = actor ? labelIndex(actor, 'Death') : null;
+    if (index !== null) {
+      projectile.actorState = { ...projectile.actorState, index };
+      for (const phase of ruleTree(project).phases.keys()) runRules(phase, false, { entity: projectile, projectile: true });
+    }
+    runProjectileDeath(project, state, projectile);
+  },
+    (entity, amount, source, damageType, inflictor) => hurtActor(project, state, entity, amount, source, damageType, inflictor),
     (entity, source) => canProjectileHurt(project, state, entity, source),
     entity => {
       if (entity === state.player) return true;
       const actor = actorOf(project, entity);
-      return (entity.type === 'enemy' && actorShootable(project, entity)) || actorFlag(actor, 'SOLID', entity);
-    });
+      return (entity.type === 'enemy' && actorShootable(project, entity)) || (entity.solid !== false && actorFlag(actor, 'SOLID', entity));
+    }, { nativeDt: tics / TIC_RATE });
   stage('projectiles');
   applySectorDamage(state, dt);
   activateWallTriggers(state);
@@ -1399,7 +1420,8 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
   function runRules(phase, signalDispatch = false, trigger = null) {
     const tree = ruleTree(project);
     const byActor = trigger && actorFrameRoots?.get(phase);
-    const roots = trigger ? [...(byActor?.get('') || []),
+    const roots = trigger?.projectile ? tree.phases.get(phase)?.filter(source =>
+      !source.projectileActor || source.projectileActor.toLowerCase() === trigger.entity.actorName?.toLowerCase()) : trigger ? [...(byActor?.get('') || []),
       ...(byActor?.get(String(trigger.entity.actorName || '').toLowerCase()) || [])] : tree.phases.get(phase);
     if (!roots?.length) return;
     const instances = cacheFor(state).instances ||= new Map();
@@ -1478,8 +1500,11 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
       const actorFrameRule = [source.condition, ...(source.conditions || [])]
         .some(condition => condition?.type === 'actorAIFrame');
       if (trigger) {
-        if (!actorFrameRule || source.forEachType !== trigger.entity.type) continue;
-        visit(source, trigger.entity.id, ownPick(new Map(), trigger.entity.type, trigger.entity.id));
+        const type = trigger.projectile ? 'projectile' : trigger.entity.type;
+        const frameRule = trigger.projectile ? [source.condition, ...(source.conditions || [])]
+          .some(condition => condition?.type === 'projectileState') : actorFrameRule;
+        if (!frameRule || source.forEachType !== type) continue;
+        visit(source, trigger.entity.id, ownPick(new Map(), type, trigger.entity.id));
         if (phase !== 'interface' && state.gameScreen !== 'playing') break;
         continue;
       }
@@ -1839,7 +1864,9 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set()) {
         const actor = projectile ? projectileActor(project, projectile) : null;
         const index = projectile?.actorState?.index ?? null;
         const label = actor && index !== null ? labelIndex(actor, condition.state) : null;
-        return index !== null && label !== null && index === label;
+        if (index === null || label === null || index < label) return false;
+        const next = Object.values(actor.states.labels).filter(value => value > label);
+        return index < Math.min(Infinity, ...next);
       }
       if (condition.type === 'acsInventory') {
         const count = state.scripts?.host?.checkInventory(String(condition.item ?? ''), 'player') ?? 0;
@@ -3125,6 +3152,7 @@ function missileShot(project, action) {
   return { ...action,
     speed: action.speed || missile.speed, damage: Number.isFinite(action.damage) ? action.damage : missile.damage,
     actorId: missile.actorId, actorName: missile.name, damageType: missile.damageType || null,
+    collisionRadius: missile.collisionRadius, height: missile.height,
     // A clip the rule already carries (the sheet fills projectile clips when the art is
     // imported) wins over nothing: the actor's own clip is only a fallback.
     clipId: action.clipId || missile.clipId || null,
@@ -3161,6 +3189,7 @@ function applyWeaponAttack(project, state) {
       radius: shot.radius, color: '#66bbff', sound: null,
       clipId: missile?.clipId || null, impactClipId: missile?.impactClipId || null,
       actorId: missile?.actorId || shot.actorId || null, actorName: missile?.name || shot.missile || null,
+      collisionRadius: missile?.collisionRadius ?? 0, height: missile?.height ?? 0,
       damageType: missile?.damageType || null,
       angleOffset: spread ? spread.angle : shot.angle || 0,
       spawnOffset: shot.spawnofs || 0, spawnHeight: shot.spawnheight || 0,

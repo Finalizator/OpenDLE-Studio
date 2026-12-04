@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createProject, validateProject } from '../shared/project.js';
 import { installEngineScripts } from '../shared/engine-script.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
-import { launchProjectile, advanceProjectiles, canSeePlayer, canHearPlayer, moveEnemy, soundEvent, entityDistance, enemyHitscan, enemyAttackChance } from '../shared/combat.js';
+import { launchProjectile, advanceProjectiles, canSeePlayer, canHearPlayer, moveEnemy, soundEvent, entityDistance, enemyHitscan, enemyAttackChance, segmentBoxInterval } from '../shared/combat.js';
 import { actorShootable, explodeAt } from '../shared/actor-runtime.js';
 import { buildVanillaActors } from '../shared/actors.js';
 import { doomSound, wavSound } from '../shared/sound.js';
@@ -15,6 +15,11 @@ import { applyTool } from '../server/tools.js';
 
 const enemy = (id = 'enemy', x = 0, y = 0, doomType = 3004) => ({ id, name: id, type: 'enemy', x, y, angle: 180, doomType, health: 10000 });
 const tick = (project, state, keys = [], dt = .05) => stepRuntime(project, state, dt, new Set(keys));
+test('native square contacts preserve the oriented diagonal corner rule', () => {
+  assert.ok(segmentBoxInterval({ x: -256, y: -1280 }, { x: -64, y: -960 }, -96, -1096, 31));
+  assert.equal(segmentBoxInterval({ x: -64, y: -960 }, { x: -256, y: -1280 }, -96, -1096, 31), null);
+});
+
 function weapons() {
   const project = installEngineScripts(createProject());
   project.map.entities.push(enemy());

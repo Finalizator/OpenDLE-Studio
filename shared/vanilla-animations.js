@@ -3375,6 +3375,207 @@ export const VANILLA_ANIMATIONS = {
       }
     ]
   },
+  WolfensteinSS: {
+    Spawn: [
+      {
+        sprite: 34,
+        letter: "A",
+        tics: 10
+      },
+      {
+        sprite: 34,
+        letter: "B",
+        tics: 10
+      }
+    ],
+    See: [
+      {
+        sprite: 34,
+        letter: "A",
+        tics: 3
+      },
+      {
+        sprite: 34,
+        letter: "A",
+        tics: 3
+      },
+      {
+        sprite: 34,
+        letter: "B",
+        tics: 3
+      },
+      {
+        sprite: 34,
+        letter: "B",
+        tics: 3
+      },
+      {
+        sprite: 34,
+        letter: "C",
+        tics: 3
+      },
+      {
+        sprite: 34,
+        letter: "C",
+        tics: 3
+      },
+      {
+        sprite: 34,
+        letter: "D",
+        tics: 3
+      },
+      {
+        sprite: 34,
+        letter: "D",
+        tics: 3
+      }
+    ],
+    Missile: [
+      {
+        sprite: 34,
+        letter: "E",
+        tics: 10
+      },
+      {
+        sprite: 34,
+        letter: "F",
+        tics: 10
+      },
+      {
+        sprite: 34,
+        letter: "G",
+        tics: 4
+      },
+      {
+        sprite: 34,
+        letter: "F",
+        tics: 6
+      },
+      {
+        sprite: 34,
+        letter: "G",
+        tics: 4
+      },
+      {
+        sprite: 34,
+        letter: "F",
+        tics: 1
+      }
+    ],
+    Pain: [
+      {
+        sprite: 34,
+        letter: "H",
+        tics: 3
+      },
+      {
+        sprite: 34,
+        letter: "H",
+        tics: 3
+      }
+    ],
+    Death: [
+      {
+        sprite: 34,
+        letter: "I",
+        tics: 5
+      },
+      {
+        sprite: 34,
+        letter: "J",
+        tics: 5
+      },
+      {
+        sprite: 34,
+        letter: "K",
+        tics: 5
+      },
+      {
+        sprite: 34,
+        letter: "L",
+        tics: 5
+      },
+      {
+        sprite: 34,
+        letter: "M",
+        tics: -1
+      }
+    ],
+    XDeath: [
+      {
+        sprite: 34,
+        letter: "N",
+        tics: 5
+      },
+      {
+        sprite: 34,
+        letter: "O",
+        tics: 5
+      },
+      {
+        sprite: 34,
+        letter: "P",
+        tics: 5
+      },
+      {
+        sprite: 34,
+        letter: "Q",
+        tics: 5
+      },
+      {
+        sprite: 34,
+        letter: "R",
+        tics: 5
+      },
+      {
+        sprite: 34,
+        letter: "S",
+        tics: 5
+      },
+      {
+        sprite: 34,
+        letter: "T",
+        tics: 5
+      },
+      {
+        sprite: 34,
+        letter: "U",
+        tics: 5
+      },
+      {
+        sprite: 34,
+        letter: "V",
+        tics: -1
+      }
+    ],
+    Raise: [
+      {
+        sprite: 34,
+        letter: "M",
+        tics: 5
+      },
+      {
+        sprite: 34,
+        letter: "L",
+        tics: 5
+      },
+      {
+        sprite: 34,
+        letter: "K",
+        tics: 5
+      },
+      {
+        sprite: 34,
+        letter: "J",
+        tics: 5
+      },
+      {
+        sprite: 34,
+        letter: "I",
+        tics: 5
+      }
+    ]
+  },
   ZombieMan: {
     Spawn: [
       {
@@ -3624,6 +3825,28 @@ export const SPRITE_ANIMATIONS = {
       "letters": "HIJKLMN",
       tics: 4,
       "frames": 7
+    }
+  },
+  SSWV: {
+    "see": {
+      "letters": "ABCD",
+      tics: 6,
+      "frames": 8
+    },
+    "missile": {
+      "letters": "EFGFGF",
+      tics: 6,
+      "frames": 6
+    },
+    pain: {
+      "letters": "H",
+      tics: 6,
+      "frames": 2
+    },
+    "death": {
+      "letters": "IJKLM",
+      tics: 4,
+      "frames": 5
     }
   },
   TROO: {

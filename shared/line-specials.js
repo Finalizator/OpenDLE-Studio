@@ -396,6 +396,18 @@ export function executeSpecial(project, state, special, rawArgs = [], options = 
       return planes('byValue', 'floorHeight', -(special === 36 ? arg3 * 8 : arg3), { sound: 'DSPSTART' });
     case 21: case 241: // Floor_LowerToLowest(TxTy)
       return planes('toLowest', 'floorHeight', 0, { sound: 'DSPSTART' });
+    case 240: { // Floor_RaiseByTexture
+      let moved = 0;
+      for (const sector of sectors) {
+        const textures = state.walls.filter(wall => wall.left && wall.right &&
+          (wall.left.sectorId === sector.id || wall.right.sectorId === sector.id))
+          .flatMap(wall => [wall.left.lower, wall.right.lower]);
+        const height = Math.min(32000, ...project.assets.filter(asset => textures.includes(asset.id) && asset.height > 0)
+          .map(asset => asset.height));
+        if (movePlane(state, sector, 'floorHeight', sector.floorHeight + height, planeSpeed, { sound: 'DSPSTART' })) moved++;
+      }
+      return moved;
+    }
     case 258: // Floor_LowerToLowestCeiling — down to the lowest surrounding ceiling
       return floorToCeilings((sector, ceilings) => ceilings.length ? Math.min(...ceilings) : null);
     case 22: // Floor_LowerToNearest

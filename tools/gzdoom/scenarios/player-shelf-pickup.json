@@ -1,0 +1,13 @@
+{
+  "name": "player-shelf-pickup",
+  "iwad": "Projects/freedoom2.wad",
+  "map": "MAP01",
+  "skill": 3,
+  "tics": 30,
+  "demo": "walk",
+  "action": "aim",
+  "angle": 180,
+  "playerStart": { "x": 320, "y": 88 },
+  "playerHealth": 41,
+  "soloMonsters": true
+}

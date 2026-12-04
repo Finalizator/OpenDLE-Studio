@@ -52,6 +52,15 @@ class OpenDLETrace : StaticEventHandler
 
 		CVar invulnerable = CVar.GetCVar('odt_invulnerable');
 		if (invulnerable && invulnerable.GetInt() && players[0].mo != null) players[0].cheats |= CF_GODMODE2;
+		CVar health = CVar.GetCVar('odt_player_health');
+		if (health && players[0].mo != null) players[0].health = players[0].mo.health = health.GetInt();
+		if (CVar.GetCVar('odt_relocate').GetInt() && players[0].mo != null)
+		{
+			Actor player = players[0].mo;
+			player.SetOrigin((CVar.GetCVar('odt_player_x').GetFloat(), CVar.GetCVar('odt_player_y').GetFloat(), 0), false);
+			player.FindFloorCeiling();
+			player.SetOrigin((player.pos.x, player.pos.y, player.floorz), false);
+		}
 
 		// Aiming is set once, at load. Writing the player's angle every tic hung the engine
 		// after a few seconds, and writing velocity wedges it against a wall: a trace may
@@ -59,6 +68,18 @@ class OpenDLETrace : StaticEventHandler
 		if (scripted == "aim" && players[0].mo != null) players[0].mo.angle = GetCvarAngle();
 		CVar faced = CVar.GetCVar('odt_face');
 		if (faced && faced.GetInt() != 0 && players[0].mo != null) SpawnWatched();
+		CVar second = CVar.GetCVar('odt_second');
+		if (second && second.GetString() != "" && players[0].mo != null)
+		{
+			Actor player = players[0].mo;
+			double distance = CVar.GetCVar('odt_second_distance').GetFloat();
+			vector3 placement = player.pos;
+			placement.x += cos(player.angle) * distance;
+			placement.y += sin(player.angle) * distance;
+			placement.z = Actor.ONFLOORZ;
+			secondary = SpawnClass(second.GetString(), placement);
+			if (secondary != null) secondary.angle = atan2(player.pos.y - secondary.pos.y, player.pos.x - secondary.pos.x);
+		}
 
 		// The watched actor may not exist yet when the level loads (a `summon` runs after
 		// this), so the state table is dumped from the first instance seen while ticking.
@@ -145,30 +166,37 @@ class OpenDLETrace : StaticEventHandler
 		if (floorCvar && floorCvar.GetInt()) placement.z = Actor.ONFLOORZ;
 		else placement.z += 8;
 
-		if (name == "ZombieMan") spawned = Actor.Spawn("ZombieMan", placement);
-		else if (name == "ShotgunGuy") spawned = Actor.Spawn("ShotgunGuy", placement);
-		else if (name == "ChaingunGuy") spawned = Actor.Spawn("ChaingunGuy", placement);
-		else if (name == "DoomImp") spawned = Actor.Spawn("DoomImp", placement);
-		else if (name == "Demon") spawned = Actor.Spawn("Demon", placement);
-		else if (name == "Spectre") spawned = Actor.Spawn("Spectre", placement);
-		else if (name == "Cacodemon") spawned = Actor.Spawn("Cacodemon", placement);
-		else if (name == "LostSoul") spawned = Actor.Spawn("LostSoul", placement);
-		else if (name == "HellKnight") spawned = Actor.Spawn("HellKnight", placement);
-		else if (name == "BaronOfHell") spawned = Actor.Spawn("BaronOfHell", placement);
-		else if (name == "Arachnotron") spawned = Actor.Spawn("Arachnotron", placement);
-		else if (name == "Revenant") spawned = Actor.Spawn("Revenant", placement);
-		else if (name == "Fatso") spawned = Actor.Spawn("Fatso", placement);
-		else if (name == "Archvile") spawned = Actor.Spawn("Archvile", placement);
-		else if (name == "SpiderMastermind") spawned = Actor.Spawn("SpiderMastermind", placement);
-		else if (name == "Cyberdemon") spawned = Actor.Spawn("Cyberdemon", placement);
-		else if (name == "PainElemental") spawned = Actor.Spawn("PainElemental", placement);
-		else if (name == "CommanderKeen") spawned = Actor.Spawn("CommanderKeen", placement);
-		else Console.Printf("ODT ERROR spawn: %s is not in the tracer's class table\n", name);
+		spawned = SpawnClass(name, placement);
 
 		if (spawned == null) { Console.Printf("ODT ERROR spawn: %s could not be placed\n", name); return; }
 		// Facing the player once, at spawn: a summoned monster starts with its back turned
 		// and A_Look never fires. This is one-off setup, like the player's aim.
 		spawned.angle = atan2(player.pos.y - spawned.pos.y, player.pos.x - spawned.pos.x);
+	}
+
+	Actor SpawnClass(string name, vector3 placement)
+	{
+		if (name == "ZombieMan") return Actor.Spawn("ZombieMan", placement);
+		if (name == "ShotgunGuy") return Actor.Spawn("ShotgunGuy", placement);
+		if (name == "ChaingunGuy") return Actor.Spawn("ChaingunGuy", placement);
+		if (name == "WolfensteinSS") return Actor.Spawn("WolfensteinSS", placement);
+		if (name == "DoomImp") return Actor.Spawn("DoomImp", placement);
+		if (name == "Demon") return Actor.Spawn("Demon", placement);
+		if (name == "Spectre") return Actor.Spawn("Spectre", placement);
+		if (name == "Cacodemon") return Actor.Spawn("Cacodemon", placement);
+		if (name == "LostSoul") return Actor.Spawn("LostSoul", placement);
+		if (name == "HellKnight") return Actor.Spawn("HellKnight", placement);
+		if (name == "BaronOfHell") return Actor.Spawn("BaronOfHell", placement);
+		if (name == "Arachnotron") return Actor.Spawn("Arachnotron", placement);
+		if (name == "Revenant") return Actor.Spawn("Revenant", placement);
+		if (name == "Fatso") return Actor.Spawn("Fatso", placement);
+		if (name == "Archvile") return Actor.Spawn("Archvile", placement);
+		if (name == "SpiderMastermind") return Actor.Spawn("SpiderMastermind", placement);
+		if (name == "Cyberdemon") return Actor.Spawn("Cyberdemon", placement);
+		if (name == "PainElemental") return Actor.Spawn("PainElemental", placement);
+		if (name == "CommanderKeen") return Actor.Spawn("CommanderKeen", placement);
+		Console.Printf("ODT ERROR spawn: %s is not in the tracer's class table\n", name);
+		return null;
 	}
 
 	override void WorldTick()
@@ -241,6 +269,15 @@ class OpenDLETrace : StaticEventHandler
 			if (!statesDumped) { statesDumped = true; DumpStates(watched); }
 			PrintActor("watch", watched);
 		}
+		if (secondary != null) PrintActor("second", secondary);
+		if (CVar.GetCVar('odt_children').GetInt())
+		{
+			ThinkerIterator children = ThinkerIterator.Create("LostSoul");
+			Actor child;
+			int index = 0;
+			while ((child = Actor(children.Next())) != null)
+				if (child != watched) PrintActor(String.Format("skull%d", index++), child);
+		}
 
 		// A plane that a map scrolls moves the flat's offsets and nothing else.
 		if (scrollLines > 0 && Level.Sectors.Size() > 0)
@@ -282,11 +319,12 @@ class OpenDLETrace : StaticEventHandler
 		// trace reports the number it is built from: `bob` is the squared bob velocity,
 		// capped at 16. (`BobTimer` is a native field with no script name, so the swing's
 		// phase is not visible here; it advances one per player tic.)
-		Console.Printf("ODT %d %s cls=%s x=%.3f y=%.3f z=%.3f vx=%.3f vy=%.3f vz=%.3f angle=%.3f pitch=%.3f health=%d tics=%d spr=%d frame=%d bob=%.3f\n",
+		Console.Printf("ODT %d %s cls=%s x=%.3f y=%.3f z=%.3f vx=%.3f vy=%.3f vz=%.3f angle=%.3f pitch=%.3f health=%d tics=%d spr=%d frame=%d bob=%.3f movedir=%d movecount=%d target=%d\n",
 			Level.time, tag, a.GetClassName(), a.pos.x, a.pos.y, a.pos.z,
 			a.vel.x, a.vel.y, a.vel.z, a.angle, a.pitch, a.health, a.tics,
 			a.curstate.sprite, a.curstate.Frame,
-			a.player ? a.player.bob : 0);
+			a.player ? a.player.bob : 0, a.movedir, a.movecount,
+			a.target == null ? -1 : a.target == players[0].mo ? 0 : a.target == spawned ? 1 : a.target == secondary ? 2 : -1);
 	}
 
 	// Damage and death are the behaviour that matters most and the hardest to read out of
@@ -318,6 +356,7 @@ class OpenDLETrace : StaticEventHandler
 	bool statesDumped;
 	/** The actor this run placed, so its first tic can be described on tic zero. */
 	Actor spawned;
+	Actor secondary;
 
 	/** The actor a scenario watches: the first one of that class with that tid. */
 	Actor Watched()

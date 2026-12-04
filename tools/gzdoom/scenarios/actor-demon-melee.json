@@ -9,7 +9,7 @@
   "angle": 90,
   "face": true,
   "spawnActor": "Demon",
-  "spawnDistance": 48,
+  "spawnDistance": 56,
   "spawnFloor": true,
   "soloMonsters": true
 }

@@ -25,12 +25,13 @@ const actorOf = (name, health, states, flags = {}) => ({
 });
 
 /** One open room, a player on the right, a monster on the left. */
-function room(monsterName, { distance = 120, actions = ['A_Look'] } = {}) {
+function room(monsterName, { distance = 120, actions = ['A_Look'], doomType } = {}) {
   const project = createProject();
   project.events = [];
   project.map.entities = [
     { id: 'player', type: 'player', name: 'Player', x: 0, y: 0, angle: 180 },
-    { id: 'monster', type: 'enemy', name: monsterName, actorName: monsterName, x: -distance, y: 0, angle: 0, health: 100 },
+    { id: 'monster', type: 'enemy', name: monsterName, actorName: monsterName, x: -distance, y: 0, angle: 0, health: 100,
+      ...(doomType ? { doomType } : {}) },
   ];
   project.map.entities = [{ ...project.map.entities[0], x: 0 }, { ...project.map.entities[1] }];
   project.actors = [actorOf(monsterName, 100, [
@@ -48,6 +49,25 @@ function room(monsterName, { distance = 120, actions = ['A_Look'] } = {}) {
   return { project, state, monster, tick };
 }
 
+test('a map-placed actor starts inside its randomized native Spawn frame without running its action', () => {
+  const { state, monster } = room('Guard', { doomType: 3004 });
+  assert.equal(monster.actorState.tics, 4);
+  assert.equal(monster.actorState.entered, true);
+  assert.equal(monster.targetId, undefined);
+  assert.ok(state.doomRandom.streams.has('SpawnMapThing'));
+});
+
+for (const duration of [-1, 10]) {
+  test(`held and SYNCHRONIZED map frames keep their duration (${duration}) without consuming spawn randomness`, () => {
+    const { project } = room('Guard', { doomType: 3004 });
+    project.actors[0].states.frames[0].duration = duration;
+    project.actors[0].flags.SYNCHRONIZED = duration > 0;
+    const state = createRuntime(project);
+    assert.equal(state.entities.find(entity => entity.id === 'monster').actorState.tics, duration);
+    assert.equal(state.doomRandom.streams.has('SpawnMapThing'), false);
+  });
+}
+
 test('actor state jumps do not consume an extra tic', () => {
   const { project, state, monster } = room('Guard');
   const actor = project.actors[0];
@@ -61,6 +81,32 @@ test('actor state jumps do not consume an extra tic', () => {
   actorTic(project, state, monster);
   assert.equal(monster.stateLabel, 'See');
   assert.equal(monster.actorState.tics, 4, 'the new frame starts with its full duration');
+});
+
+test('blast momentum lifts a grounded monster and feeds its native gravity on the next tic', () => {
+  const { project, state, monster, tick } = room('Guard', { distance: 64, actions: [] });
+  project.actors[0].mass = 100;
+  state.player.x = 300;
+  explodeAt(project, state, { x: 0, y: 0, z: 0 }, 20, 128);
+  const velocity = 28 * (20 * (1 - 44 / 128)) * .5 / 100 * .5;
+  assert.equal(monster.vz, velocity * 35);
+  tick();
+  assert.equal(monster.z, velocity);
+  assert.equal(monster.vz, (velocity - 1) * 35);
+});
+
+test('each pellet restarts Pain immediately without advancing an existing pain frame', () => {
+  const { project, state, monster } = room('Guard');
+  const actor = project.actors[0];
+  actor.painChance = 256;
+  actor.states.labels.Pain = actor.states.frames.length;
+  actor.states.frames.push(frame('TNT1', 'B', 3, [], 'Pain'));
+  hurtActor(project, state, monster, 1);
+  assert.equal(monster.actorState.tics, 3);
+  actorTic(project, state, monster);
+  assert.equal(monster.actorState.tics, 2);
+  hurtActor(project, state, monster, 1);
+  assert.equal(monster.actorState.tics, 3);
 });
 
 test('relative state jumps enter the requested frame', () => {
@@ -309,7 +355,7 @@ test('projectile immunity uses inherited species, group overrides and friendship
   assert.equal(canProjectileHurt(project, state, victim, state.player), true, 'players can always hurt monsters');
 });
 
-test('monster missiles spawn at 32 units and seek the actual infighting target', () => {
+test('monster missiles advance half a tic from their 32-unit origin and seek the infighting target', () => {
   const fixture = room('Revenant'), { state, monster } = fixture;
   const project = { ...fixture.project, actors: [...fixture.project.actors,
     actorOf('TestTracer', 1, [], { MISSILE: true, SEEKERMISSILE: true })] };
@@ -319,12 +365,37 @@ test('monster missiles spawn at 32 units and seek the actual infighting target',
   monster.targetId = target.id;
   spawnActorProjectile(project, state, monster, 'TestTracer', { seekTarget: true });
   const missile = state.projectiles[0];
-  assert.equal(missile.z, 32);
+  assert.ok(Math.abs(missile.z - missile.dz * missile.speed / 35 / 2 - 32) < 1e-10);
   assert.equal(missile.tracerId, target.id);
   assert.ok(Math.abs(missile.dz / missile.dx - (16 + 20 - 32) / 100) < 1e-10);
   target.health = 0;
   spawnActorProjectile(project, state, monster, 'TestTracer', { seekTarget: true });
   assert.equal(state.projectiles[1].tracerId, '$player', 'fallback aims and homes at the same target');
+});
+
+test('a negative chase count and DI_NODIR do not trigger a missile attack or keep turning', () => {
+  const { project, state, monster } = room('Guard');
+  const actor = project.actors[0];
+  actor.states.labels.Missile = actor.states.frames.length;
+  actor.states.frames.push(frame('TNT1', 'B', 8, [], 'Missile'));
+  state.enemyMoves.set(monster.id, { direction: 8, remaining: -8 });
+  monster.angle = 135;
+  actorStateOf(monster).reactionTime = 0;
+  runActions(project, state, monster, actor, [action('A_Chase')]);
+  assert.notEqual(monster.stateLabel, 'Missile');
+  assert.equal(monster.angle, 135);
+});
+
+test('native missiles use square combined radii, named damage and player thrust', () => {
+  const { state, monster } = room('Guard');
+  state.doomRandom = { seed: 1, streams: new Map() };
+  state.projectiles = [{ id: 1, ownerId: monster.id, actorId: 'native-shot',
+    x: -50, y: 0, z: 32, dx: 1, dy: 0, dz: 0, speed: 350, damage: 5, diceSides: 8,
+    radius: 0, collisionRadius: 6, height: 8, age: 0 }];
+  advanceProjectiles(state, .1);
+  assert.equal(state.projectiles.length, 0, 'the combined radius is reached before the missile centre reaches the player');
+  assert.equal(state.playerStats.health, 75);
+  assert.equal(state.momentum.x, 3.125);
 });
 
 test('revenant missiles launch higher and track the current enemy', () => {

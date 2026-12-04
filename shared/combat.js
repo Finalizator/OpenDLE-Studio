@@ -23,25 +23,24 @@ function sectorMapOf(state) {
   return map;
 }
 
-export function damagePlayer(state, amount, direction = 'front', thrustDirection = null) {
+export function damagePlayer(state, amount, direction = 'front', thrustDirection = null, extraThrust = 0) {
   if (state.playerStats.invulnerable > 0 || state.playerStats.health <= 0) return;
   if (state.settings?.difficulty === 1) amount = Math.floor(amount / 2);
-  if (thrustDirection) {
-    const length = Math.hypot(thrustDirection.x, thrustDirection.y);
-    const thrust = Math.min(32, amount * 0.125);
-    if (length && thrust >= 0.01) {
-      const velocity = state.motionModel === 'source' ? state.motion : state.momentum;
-      if (velocity) {
-        const scale = state.motionModel === 'source' ? 35 : 1;
-        velocity.x += thrustDirection.x / length * thrust * scale;
-        velocity.y += thrustDirection.y / length * thrust * scale;
-      }
-    }
-  }
+  const thrust = Math.min(32, amount * 0.125) + extraThrust;
+  if (thrustDirection && thrust >= .01) thrustPlayer(state, thrust, thrustDirection);
   const stats = state.playerStats, absorbed = Math.min(stats.armor, Math.floor(amount / stats.armorDivisor));
   stats.armor -= absorbed; stats.health = Math.max(0, stats.health - (amount - absorbed));
   if (stats.health > 0 && amount - absorbed > 0) doomRandomByte(state, 'ActorTakeDamage');
   recordDamage(state, amount - absorbed, direction);
+}
+export function thrustPlayer(state, thrust, direction) {
+  const length = Math.hypot(direction.x, direction.y);
+  if (!length || !(thrust > 0)) return;
+  const velocity = state.motionModel === 'source' ? state.motion : state.momentum;
+  if (!velocity) return;
+  const scale = state.motionModel === 'source' ? 35 : 1;
+  velocity.x += direction.x / length * thrust * scale;
+  velocity.y += direction.y / length * thrust * scale;
 }
 export function randomDamage(state, damage, sides) {
   state.randomSeed = (Math.imul(state.randomSeed, 1664525) + 1013904223) >>> 0;
@@ -107,14 +106,14 @@ export function entityDistance(state, origin, direction, entity, range, radius =
   return nearest < range ? nearest : null;
 }
 
-function monsterTargetDistance(state, origin, direction, candidate, range, horizontalOnly = false) {
-  const radius = candidate === state.player ? 16 : candidate.radius ?? 20;
+function monsterTargetDistance(state, origin, direction, candidate, range, horizontalOnly = false,
+  radius = candidate === state.player ? 16 : candidate.radius ?? 20, projectileHeight = 0) {
   const bottom = floorAt(state, candidate);
   const axes = [
     [origin.x, direction.x, candidate.x - radius, candidate.x + radius],
     [origin.y, direction.y, candidate.y - radius, candidate.y + radius],
   ];
-  if (!horizontalOnly) axes.push([origin.z, direction.z, bottom, bottom + entityHeight(candidate)]);
+  if (!horizontalOnly) axes.push([origin.z, direction.z, bottom - projectileHeight, bottom + entityHeight(candidate)]);
   let near = 0, far = range;
   for (const [start, velocity, min, max] of axes) {
     if (Math.abs(velocity) < 1e-12) {
@@ -480,6 +479,9 @@ export function enemyHitscan(state, entity, action, onDamage, canHit) {
 }
 // The eight directions a monster can step in, in the order Doom tries them.
 const ENEMY_DIRECTIONS = Array.from({ length: 8 }, (unused, index) => ({ x: Math.cos(index * Math.PI / 4), y: Math.sin(index * Math.PI / 4) }));
+const DOOM_ENEMY_DIRECTIONS = ENEMY_DIRECTIONS.map(({ x, y }) => ({
+  x: Math.round(x * 65536) / 65536, y: Math.round(y * 65536) / 65536,
+}));
 const ENEMY_SEARCH = [0, 1, 7, 2, 6, 3, 5, 4];
 
 /** Doom's `FLOATSPEED`: four map units a tic, the rate a flying monster rises or sinks. */
@@ -536,7 +538,15 @@ export function advanceDoomFloat(state, entity, target) {
     state.physics?.teleport(entity.id, entity.x, entity.y, entity.z);
 }
 
-function segmentBoxInterval(start, end, x, y, radius) {
+export function segmentBoxInterval(start, end, x, y, radius) {
+  if (Math.max(start.x, end.x) <= x - radius || Math.min(start.x, end.x) >= x + radius ||
+      Math.max(start.y, end.y) <= y - radius || Math.min(start.y, end.y) >= y + radius) return null;
+  const dx = end.x - start.x, dy = end.y - start.y;
+  if (dx && dy) {
+    const side = (y - start.y) * dx - (x - start.x) * dy;
+    const extent = radius * (Math.abs(dx) + Math.abs(dy));
+    if (side - extent >= -1 / 65536 || side + extent < -1 / 65536) return null;
+  }
   let near = 0, far = 1;
   for (const [origin, delta, min, max] of [
     [start.x, end.x - start.x, x - radius, x + radius],
@@ -549,9 +559,37 @@ function segmentBoxInterval(start, end, x, y, radius) {
     const a = (min - origin) / delta, b = (max - origin) / delta;
     near = Math.max(near, Math.min(a, b));
     far = Math.min(far, Math.max(a, b));
-    if (near >= far) return null;
+    if (near > far) return null;
   }
   return [near, far];
+}
+
+export function doomBodyPlanes(state, x, y, radius) {
+  const sector = sectorAt(state.sectors, x, y);
+  if (!sector) return null;
+  const sectors = sectorMapOf(state);
+  let floor = sector.floorHeight, ceiling = sector.ceilingHeight;
+  for (const wall of state.walls) {
+    if (wall.solid || !segmentBoxInterval(wall.start, wall.end, x, y, radius)) continue;
+    const front = sectors.get(wall.right?.sectorId), back = sectors.get(wall.left?.sectorId);
+    if (!front || !back) continue;
+    floor = Math.max(floor, front.floorHeight, back.floorHeight);
+    ceiling = Math.min(ceiling, front.ceilingHeight, back.ceilingHeight);
+  }
+  return { floor, ceiling };
+}
+
+export function doomWallBlocksBody(state, wall, x, y, radius, bottom, height, monsters = false) {
+  const interval = segmentBoxInterval(wall.start, wall.end, x, y, radius);
+  if (!interval) return false;
+  if (wall.openings?.length && wallOpeningCoversBody(wall.openings, (interval[0] + interval[1]) / 2,
+    (interval[1] - interval[0]) / 2, bottom, bottom + height)) return false;
+  if (wall.solid || (wall.flags & (monsters ? 3 : 1))) return true;
+  const sectors = sectorMapOf(state);
+  const front = sectors.get(wall.right?.sectorId), back = sectors.get(wall.left?.sectorId);
+  if (!front || !back) return false;
+  const floor = Math.max(front.floorHeight, back.floorHeight), ceiling = Math.min(front.ceilingHeight, back.ceilingHeight);
+  return floor - bottom > 24 || ceiling - bottom < height || ceiling - floor < height;
 }
 
 export function moveEnemy(state, entity, speed, dt, target = state.player, { doomChase = false, newDirection = false } = {}) {
@@ -567,6 +605,7 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
   const flying = enemyFloats(entity);
   if (flying && !Number.isFinite(entity.z)) entity.z = floorAt(state, entity);
   if (flying && doomChase) entity.doomFloatChase = true;
+  if (doomChase && !flying) entity.doomGroundChase = true;
   const entityFloor = floorAt(state, entity);
   const hovered = flying && !doomChase && floatTowards(state, entity, target, distance, entityFloor, dt);
   // A flyer's own height is what its body occupies; a walker's is the floor it stands on.
@@ -577,25 +616,32 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
   // passages they do not fit in.
   const bodyHeight = entityHeight(entity) || 56;
   const origin = { x: entity.x, y: entity.y, z: floor + bodyHeight / 2 };
-  const previous = state.enemyMoves.get(entity.id);
+  let previous = state.enemyMoves.get(entity.id) || (doomChase ? { direction: 0, remaining: 0 } : null);
   const toward = ((Math.round(angle / (Math.PI / 4)) % 8) + 8) % 8;
-  const reverse = previous ? (previous.direction + 4) % 8 : -1;
+  let reverse = previous && previous.direction < 8 ? (previous.direction + 4) % 8 : -1;
   const sectors = sectorMapOf(state);
+  const directions = doomChase ? DOOM_ENEMY_DIRECTIONS : ENEMY_DIRECTIONS;
   const bodyBlocked = (x, y, bottom) => {
     for (const other of state.entities) {
-      if (other !== entity && other.type === 'enemy' && other.health > 0 && other.solid !== false &&
+      if (other !== entity && other.type === 'enemy' && other.solid !== false &&
           floorAt(state, other) < bottom + bodyHeight && floorAt(state, other) + entityHeight(other) > bottom &&
           Math.abs(other.x - x) < radius + (other.radius ?? 16) &&
-          Math.abs(other.y - y) < radius + (other.radius ?? 16)) return true;
+          Math.abs(other.y - y) < radius + (other.radius ?? 16)) {
+        const alreadyOverlapping = Math.abs(other.x - entity.x) < radius + (other.radius ?? 16) &&
+          Math.abs(other.y - entity.y) < radius + (other.radius ?? 16);
+        if (doomChase && alreadyOverlapping &&
+            Math.hypot(other.x - x, other.y - y) > Math.hypot(other.x - entity.x, other.y - entity.y)) continue;
+        return true;
+      }
     }
     return doomChase && state.playerStats?.health > 0 &&
       floorAt(state, state.player) < bottom + bodyHeight && floorAt(state, state.player) + entityHeight(state.player) > bottom &&
       Math.abs(state.player.x - x) < radius + 16 && Math.abs(state.player.y - y) < radius + 16;
   };
   const walkable = index => {
-    const direction = ENEMY_DIRECTIONS[index];
+    const direction = directions[index];
     if (geometryDistance(state, origin, direction, step + radius, true,
-      { ignoreWalls: flying && doomChase }) < step + radius) return false;
+      { ignoreWalls: doomChase }) < step + radius) return false;
     const x = entity.x + direction.x * step, y = entity.y + direction.y * step;
     const sector = sectorAt(state.sectors, x, y);
     let openingFloor = sector?.floorHeight ?? floor, openingCeiling = sector?.ceilingHeight ?? Infinity;
@@ -605,7 +651,8 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
       // A walker needs a room it fits in and no step it cannot climb. A flyer only needs the
       // air it occupies: the pit under it and the floor on the far side are not in its way.
       if (flying ? !doomChase && sector.ceilingHeight - floor < bodyHeight
-        : sector.ceilingHeight - sector.floorHeight < bodyHeight || Math.abs(sector.floorHeight - entityFloor) > 24) return false;
+        : sector.ceilingHeight - sector.floorHeight < bodyHeight ||
+          (doomChase ? sector.floorHeight - entityFloor > 24 : Math.abs(sector.floorHeight - entityFloor) > 24)) return false;
     }
     // The next step's ground is the higher of the sector and any model surface over it, so a
     // monster walks up a slope and is stopped by a cliff instead of wading into it.
@@ -637,11 +684,13 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
         if (Math.sign(before) !== Math.sign(after) || Math.abs(after) < Math.abs(before)) return false;
       }
       const front = sectors.get(wall.right?.sectorId), back = sectors.get(wall.left?.sectorId);
-      if (flying && doomChase && !wall.solid && front && back) {
+      if (doomChase && !wall.solid && front && back) {
         openingFloor = Math.max(openingFloor, front.floorHeight, back.floorHeight);
         openingCeiling = Math.min(openingCeiling, front.ceilingHeight, back.ceilingHeight);
-        floorSectors.add(front.id); floorSectors.add(back.id);
-        continue;
+        if (flying) {
+          floorSectors.add(front.id); floorSectors.add(back.id);
+          continue;
+        }
       }
       if (!wall.solid && front && back && (flying
         ? Math.min(front.ceilingHeight, back.ceilingHeight) - floor >= bodyHeight
@@ -650,6 +699,7 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
       if (!wall.solid && !front && !back) continue;
       return false;
     }
+    if (doomChase && !flying && (openingFloor - entityFloor > 24 || openingCeiling - openingFloor < bodyHeight)) return false;
     if (flying && doomChase) {
       if (openingCeiling - openingFloor < bodyHeight) return false;
       if (openingFloor - floor > 24 || openingCeiling - floor < bodyHeight) {
@@ -682,7 +732,7 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
       // A walker stands on the ground where it arrived, which is the higher of the sector floor
       // and any model surface there. Writing `sector.floorHeight` here put every monster that
       // walked onto a terrain back under it on the next step.
-      const ground = floorAt(state, { x, y, elevation: entity.elevation || 0 });
+      const ground = doomChase ? openingFloor : floorAt(state, { x, y, elevation: entity.elevation || 0 });
       entity.z = ground;
       state.physics?.teleport(entity.id, x, y, ground);
     }
@@ -690,14 +740,24 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
   };
   // Keep a direction that still has ground to cover, otherwise search from the way the
   // target lies, and try the opposite of the last direction last.
-  if (!newDirection && previous?.remaining > 0 && previous.direction !== reverse && walkable(previous.direction)) return;
+  if (!newDirection && previous?.remaining > 0 && previous.direction !== reverse) {
+    if (walkable(previous.direction)) return;
+    const direction = directions[previous.direction];
+    if (doomChase && direction && state.walls.some(wall => wall.special &&
+        segmentBoxInterval(wall.start, wall.end, entity.x + direction.x * step, entity.y + direction.y * step, radius))) {
+      // P_Move clears movedir on a special before NewChaseDir chooses its reversal.
+      previous = { ...previous, direction: 8 };
+      state.enemyMoves.set(entity.id, previous);
+      reverse = -1;
+    }
+  }
   if (doomChase) {
     const dx = target.x - entity.x, dy = target.y - entity.y;
     let horizontal = dx > 10 ? 0 : dx < -10 ? 4 : -1;
     let vertical = dy > 10 ? 2 : dy < -10 ? 6 : -1;
     const attempted = new Set();
     const tryDirection = index => {
-      if (index < 0 || index === reverse || attempted.has(index)) return false;
+      if (index < 0 || index >= 8 || index === reverse || attempted.has(index)) return false;
       attempted.add(index);
       return walkable(index);
     };
@@ -719,6 +779,8 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
     }
   }
   if (reverse >= 0 && walkable(reverse)) return;
+  if (doomChase) state.enemyMoves.set(entity.id, { direction: 8,
+    remaining: (previous?.remaining ?? 0) - (newDirection ? 0 : step) });
   // Every direction was refused: the monster is standing against something. A rule reads this to
   // sidestep, open a door or give up, which is the whole point of knowing.
   (state.enemyBlocked ||= new Set()).add(entity.id);
@@ -742,7 +804,8 @@ export function launchProjectile(state, action, owner) {
     ? Math.atan2(floorAt(state, state.player) + 32 - z, Math.hypot(state.player.x - x, state.player.y - y))
     : Math.max(-1.4, Math.min(1.4, state.player.pitch + pitchOffset * Math.PI / 180));
   const projectile = { id: ++state.projectileSequence, ownerId: owner?.id || '$player', x, y, z,
-    dx: Math.cos(angle) * Math.cos(pitch), dy: Math.sin(angle) * Math.cos(pitch), dz: Math.sin(pitch), age: 0, ...shot };
+    dx: Math.cos(angle) * Math.cos(pitch), dy: Math.sin(angle) * Math.cos(pitch), dz: Math.sin(pitch),
+    age: 0, spawnTic: Math.floor((state.time || 0) * 35 + 1e-6), ...shot };
   // A seeking missile locks onto the nearest enemy the player is looking at.
   if (seeker && !owner) projectile.tracerId = lockOn(state)?.id || null;
   state.projectiles.push(projectile);
@@ -772,32 +835,72 @@ function lockOn(state) {
  * Moves every projectile. `onDeath` runs where a shot lands: the actor runtime
  * passes its Death-state handler so a missile explodes from its own definition.
  */
+function moveDoomProjectile(state, projectile, dt, targets, canCollide) {
+  const radius = projectile.collisionRadius ?? 0, height = projectile.height ?? 0;
+  const moveX = projectile.dx * projectile.speed * dt, moveY = projectile.dy * projectile.speed * dt;
+  const steps = 1 + Math.floor(Math.max(Math.abs(moveX), Math.abs(moveY)) / Math.max(1, radius - 1));
+  for (let step = 0; step < steps; step++) {
+    const x = projectile.x + moveX / steps, y = projectile.y + moveY / steps;
+    for (const entity of targets) {
+      if (!canCollide(entity)) continue;
+      const reach = radius + (entity === state.player ? 16 : entity.radius ?? 20);
+      const bottom = floorAt(state, entity);
+      if (Math.abs(entity.x - x) < reach && Math.abs(entity.y - y) < reach &&
+          projectile.z <= bottom + entityHeight(entity) && projectile.z + height >= bottom) return { target: entity, collided: true };
+    }
+    if (state.walls.some(wall => doomWallBlocksBody(state, wall, x, y, radius, projectile.z, height))) {
+      return { target: null, collided: true };
+    }
+    projectile.x = x; projectile.y = y;
+  }
+  const planes = doomBodyPlanes(state, projectile.x, projectile.y, radius);
+  const z = projectile.z + projectile.dz * projectile.speed * dt;
+  projectile.z = planes ? Math.max(planes.floor, Math.min(planes.ceiling - height, z)) : z;
+  return { target: null, collided: Boolean(planes && (z <= planes.floor || z + height > planes.ceiling)) };
+}
+
 export function advanceProjectiles(state, dt, onDeath, onDamage, canDamage = () => true,
-  canCollide = entity => entity.type === 'enemy' || entity === state.player) {
+  canCollide = entity => entity.type === 'enemy' || entity === state.player, { nativeDt = dt } = {}) {
   // `onDamage(entity, amount, source, damageType)` lets the actor runtime apply
   // pain, infighting and damage-type factors; without it the engine still lowers health.
-  const hurt = (entity, amount, source, damageType) => {
-    if (entity === state.player) { damagePlayer(state, amount); return; }
-    if (onDamage) onDamage(entity, amount, source, damageType);
+  const hurt = (entity, amount, source, damageType, inflictor) => {
+    if (entity === state.player) {
+      damagePlayer(state, amount, 'front', inflictor ? { x: entity.x - inflictor.x, y: entity.y - inflictor.y } : null);
+      return;
+    }
+    if (onDamage) onDamage(entity, amount, source, damageType, inflictor);
     else entity.health = Math.max(0, (entity.health ?? 20) - amount);
   };
   const survivors = [];
   for (const projectile of state.projectiles) {
-    const travel = projectile.speed * dt;
+    const elapsed = projectile.actorId ? nativeDt : dt;
+    if (!(elapsed > 0)) { survivors.push(projectile); continue; }
+    const travel = projectile.speed * elapsed;
     let nearest = geometryDistance(state, projectile, { x: projectile.dx, y: projectile.dy, z: projectile.dz }, travel);
     let target = null;
     // A player missile hits monsters; a monster missile hits the player and other
     // monsters, which is how a stray rocket starts an infight.
     const fromPlayer = !projectile.ownerId || projectile.ownerId === '$player';
     const targets = state.entities.filter(entity => entity.type !== 'player' && !entity.removed &&
-      entity.id !== projectile.ownerId && (entity.type !== 'enemy' || entity.health > 0));
+      entity.id !== projectile.ownerId && (projectile.actorId || entity.type !== 'enemy' || entity.health > 0));
     if (!fromPlayer && state.playerStats.health > 0) targets.push(state.player);
-    for (const entity of targets) {
+    const native = projectile.actorId && state.sectors.length && !state.terrainSurface && !state.brushTrace?.length;
+    if (native) {
+      const moved = moveDoomProjectile(state, projectile, elapsed, targets, canCollide);
+      target = moved.target; nearest = moved.collided ? 0 : travel;
+    } else for (const entity of targets) {
       if (!canCollide(entity)) continue;
-      const distance = entityDistance(state, projectile, { x: projectile.dx, y: projectile.dy, z: projectile.dz }, entity, nearest);
+      const direction = { x: projectile.dx, y: projectile.dy, z: projectile.dz };
+      const distance = projectile.actorId
+        ? monsterTargetDistance(state, projectile, direction, entity, nearest, false,
+          (entity === state.player ? 16 : entity.radius ?? 20) + (projectile.collisionRadius ?? 0), projectile.height ?? 0)
+        : entityDistance(state, projectile, direction, entity, nearest);
       if (distance !== null) { nearest = distance; target = entity; }
     }
-    projectile.x += projectile.dx * nearest; projectile.y += projectile.dy * nearest; projectile.z += projectile.dz * nearest; projectile.age += dt;
+    if (!native) {
+      projectile.x += projectile.dx * nearest; projectile.y += projectile.dy * nearest; projectile.z += projectile.dz * nearest;
+    }
+    projectile.age += elapsed;
     // Hexen's Centaur Lord shield: a missile that reaches a reflective thing turns around and flies
     // back the way it came, owned now by the thing it bounced off, exactly as `bReflective` does.
     if (target && target.reflective && target !== state.player) {
@@ -810,9 +913,11 @@ export function advanceProjectiles(state, dt, onDeath, onDamage, canDamage = () 
     }
     if (target || nearest < travel) {
       const source = projectileSource(state, projectile);
-      const hit = entity => hurt(entity, randomDamage(state, projectile.damage, projectile.diceSides), source, projectile.damageType);
+      const hit = entity => hurt(entity, projectile.actorId
+        ? projectile.damage * (1 + (doomRandomByte(state, 'MissileDamage') & 7))
+        : randomDamage(state, projectile.damage, projectile.diceSides), source, projectile.damageType, projectile);
       if (target && canDamage(target, source)) hit(target);
-      if (projectile.radius > 0) {
+      if (projectile.radius > 0 && !projectile.actorId) {
         const victims = [...state.entities.filter(e => e.type === 'enemy' && e.health > 0), ...(state.playerStats.health > 0 ? [state.player] : [])];
         for (const entity of victims) {
           const z = floorAt(state, entity) + 28, distance = Math.hypot(entity.x - projectile.x, entity.y - projectile.y, z - projectile.z);

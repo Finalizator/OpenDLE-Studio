@@ -13,17 +13,27 @@ import { installEngineScripts } from '../shared/engine-script.js';
 import { executeSpecial } from '../shared/line-specials.js';
 import { createAcsVm } from '../shared/acs.js';
 
-test('a boss level lowers its tag-666 floor when the last boss dies', async () => {
+for (const [title, kind, tag, height] of [
+  ['Authored boss arena', 'Cyberdemon', 666, 0],
+  ['MAP01 - imported WAD', 'Cyberdemon', 666, null],
+  ['MAP07 - imported WAD', 'Cyberdemon', 666, null],
+  ['MAP07 - imported WAD', 'Fatso', 666, 0],
+  ['MAP07 - imported WAD', 'Arachnotron', 667, 80],
+]) {
+test(`boss death in ${title} dispatches ${kind}'s own map action`, async () => {
   const project = createProject();
+  project.title = title;
+  project.assets = [{ id: 'step', name: 'STEP', kind: 'texture', width: 16, height: 16,
+    src: 'data:image/png;base64,iVBORw0KGgo=' }];
   project.events = [];
   installEngineScripts(project);
   project.map.vertices = [[-256, -128], [0, -128], [256, -128], [256, 128], [0, 128], [-256, 128]]
     .map(([x, y], index) => ({ id: `v${index}`, x, y }));
   project.map.sectors = [
     { id: 'arena', floorHeight: 0, ceilingHeight: 256, light: 255, sky: false, tag: 0 },
-    { id: 'exit', floorHeight: 64, ceilingHeight: 256, light: 255, sky: false, tag: 666 },
+    { id: 'exit', floorHeight: 64, ceilingHeight: 256, light: 255, sky: false, tag },
   ];
-  const side = sectorId => ({ sectorId, offsetX: 0, offsetY: 0 });
+  const side = sectorId => ({ sectorId, offsetX: 0, offsetY: 0, lower: 'step' });
   project.map.walls = [
     { id: 'w0', a: 'v0', b: 'v1', right: side('arena'), height: 128, color: '#888888', solid: true },
     { id: 'w1', a: 'v1', b: 'v4', right: side('arena'), left: side('exit'), height: 128, color: '#888888', solid: false },
@@ -35,7 +45,7 @@ test('a boss level lowers its tag-666 floor when the last boss dies', async () =
   ];
   project.map.entities = [
     { id: 'player', type: 'player', name: 'Player', x: -200, y: 0, angle: 0 },
-    { id: 'cyber', type: 'enemy', name: 'Cyberdemon', actorName: 'Cyberdemon', doomType: 16, x: 128, y: 64, angle: 180, health: 1 },
+    { id: 'cyber', type: 'enemy', name: kind, actorName: kind, x: 128, y: 64, angle: 180, health: 1 },
   ];
   validateProject(project);
   const state = createRuntime(project);
@@ -45,10 +55,15 @@ test('a boss level lowers its tag-666 floor when the last boss dies', async () =
   cyber.health = 0;
   // `A_BossDeath` runs from the death state; ask the action table for it directly.
   const { ACTIONS } = await import('../shared/actor-runtime.js');
-  ACTIONS.A_BossDeath({ project, state, entity: cyber, actor: { name: 'Cyberdemon' } });
-  assert.ok(state.sectorMotions.has('exit:floorHeight') || exit().floorHeight < 64,
-    'and comes down once the last boss is dead');
+  ACTIONS.A_BossDeath({ project, state, entity: cyber, actor: { name: kind } });
+  const motion = state.sectorMotions.get('exit:floorHeight');
+  if (height === null) assert.equal(motion, undefined);
+  else {
+    assert.equal(motion?.height, height);
+    assert.equal(motion?.speed, 35, 'boss floors move one unit per Doom tic');
+  }
 });
+}
 
 test('Door_WaitRaise waits before it opens, then stays open', () => {
   const project = createProject();

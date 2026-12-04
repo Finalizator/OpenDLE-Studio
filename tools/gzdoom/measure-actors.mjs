@@ -33,7 +33,8 @@ function requestedClasses(argv) {
 }
 
 async function measure(name) {
-  const scenario = { ...SCENARIO, name: `measure-${name.toLowerCase()}`, watch: name, summon: [name] };
+  const scenario = { ...SCENARIO, name: `measure-${name.toLowerCase()}`, spawnActor: name,
+    soloMonsters: true, spawnFloor: true, face: true };
   const result = await runScenario(scenario);
   const animation = readAnimation(result.lines.join('\n'));
   // GZDoom names the class as it resolves it (`ZombieMan`), which is the key we keep.

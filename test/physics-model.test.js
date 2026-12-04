@@ -19,6 +19,9 @@ import { modelOrientation } from '../shared/entity-visuals.js';
 import { createPath } from '../shared/paths.js';
 import { startPathTween } from '../shared/timesheet.js';
 import { readInstanceProperty } from '../shared/instance-properties.js';
+import { ACTIONS } from '../shared/actor-runtime.js';
+import { damagePlayer } from '../shared/combat.js';
+import { DOOM_FRICTION } from '../shared/player-motion.js';
 
 await R.init();
 const triangulate = (outer, holes) => ShapeUtils.triangulateShape(outer.map(point => new Vector2(point.x, point.y)),
@@ -400,12 +403,26 @@ test('the player cannot walk through a monster, and a corpse stops blocking', { 
   // Doom stops the player at the monster's edge and lets them slide around it; what must
   // never happen is walking through it, which is what an actor without a collider allowed.
   const closest = walk();
-  assert.ok(player.x > monster.x, 'the walk carried on past the monster');
+  assert.ok(player.x > start.x + 10, 'the player advanced toward the monster');
   assert.ok(closest > reach - 2, `came within ${closest.toFixed(1)} units, the radii sum to ${reach}`);
-  // Doom's death states call `A_NoBlocking`, so a corpse no longer stops the player.
   monster.health = 0;
   state.physics.teleport(playerId, start.x, start.y, start.z);
+  assert.ok(walk() > reach - 2, 'dying alone must not clear solidity before the death-state action');
+  ACTIONS.A_NoBlocking({ state, entity: monster });
+  state.physics.teleport(playerId, start.x, start.y, start.z);
   assert.ok(walk() < reach, 'the corpse still blocked the player');
+});
+
+test('Doom damage thrust moves before friction on complete player tics at different frame rates', t => {
+  for (const fps of [35, 70, 140]) {
+    const { project, state } = scene(t);
+    const start = state.player.x;
+    damagePlayer(state, 32, 'front', { x: 1, y: 0 });
+    for (let frame = 0; frame < 4 * fps / 35; frame++) stepRuntime(project, state, 1 / fps, new Set());
+    const distance = 4 * (1 + DOOM_FRICTION + DOOM_FRICTION ** 2 + DOOM_FRICTION ** 3);
+    assert.ok(Math.abs(state.player.x - start - distance) < .001, `${fps} fps moved ${state.player.x - start}, expected ${distance}`);
+    assert.ok(Math.abs(state.momentum.x - 4 * DOOM_FRICTION ** 4) < 1e-9);
+  }
 });
 
 // A collider stands for what is drawn. A declared facing is a note about the artwork's own forward,

@@ -19,6 +19,7 @@
     "gzdoom:run": "node tools/gzdoom/run.mjs",
     "gzdoom:diff": "node tools/gzdoom/diff.mjs",
     "gzdoom:measure": "node tools/gzdoom/measure-actors.mjs",
+    "gzdoom:monsters": "node tools/gzdoom/verify-monsters.mjs",
     "gzdoom:animation": "node tools/gzdoom/animation.mjs",
     "automation": "node tools/automation/run.mjs",
     "automation:brushes": "node tools/automation/run.mjs brushes",

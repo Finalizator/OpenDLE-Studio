@@ -1,0 +1,17 @@
+{
+  "name": "actor-shotgun-infighting",
+  "iwad": "Projects/Doom2.wad",
+  "map": "MAP01",
+  "skill": 3,
+  "tics": 260,
+  "action": "aim",
+  "angle": 90,
+  "face": true,
+  "spawnActor": "ShotgunGuy",
+  "spawnDistance": 480,
+  "spawnFloor": true,
+  "soloMonsters": true,
+  "secondActor": "Demon",
+  "secondDistance": 320,
+  "playerHealth": 5000
+}

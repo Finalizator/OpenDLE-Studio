@@ -232,6 +232,8 @@ function validateRuntime(project, state, baseline) {
   // Saves made before the player accumulated momentum at rest survive as at rest.
   if (!plain(state.momentum)) state.momentum = { x: 0, y: 0, z: 0 };
   if (!Number.isFinite(state.playerClock)) state.playerClock = 0;
+  if (state.playerJumpQueued === undefined) state.playerJumpQueued = false;
+  if (state.doomRandom === undefined) state.doomRandom = structuredClone(baseline.doomRandom);
   if (!Number.isFinite(state.turnHeld)) state.turnHeld = 0;
   if (!Number.isFinite(state.turnRequest)) state.turnRequest = 0;
   if (!Number.isFinite(state.bob)) state.bob = 0;
@@ -257,7 +259,8 @@ function validateRuntime(project, state, baseline) {
       [...random.streams].some(([name, stream]) =>
         !['PosAttack', 'SPosAttack', 'CPosAttack', 'TryWalk', 'NewChaseDir',
           'CheckMissileRange', 'Defect', 'Chase', 'ActorTakeDamage', 'SkelFist', 'pr_troopattack',
-          'pr_sargattack', 'pr_headattack', 'pr_bruisattack'].includes(name) || !plain(stream) ||
+          'pr_sargattack', 'pr_headattack', 'pr_bruisattack', 'ActorDie', 'MissileDamage',
+          'CPosRefire', 'SpawnMapThing'].includes(name) || !plain(stream) ||
         !Number.isInteger(stream.index) || stream.index < 0 || stream.index > 20 ||
         !Array.isArray(stream.words) || stream.words.length !== 20 || !stream.words.every(uint32))) fail('invalid Doom RNG');
   }

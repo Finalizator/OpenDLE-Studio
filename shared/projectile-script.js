@@ -30,7 +30,7 @@ export function analyseProjectile(project, actor) {
   const spray = death.find(action => action.name === 'A_BFGSpray');
   if (!tracer && !blast && !spray) return { expressible: false, reasons: [`${name} has no flight or death function to translate`] };
   return { expressible: true, name,
-    homing: tracer ? { turn: tracer.name === 'A_Tracer' ? 16.875 : numArg(tracer, 0, 19.6875) } : null,
+    homing: tracer ? { action: tracer.name, turn: tracer.name === 'A_Tracer' ? 16.875 : numArg(tracer, 0, 19.6875) } : null,
     blast: blast ? { damage: numArg(blast, 0, 128), radius: numArg(blast, 1, 128) } : null,
     spray: spray ? { type: String(spray.args?.[0] ?? 'BFGExtra').replace(/^"|"$/g, ''),
       rays: numArg(spray, 1, 40), rolls: numArg(spray, 2, 15), spread: numArg(spray, 3, 90),
@@ -52,16 +52,19 @@ export function projectileScriptRules(project, { sheetId, groupId, id = uniqueId
     const about = { type: 'entityActorName', entityId: '$self', actor: plan.name };
     if (plan.homing) {
       events.push({ id: id(`missile_${suffix}_flies`), name: `${plan.name}: homing flight`, ...base,
+        projectileAction: plan.homing.action,
         condition: { type: 'projectileState', entityId: '$self', state: 'Spawn' }, conditions: [about],
         actions: [{ type: 'homeMissile', entityId: '$self', turn: plan.homing.turn }] });
     }
     if (plan.blast) {
       events.push({ id: id(`missile_${suffix}_blast`), name: `${plan.name}: explodes`, ...base,
+        projectileAction: 'A_Explode',
         condition: { type: 'projectileState', entityId: '$self', state: 'Death' }, conditions: [about],
         actions: [{ type: 'explodeArea', entityId: '$self', damage: plan.blast.damage, radius: plan.blast.radius }] });
     }
     if (plan.spray) {
       events.push({ id: id(`missile_${suffix}_spray`), name: `${plan.name}: sprays`, ...base,
+        projectileAction: 'A_BFGSpray',
         condition: { type: 'projectileState', entityId: '$self', state: 'Death' }, conditions: [about],
         actions: [{ type: 'bfgSpray', entityId: '$self', spray: plan.spray.type, rays: plan.spray.rays,
           rolls: plan.spray.rolls, spread: plan.spray.spread, range: plan.spray.range, damage: plan.spray.damage }] });
@@ -89,4 +92,26 @@ export function projectileEventActors(project) {
     names.add(String(event.projectileActor).toLowerCase());
   }
   return [...names].sort();
+}
+
+const ownership = new WeakMap();
+const ruleActions = { homeMissile: ['A_Tracer', 'A_Tracer2'], explodeArea: ['A_Explode'], bfgSpray: ['A_BFGSpray'] };
+
+export function projectileActionOwned(project, actor, action) {
+  let cached = ownership.get(project);
+  if (!cached || cached.events !== project.events) {
+    const actors = new Map();
+    for (const event of project.events || []) {
+      if (!event.enabled || !event.projectileActor) continue;
+      const name = event.projectileActor.toLowerCase();
+      const owned = actors.get(name) || new Set();
+      const translated = event.projectileAction ? [event.projectileAction] :
+        (event.actions || []).flatMap(entry => ruleActions[entry.type] || []);
+      for (const name of translated) owned.add(name);
+      actors.set(name, owned);
+    }
+    cached = { events: project.events, actors };
+    ownership.set(project, cached);
+  }
+  return cached.actors.get(actor?.name?.toLowerCase())?.has(action) || false;
 }

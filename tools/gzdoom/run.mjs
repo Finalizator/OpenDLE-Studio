@@ -63,6 +63,7 @@ function scenarioArgs(scenario, logPath) {
     // An unfocused GZDoom waits between tics on purpose (src/d_net.cpp:
     // `!AppActive && vid_lowerinbackground`), so a spawned run would crawl.
     '+set', 'vid_lowerinbackground', '0',
+    '+i_timescale', '10',
     '+odt_tics', String(scenario.tics ?? 140),
     '+odt_angle', String(scenario.angle ?? 90),
     '+odt_action', scenario.action || '',
@@ -78,6 +79,13 @@ function scenarioArgs(scenario, logPath) {
     '+odt_spawn_distance', String(scenario.spawnDistance ?? 96),
     '+odt_spawn_floor', scenario.spawnFloor ? '1' : '0',
     '+odt_invulnerable', scenario.playerInvulnerable ? '1' : '0',
+    '+odt_player_health', String(scenario.playerHealth ?? 100),
+    '+odt_second', scenario.secondActor || '',
+    '+odt_second_distance', String(scenario.secondDistance ?? 160),
+    '+odt_children', scenario.traceChildren ? '1' : '0',
+    '+odt_relocate', scenario.playerStart ? '1' : '0',
+    `+odt_player_x ${scenario.playerStart?.x ?? 0}`,
+    `+odt_player_y ${scenario.playerStart?.y ?? 0}`,
 
     '+logfile', logPath,
   ];

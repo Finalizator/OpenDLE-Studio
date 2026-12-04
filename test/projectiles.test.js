@@ -4,6 +4,7 @@ import { createProject } from '../shared/project.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
 import { importActors } from '../shared/actors.js';
 import { homeMissile } from '../shared/actor-runtime.js';
+import { projectileScriptRules } from '../shared/projectile-script.js';
 
 const SOURCE = `
 class TestSteam : Actor
@@ -49,7 +50,7 @@ class TestTracer : Actor
     FATB A 2 Bright A_Tracer
     Loop
   Death:
-    FBXP A 4 Bright
+    FBXP A 4 Bright A_Explode(32, 160)
     Stop
   }
 }
@@ -106,7 +107,7 @@ class Shotgun : Weapon
 const sprite = name => ({ id: `asset_${name}`, name, kind: 'sprite', width: 16, height: 16,
   offsetX: 8, offsetY: 16, src: 'data:image/png;base64,iVBORw0KGgo=' });
 
-function fixture() {
+function fixture({ translated = false, entities = [] } = {}) {
   const warnings = [];
   const { actors } = importActors({ sources: [{ name: 'test.zs', text: SOURCE }], warnings });
   const project = createProject();
@@ -115,6 +116,8 @@ function fixture() {
   project.assets = ['STEAA0', 'STEAB0', 'PUFFA0', 'PUFFB0', 'FATBA0', 'FBXPA0', 'MISLA0', 'MISLB0',
     'BFS1A0', 'BFE1A0', 'BFE1B0', 'GUNFA0', 'GUNFB0'].map(sprite);
   project.environment = { ...project.environment, sky: '#000000', skyAsset: null };
+  project.map.entities.push(...entities);
+  if (translated) project.events = projectileScriptRules(project).events;
   const state = createRuntime(project);
   state.playerStats.health = 100;
   state.playerStats.cells = 50;
@@ -198,6 +201,77 @@ test('tracer steering uses missile height for short targets and preserves horizo
   assert.deepEqual([missile.dx, missile.dy, missile.dz], before, 'a missile with no tracer does not seek the player');
 });
 
+test('translated homing turns once per completed Doom tic, not once per rendered frame', () => {
+  const { project, state, enemy } = fixture();
+  const target = enemy('target', 300, 200);
+  state.entities.push(target);
+  const missile = { actorId: 'actor_testtracer', tracerId: target.id, x: 0, y: 0, z: 40,
+    dx: 1, dy: 0, dz: 0, speed: 350, spawnTic: 4 };
+  state.time = 4 / 35;
+  assert.equal(homeMissile(project, state, missile), false, 'a newly spawned missile does not steer on its birth tic');
+  missile.spawnTic = 3;
+  homeMissile(project, state, missile);
+  assert.ok(missile.dy > 0);
+  const heading = [missile.dx, missile.dy, missile.dz];
+  for (let frame = 1; frame < 4; frame++) {
+    state.time = (4 + frame / 4) / 35;
+    assert.equal(homeMissile(project, state, missile), false);
+  }
+  assert.deepEqual([missile.dx, missile.dy, missile.dz], heading);
+  state.time = 8 / 35;
+  homeMissile(project, state, missile);
+  assert.ok(missile.dy > heading[1]);
+});
+
+test('translated tracer flight and save continuation agree at 35 and 140 FPS', async () => {
+  const { captureGameSave, restoreGameSave, gameSaveIdentity } = await import('../shared/save-game.js');
+  const fly = async fps => {
+    const { project, state } = fixture({ translated: true, entities: [
+      { id: 'target', type: 'enemy', name: 'target', x: 300, y: 300, health: 500, radius: 20, height: 56 },
+    ] });
+    state.hasGame = true;
+    state.projectiles.push({ id: ++state.projectileSequence, ownerId: '$player',
+      actorId: 'actor_testtracer', actorName: 'TestTracer', tracerId: 'target', spawnTic: 0,
+      x: 0, y: 0, z: 40, dx: 1, dy: 0, dz: 0, speed: 350, damage: 10, diceSides: 8,
+      collisionRadius: 6, height: 8, radius: 0, age: 0 });
+    for (let frame = 0; frame < 8 * fps / 35; frame++) stepRuntime(project, state, 1 / fps, new Set());
+    const identity = await gameSaveIdentity(project);
+    const restored = restoreGameSave(project, JSON.parse(JSON.stringify(captureGameSave(project, state, identity))), identity).runtime;
+    for (let frame = 0; frame < 8 * fps / 35; frame++) {
+      stepRuntime(project, state, 1 / fps, new Set());
+      stepRuntime(project, restored, 1 / fps, new Set());
+    }
+    assert.deepEqual(restored.projectiles, state.projectiles);
+    return state.projectiles[0];
+  };
+  const low = await fly(35), high = await fly(140);
+  for (const field of ['x', 'y', 'z', 'dx', 'dy', 'dz', 'lastHomingTic']) {
+    assert.ok(Math.abs(low[field] - high[field]) < 1e-8, `${field}: ${low[field]} vs ${high[field]}`);
+  }
+});
+
+for (const mode of ['edited', 'generic', 'deleted-blast']) {
+  test(`projectile Death dispatch preserves ${mode} rules without swallowing other native actions`, () => {
+    const { project, state, enemy } = fixture({ translated: true });
+    const tracer = mode === 'deleted-blast';
+    const name = tracer ? 'TestTracer' : 'TestRocket';
+    const blast = project.events.find(event => event.projectileActor === name && event.projectileAction === 'A_Explode');
+    blast.actions[0].damage = 32;
+    if (mode === 'generic') { delete blast.projectileActor; delete blast.projectileAction; }
+    if (tracer) project.events = project.events.filter(event => event !== blast);
+    state.entities.push(enemy('direct', 315, 0), enemy('splash', 300, 64));
+    state.projectiles.push({ id: ++state.projectileSequence, ownerId: '$player',
+      actorId: tracer ? 'actor_testtracer' : 'actor_testrocket', actorName: name,
+      x: 300, y: 0, z: 40, dx: 1, dy: 0, dz: 0, speed: 350, damage: 10, diceSides: 8,
+      collisionRadius: 6, height: 8, radius: 0, age: 0 });
+    stepRuntime(project, state, 1 / 35, new Set());
+    const splash = state.entities.find(entity => entity.id === 'splash');
+    assert.equal(splash.health, mode === 'generic' ? 385 : 477);
+    assert.equal(splash.targetId, '$player', 'radius damage credits the projectile owner');
+    assert.equal(state.projectiles.length, 0);
+  });
+}
+
 test('A_BFGSpray sweeps its cone and damages what the rays reach', () => {
   const { project, state, enemy } = fixture();
   // The ball hits the blocker in front of it, and its Death-state spray reaches
@@ -229,21 +303,26 @@ test('A_BFGSpray sweeps its cone and damages what the rays reach', () => {
 });
 
 test('a rocket explodes from its Death state instead of an invented radius', () => {
-  const { project, state, enemy } = fixture();
-  const origin = state.player.x + 40;
-  const direct = enemy('direct', origin + 80, 0);
-  const splash = enemy('splash', origin + 80, 100);
-  state.entities.push(direct, splash);
-  state.projectiles.push({ id: ++state.projectileSequence, ownerId: '$player', actorId: 'actor_testrocket',
-    actorName: 'TestRocket', x: origin, y: 0, z: 40, dx: 1, dy: 0, dz: 0, speed: 20 * 35,
-    damage: 20, diceSides: 8, radius: 0, age: 0, color: '#66bbff', clipId: 'clip_actor_actor_testrocket_fly',
-    impactClipId: 'clip_actor_actor_testrocket_impact' });
-  const playerHealth = state.playerStats.health;
-  for (let tic = 0; tic < 20; tic++) stepRuntime(project, state, 1 / 35, new Set());
-  assert.equal(state.projectiles.length, 0, 'the rocket is gone');
-  assert.ok(direct.health < 500, 'the rocket damaged what it flew into');
-  assert.ok(splash.health < 500, 'A_Explode from the Death state reached what it did not touch');
-  assert.ok(state.playerStats.health < playerHealth, 'and the blast hurt the player standing next to it');
+  const results = [];
+  for (const radius of [0, 128]) {
+    const { project, state, enemy } = fixture();
+    const origin = state.player.x + 40;
+    const direct = enemy('direct', origin + 80, 0);
+    const splash = enemy('splash', origin + 80, 100);
+    state.entities.push(direct, splash);
+    state.projectiles.push({ id: ++state.projectileSequence, ownerId: '$player', actorId: 'actor_testrocket',
+      actorName: 'TestRocket', x: origin, y: 0, z: 40, dx: 1, dy: 0, dz: 0, speed: 20 * 35,
+      damage: 20, diceSides: 8, radius, age: 0, color: '#66bbff', clipId: 'clip_actor_actor_testrocket_fly',
+      impactClipId: 'clip_actor_actor_testrocket_impact' });
+    const playerHealth = state.playerStats.health;
+    for (let tic = 0; tic < 20; tic++) stepRuntime(project, state, 1 / 35, new Set());
+    assert.equal(state.projectiles.length, 0, 'the rocket is gone');
+    assert.ok(direct.health < 500, 'the rocket damaged what it flew into');
+    assert.ok(splash.health < 500, 'A_Explode from the Death state reached what it did not touch');
+    assert.ok(state.playerStats.health < playerHealth, 'and the blast hurt the player standing next to it');
+    results.push([direct.health, splash.health, state.playerStats.health]);
+  }
+  assert.deepEqual(results[1], results[0], 'legacy fallback radii cannot duplicate the actor Death explosion');
 });
 
 test('a weapon that names a class the project does not have does not fire a placeholder', () => {

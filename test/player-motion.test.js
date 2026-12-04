@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import {
   DOOM_FRICTION, MAXBOB, PLAYER_SPEED, VIEW_BOB_STEP, advanceMomentum, bobFor, momentumSpeed, terminalSpeed,
-  thrustFor, thrustTowards, turnStep, weaponBob, viewBob,
+  thrustFor, thrustTowards, turnStep, weaponBob, viewBob, frictionMomentum,
 } from '../shared/player-motion.js';
 import { createProject } from '../shared/project.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
@@ -44,6 +44,25 @@ test('airborne momentum keeps its speed and gains only a 256th of the thrust', (
   for (let tic = 0; tic < 20; tic++) ground = advanceMomentum(ground, thrust);
   const airborne = advanceMomentum(ground, thrust, { grounded: false });
   assert.ok(airborne.x > ground.x && airborne.x - ground.x < ground.x * .01, 'a jump keeps its speed');
+});
+
+test('stopping tests each component before friction rather than the vector length afterward', () => {
+  const idle = { x: 0, y: 0, z: 0 };
+  assert.deepEqual(frictionMomentum({ x: .06, y: .06, z: 0 }, idle), idle);
+  assert.equal(frictionMomentum({ x: .065, y: 0, z: 0 }, idle).x, .065 * DOOM_FRICTION);
+});
+
+test('a jump pressed between player tics is retained until a character tic consumes it', () => {
+  const project = createProject(); project.events = [];
+  const state = createRuntime(project), jumps = [];
+  state.physics = {
+    grounded: true, blocked: { x: 0, y: 0 }, syncWorld() {}, probeSurfaces: () => [],
+    step(dt, movement) { if (movement.tic) jumps.push(movement.jump); },
+  };
+  stepRuntime(project, state, 1 / 70, new Set(['Space']), new Set(['Space']));
+  assert.deepEqual(jumps, []);
+  stepRuntime(project, state, 1 / 70, new Set());
+  assert.deepEqual(jumps, [true]);
 });
 
 test('a scripted speed becomes the thrust that settles at it', () => {
@@ -125,7 +144,8 @@ test('a stopped player still reported against a wall does not write to a frozen 
     stepRuntime(project, state, 1 / 60, new Set());
     assert.equal(Object.isFrozen(state.momentum), false, `momentum writable on frame ${frame}`);
   }
-  assert.equal(stepped.length, 4, 'the world was stepped every frame');
+  assert.equal(stepped.filter(step => step.tic).length, 2, 'the player runs only complete Doom tics');
+  assert.equal(stepped.filter(step => step.worldOnly).length, 4, 'dynamic bodies keep their own clock');
 });
 
 test('a player walking into a wall keeps a momentum object that can be written to', () => {

@@ -39,7 +39,8 @@ test('named monster RNG streams survive saves and reject malformed state', () =>
   for (let i = 0; i < 19; i++) doomRandom32(state, 'PosAttack');
   doomRandom32(state, 'SPosAttack');
   const chaseStreams = ['TryWalk', 'NewChaseDir', 'CheckMissileRange', 'Defect', 'Chase', 'ActorTakeDamage',
-    'SkelFist', 'pr_troopattack', 'pr_sargattack', 'pr_headattack', 'pr_bruisattack'];
+    'SkelFist', 'pr_troopattack', 'pr_sargattack', 'pr_headattack', 'pr_bruisattack',
+    'SpawnMapThing', 'ActorDie', 'MissileDamage', 'CPosRefire'];
   for (const name of chaseStreams) doomRandom32(state, name);
   const record = captureGameSave(project, state, 'id');
   const restored = restoreGameSave(project, json(record), 'id').runtime;
@@ -64,7 +65,7 @@ test('named monster RNG streams continue across carried level progress', () => {
   assert.equal(doomRandom32(next, 'PosAttack'), doomRandom32(state, 'PosAttack'));
   doomRandom32(next, 'PosAttack');
   assert.notDeepEqual(next.doomRandom, state.doomRandom, 'level runtimes do not share mutable RNG state');
-  assert.equal(createRuntime(project).doomRandom, undefined, 'a new game starts fresh streams');
+  assert.equal(createRuntime(project).doomRandom.streams.size, 0, 'a new game starts fresh streams');
 });
 
 test('identity covers all content, uses stable object order and ignores active campaign selection', async () => {

@@ -31,9 +31,9 @@ export async function recordGzdoom(scenario, options = {}) {
  * matter of repeating a command: the position has to be read from the trace, which is also
  * what makes the two traces describe the same object rather than two similar ones.
  */
-export function spawnFromTrace(tracePath) {
+export function spawnFromTrace(tracePath, tag = 'watch') {
   const trace = readTrace(tracePath);
-  const first = trace.samples.find(sample => sample.tag === 'watch');
+  const first = trace.samples.find(sample => sample.tag === tag);
   if (!first) return null;
   // The frame and the remaining tics travel too: the actor was already mid-state when the
   // trace began, because `summon` happens at console time.
@@ -106,27 +106,32 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error(gzdoom.result.log.split('\n').slice(-20).join('\n'));
     process.exit(1);
   }
+  for (const [tag, requested] of [['watch', scenario.spawnActor || scenario.watch], ['second', scenario.secondActor]]) {
+    if (requested && !gzdoom.result.lines.some(line => new RegExp(`^ODT \\d+ ${tag} `).test(line))) {
+      console.error(`GZDoom did not trace the requested ${requested}`);
+      console.error(gzdoom.result.lines.filter(line => line.startsWith('ODT ERROR')).join('\n'));
+      process.exit(1);
+    }
+  }
   const scenarioForOpenDLE = gzdoom.result.lines.some(line => line.includes(' watch '))
-    ? { ...scenario, spawn: spawnFromTrace(gzdoom.tracePath) }
+    ? { ...scenario, spawn: spawnFromTrace(gzdoom.tracePath), secondSpawn: spawnFromTrace(gzdoom.tracePath, 'second') }
     : scenario;
   const opendle = await recordOpenDLE(scenarioForOpenDLE);
   console.log(`opendle ${opendle.result.lines.length - 2} samples → ${opendle.tracePath}`);
 
-  // A watched actor is compared as well as the player, so movement and animation are checked
-  // on the same run.
-  // Vertical fields are left out of the actor comparison: an actor still does not fall, as
-  // gravity for imported monsters is stepped separately from the player's capsule.
-  // Only the options that were actually given may override the defaults: spreading `fields:
-  // undefined` back over the object silently restored every field, including the vertical
-  // ones this deliberately leaves out.
-  const settings = { tolerance: options.tolerance ?? 0.01 };
+  const settings = { tolerance: options.tolerance ?? 0.01, requireFields: true };
   if (options.fields) settings.fields = options.fields;
   if (options.tags) settings.tags = options.tags;
   const gzdoomTrace = readTrace(gzdoom.tracePath), opendleTrace = readTrace(opendle.tracePath);
   const result = compareTraces(gzdoomTrace, opendleTrace,
-    { fields: ['x', 'y', 'vx', 'vy', 'angle', 'health'], ...settings });
+    { fields: ['x', 'y', 'z', 'vx', 'vy', 'vz', 'angle', 'pitch', 'health'], ...settings });
   console.log(report(result));
   const actor = actorSummary(gzdoomTrace, opendleTrace);
   if (actor) console.log(actor);
-  process.exitCode = comparisonFailed(result) ? 1 : 0;
+  const actorTags = [...new Set(gzdoomTrace.samples.map(sample => sample.tag))]
+    .filter(tag => tag === 'watch' || tag === 'second' || /^skull\d+$/.test(tag));
+  const timing = options.fields || !actorTags.length ? null : compareTraces(gzdoomTrace, opendleTrace,
+    { fields: ['tics', 'frame', 'target'], tolerance: 0, tags: actorTags, requireFields: true });
+  if (timing?.paired.length) console.log(`actor state timing: ${report(timing)}`);
+  process.exitCode = comparisonFailed(result) || (timing && comparisonFailed(timing)) ? 1 : 0;
 }

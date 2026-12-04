@@ -40,6 +40,16 @@ test('identical traces compare clean', () => {
   assert.equal(result.paired.length, 1);
 });
 
+test('strict comparisons reject missing or nonnumeric required fields', () => {
+  const left = trace(line(0, 'watch', { x: 1, target: 0 }));
+  for (const fields of [{ x: 1 }, { x: 1, target: 'invalid' }]) {
+    const result = compareTraces(left, trace(line(0, 'watch', fields)),
+      { fields: ['x', 'target'], requireFields: true });
+    assert.equal(comparisonFailed(result), true);
+    assert.equal(result.missing.length, 1);
+  }
+});
+
 test('the first divergence is the earliest tic beyond tolerance, with both values', () => {
   const base = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, angle: 90, pitch: 0 };
   const left = trace(

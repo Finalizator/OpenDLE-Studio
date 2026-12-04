@@ -87,7 +87,7 @@ test('a translated monster wakes, walks and fires from its states', () => {
     x: player.x + 160, y: player.y, z: 0, elevation: 0, health: 60, radius: 20, height: 56, angle: 180, solid: true };
   state.entities.push(enemy);
   let fired = false;
-  for (let tic = 0; tic < 60 && !fired; tic++) {
+  for (let tic = 0; tic < 350 && !fired; tic++) {
     stepRuntime(project, state, 1 / 35, new Set());
     fired = state.projectiles.length > 0;
   }

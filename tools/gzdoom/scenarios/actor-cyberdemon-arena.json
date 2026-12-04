@@ -1,0 +1,16 @@
+{
+  "name": "actor-cyberdemon-arena",
+  "iwad": "Projects/Doom2.wad",
+  "map": "MAP07",
+  "skill": 3,
+  "tics": 260,
+  "action": "aim",
+  "angle": 0,
+  "face": true,
+  "spawnActor": "Cyberdemon",
+  "spawnDistance": 320,
+  "spawnFloor": true,
+  "soloMonsters": true,
+  "playerHealth": 5000,
+  "playerStart": { "x": -480, "y": -208 }
+}

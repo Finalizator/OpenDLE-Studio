@@ -9,7 +9,7 @@
 //   ODT EVENT <tic> died=<class> inflictor=<class>
 import { readFileSync } from 'node:fs';
 
-const NUMERIC = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'angle', 'pitch'];
+const NUMERIC = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'angle', 'pitch', 'movedir', 'movecount', 'target'];
 
 /** One sample per tic and tag; later tics win, so a source can print a tic twice. */
 export function parseTrace(text) {

@@ -16,7 +16,7 @@ const DEFAULT_FIELDS = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'angle', 'pitch'];
  * Returns `{ paired, missing, first }`, where `first` is the earliest tic whose delta for
  * a field is beyond tolerance — the tic to look at first when a game behaves differently.
  */
-export function compareTraces(left, right, { fields = DEFAULT_FIELDS, tolerance = 0.01, tags = null } = {}) {
+export function compareTraces(left, right, { fields = DEFAULT_FIELDS, tolerance = 0.01, tags = null, requireFields = false } = {}) {
   const rightByKey = new Map(right.samples.map(sample => [`${sample.tic}/${sample.tag}`, sample]));
   const leftKeys = new Set(left.samples.filter(sample => !tags || tags.includes(sample.tag))
     .map(sample => `${sample.tic}/${sample.tag}`));
@@ -31,7 +31,10 @@ export function compareTraces(left, right, { fields = DEFAULT_FIELDS, tolerance 
     const deltas = {};
     for (const field of fields) {
       const a = sample[field], b = other[field];
-      if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
+      if (!Number.isFinite(a) || !Number.isFinite(b)) {
+        if (requireFields) missing.push(`${sample.tic}/${sample.tag}/${field}`);
+        continue;
+      }
       const delta = field === 'angle' ? Math.abs(((a - b + 180) % 360 + 360) % 360 - 180) : Math.abs(a - b);
       deltas[field] = delta;
       if (delta > worst.delta) worst = { field, delta, tic: sample.tic };

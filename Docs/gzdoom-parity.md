@@ -5,7 +5,8 @@ it look the same" but "does it **behave** the same" — the same tic, the same p
 same monster waking, the same door opening. GZDoom is the reference; this is how we compare
 against it without guessing.
 
-It is written as a plan because the harness exists and the remaining work is staged.
+The classic Doom monster suite is measured against the native engine. The later sections
+also record how the harness was built and which mod-specific behavior remains approximate.
 
 ## What exists today
 
@@ -20,6 +21,7 @@ and records what happened:
 | `opendle-trace.mjs` | runs the *same scenario* in OpenDLE's headless runtime and writes the same format (`logs/opendle/<name>.trace`) |
 | `compare.mjs` | pairs the two traces tic by tic and reports the first divergence, the field and both values |
 | `diff.mjs` | runs both engines and compares, in one command |
+| `verify-monsters.mjs` | runs the full cast, infighting and natural MAP01 encounters serially, without a window or sound |
 | `animation.mjs` | turns a trace into an animation table, and diffs it against OpenDLE's actors (`--all`) |
 | `measure-actors.mjs` | measures every classic monster and writes `shared/vanilla-animations.js` |
 
@@ -29,26 +31,35 @@ For silent, windowless traces on Linux, run for example:
 env DISPLAY= WAYLAND_DISPLAY= SDL_VIDEODRIVER=offscreen npm run gzdoom:diff -- actor-zombieman-chase
 ```
 
-The floor-aligned Zombieman chase scenario matches the compared fields through tic 88,
-including the first shot's damage and momentum. It first diverges at tic 89 on the
-player's position after knockback. The trace is not a parity pass.
+### Current measured result
 
-The close-range Demon scenario matches the first bite's damage and player momentum, but
-first diverges at tic 27 on player displacement. Its later monster chase is not directly
-comparable because the headless tracer currently places the Demon on a different floor.
+`npm run gzdoom:monsters` passes **40/40 scenarios**:
 
-With an invulnerable stationary player on MAP01, isolated Zombieman, ShotgunGuy,
-DoomImp, Demon, BaronOfHell, Revenant and Cacodemon scenarios match the default compared
-fields for 260 tics. The Demon scenario covers an angled monster-blocking line. The
-Cacodemon's vertical position also matches throughout its scenario: it stays grounded
-until a high step blocks it, raises itself while trying to climb, then settles on the
-contacted floor. These comparisons do not establish attack or infighting parity, and
-animation timing is excluded from the default comparison.
+- All 18 fighting monster classes, including Spectre and Wolfenstein SS, have a 260-tic
+  isolated MAP01 scenario and a 520-tic MAP07 arena scenario.
+- ShotgunGuy-versus-Demon and Cyberdemon-versus-Baron encounters check hitscan and rocket
+  infighting. Arena cases must actually cause damage; standing idle is not a combat pass.
+- Walking and running through normal MAP01 check naturally placed monsters, without copying
+  their starting timers from the reference. These include the crowd that previously wedged
+  the player against a stationary ZombieMan.
+- Pain Elemental comparisons include its spawned Lost Souls, not just the parent.
+
+The strict default compares player and watched-actor `x/y/z`, `vx/vy/vz`, angle, pitch and
+health with a **0.01** tolerance. Actor frame, remaining state tics and target identity must
+match **exactly**. Missing actors, samples or required finite fields fail the command.
+Sprite indices are engine-specific and are not compared. Passing these finite scenarios
+is evidence for the classic behavior they exercise, not universal GZDoom/mod compatibility.
+
+The vulnerable `actor-zombieman-chase` and close-range `actor-demon-melee` scenarios also
+pass: native player knockback, collision, floor alignment and thinker observation order
+replace the earlier first divergences at tics 89 and 27.
 
 Native chase uses the named `TryWalk`, `NewChaseDir`, `CheckMissileRange`, `Defect` and
 `Chase` random streams alongside the hitscan streams, including across saves and carried
-level progress. Its wall checks use the monster's square bounds and respect
-monster-blocking lines; other movement and collision cases still need comparison.
+level progress. Its wall checks use the monster's square bounds, fixed-point diagonal
+constant and monster-blocking lines. Map-placed timed actors consume `SpawnMapThing` in
+map order and start with `1 + randomByte % duration` tics; held and `SYNCHRONIZED` states
+do not consume that stream. Initial Spawn actions wait for a later state entry.
 Surviving player and monster damage reactions share the named `ActorTakeDamage` stream.
 The ordering of a player hit followed by a monster pain roll was checked against GZDoom;
 zero pain chance still consumes a roll, while invulnerability and skull flight do not.
@@ -73,7 +84,8 @@ the comparison was blind. The animation side is no longer a plan: `npm run gzdoo
 state table of all eighteen classic monsters and writes `shared/vanilla-animations.js`, which
 the actor state machines and the sprite clips are built from. `npm run gzdoom:animation --
 --all` compares that measurement with what OpenDLE actually plays and reports every
-difference; it currently reports none.
+difference. The generated table now contains those 18 fighting classes plus CommanderKeen;
+all 19 measured classes match.
 
 Two scenarios already agree for 140 tics: `map01-idle` and
 `map01-aim`. The harness has also been shown to *detect* a real difference — it caught a
@@ -175,9 +187,12 @@ answers these (each has a test in `test/monster-attacks.test.js`):
 the sector floor in `spritePlacement`. They were the last two action names the campaign's placed
 monsters called.
 
-`A_BossDeath` runs the level's own ending rather than only latching `bossDefeated`: it lowers the
-sectors tagged 666, which is what E1M8's Barons, MAP07's Mancubi and Arachnotron pair and the
-Cyberdemon's E2M8 exit all ask for. A map with no such tag keeps playing, as it does in Doom.
+`A_BossDeath` checks the classic map and boss class, the last living boss of that class and
+a living player. MAP07's Mancubi lower tag 666; its Arachnotrons raise tag 667 by the shortest
+lower texture. E1M8 Barons and E4M8 Spiders lower 666, E4M6 Cyberdemons open 666, and E2M8
+Cyberdemons/E3M8 Spiders exit normally. A Cyberdemon on MAP01 does not trigger a boss ending.
+Unidentified authored boss arenas retain the existing tag-666 fallback. Arbitrary MAPINFO
+boss-action overrides are not interpreted here.
 
 ### The audit of every monster a level places
 
@@ -239,23 +254,41 @@ impart player momentum in the shot direction, before armor absorption. Zombiemen
 guys and chaingunners use separate GZDoom SFMT-607 random streams for spread and damage.
 The five classic melee actions use their respective named damage streams and apply knockback;
 an isolated infighting probe also matched GZDoom's mass- and damage-factor-scaled thrust.
-These streams survive saves and level transitions. Other actions still use OpenDLE's RNG.
+Pain, death, missile damage and chaingunner refire use their native named streams too;
+the streams survive saves and level transitions. Generic scripted random actions still use
+OpenDLE's RNG. Pain restarts immediately on another hit, lethal thrust is applied before
+death flags change, and grounded/corpse momentum and gravity advance in actor thinker order.
+
+Native missiles move on completed 35 Hz tics with radius-based discrete collision steps,
+including the initial monster missile displacement and the Revenant's extra step. Player
+weapon missiles carry their actor radius and height too. Radius damage credits the shooter,
+which is necessary for blast-driven infighting; Cyberdemons and Spiders retain their native
+blast immunity even in plain-WAD default actor tables.
+
+Editable projectile rules own individual actions (`A_Tracer`, `A_Tracer2`, `A_Explode`,
+`A_BFGSpray`), not the whole missile. Editing a blast preserves homing, deleting its rule
+restores the native Death action, and generic projectile Death rules still run. Native
+Death explosions do not also apply a legacy fallback splash radius. Homing runs once per
+completed tic, not once per rendered frame, including after saving/loading at 140 FPS.
 
 The source comparison is not proof of complete monster parity. Friendly target search and
 friendly-fire avoidance approximate GZDoom; master/minion relationships, level and TID hate rules,
 and several special flags are not fully reproduced. Autoaim does not clip its aiming window
 around partially blocking brushes, terrain or 3D floors; shootable pickups and other non-decoration
 objects are not all represented as combat actors. Shadow-blocking actors and
-custom shadow penalty factors are not modeled. Random streams, movement and chase decisions still
-differ from GZDoom, so tic-for-tic behavior is not guaranteed. Older customized generated rules
-still use their own authored decisions rather than the native chase behavior.
-Missile spawn collision checks and the Revenant's extra initial horizontal step are also missing.
-Melee knockback does not yet reproduce GZDoom's random direction for coincident actors or
-its occasional forward-fall reversal; general monster knockback also needs wider comparison.
+custom shadow penalty factors are not modeled. Older customized generated rules still use their
+own authored decisions rather than native chase behavior. These limitations are outside the
+verified classic scenarios; do not extend their pass result to arbitrary mods.
+
+The active authored campaign was also checked without changing its actor table, brushes or
+stored files: MAP01, skill 2, 350 tics, real damage, no unsupported actor actions, and matching
+combat state after save/load. Its ten authored brushes select generic Rapier physics rather
+than classic sector collision. Saved player position differed by about **0.405 map units**
+after 150 resumed tics; this brush-map continuation is not bit-exact native parity.
 
 The monster chase trace can be run without a window or sound on systems with SDL's offscreen
 driver: `env DISPLAY= WAYLAND_DISPLAY= SDL_VIDEODRIVER=offscreen npm run gzdoom:diff --
-actor-zombieman-chase`. It currently fails on player displacement after the first shot at tic 89.
+actor-zombieman-chase`. The full suite uses the same offscreen environment automatically.
 The comparator returns a failure for watched-actor differences and missing samples, not only
 player differences.
 
@@ -336,8 +369,8 @@ player's acceleration, top speed, friction and stop threshold now match GZDoom e
 
 ### What measuring player movement found
 
-Doom does not set a velocity from the keys. Every tic it adds a thrust to the player's momentum
-and multiplies the momentum by friction, `momentum = momentum * 0.90625 + thrust`, which is why
+Doom does not set a velocity from the keys. Every tic it adds thrust, moves with that velocity,
+then applies friction: `velocity = momentum + thrust; momentum = velocity * 0.90625`, which is why
 it takes about thirty tics to reach full speed and a moment to coast to a stop. The constants
 come from `src/doomdef.h` and `src/playsim/player.zs`, and the traces confirm them to three
 decimals:
@@ -366,28 +399,22 @@ All of it is now `shared/player-motion.js`, used by both the key path and the `m
 actions of a scripted project, and the editable Engine input sheet asks for Doom's speeds rather
 than 160.
 
-**Still different, and measured.** Re-measured after the bug-hunt rounds (`player-stop` agrees to
-1.1 units, `map01-idle` to 0.4):
+**Resolved by native tic stepping and classic sector collision:**
 
-- **One ZombieMan decides `player-walk` and `player-run`.** At tic 55 the map's first ZombieMan —
-  `-112, 1136` in trace coordinates, room floor 24 — wakes in both engines. In GZDoom it walks
-  *east* (`-112 → 0` by tic 110) and the player's path clears at tic 84; in OpenDLE it never moves
-  and the player wedges against it at `(-92, -1109)` for the rest of the trace. `state.enemyBlocked`
-  has it: every one of the eight `ENEMY_DIRECTIONS` is refused, so it cannot step aside. The
-  player's body is the reason it is boxed in —
-- **the player capsule is 12 units in radius; Doom's is 16** (`PLAYER_CYLINDER` in
-  `shared/gravity.js`, and `radius = player ? 12` in `shared/physics.js`). A 12-unit body stands
-  four units inside a 20-radius monster, where `PIT_CheckThing` would have refused the move, so the
-  pair overlap and neither can move. Widening the body is **not** a one-line change: the pickup rule
-  measures a fixed 36-unit *box* plus a wall trace (`playerReachesEntity`), so a 16-unit body stops
-  ~0.3 units short of a Freedoom ledge bonus that is collected today
-  (`test/world-motion.test.js`, "Freedoom shelf bonuses"). Widen the body and the pickup rule
-  together, and re-run `npm run gzdoom:diff -- player-walk` after each half.
-- **Steps.** Walking down MAP01's staircase, GZDoom is briefly airborne on every step and keeps its
-  speed (no friction in the air); the Rapier character controller keeps the player grounded and
-  applies friction throughout, so OpenDLE decelerates over the steps. After the wedge above this is
-  the smaller difference: `player-walk` agrees to about a unit through the staircase until the
-  ZombieMan stops the player.
+- Classic sector-only Doom play uses a 16-unit square player footprint, native slide subdivision
+  and backoff, step-down gravity, ceiling clamps and double-precision position storage.
+  Rapier still supplies the world bodies; authored brushes, terrain, water and other movement
+  models keep their own collision paths rather than inheriting these classic assumptions.
+- MAP01 walking and running now match the strict comparison through 120 tics, including
+  the first ZombieMan moving aside. Natural Spawn timers matter: the first watched Zombie
+  begins with eight tics remaining, not zero. Both demos consume the true walk/run inputs;
+  demo axes are scaled by 256, and the tracer disables the always-run/Shift inversion.
+- The Freedoom shelf regression was checked against native GZDoom rather than extending pickup
+  reach to compensate for the wider player. Both engines stop at about `x=304.024`, outside the
+  set-back bonus's 36-unit pickup box, and keep health at 41. Run `gzdoom:diff --
+  player-shelf-pickup` with the same silent environment shown above.
+- Source movement and authored brush physics retain their existing models. Jump press edges
+  survive render frames that contain no completed Doom tic.
 
 A watched actor is how to see this: `scenario.watch` names a class and the trace mod prints its
 position every tic (`{ "watch": "ZombieMan" }` in a scenario that replays the `walk` demo), so the
@@ -421,8 +448,6 @@ Two things the tic-by-tic trace says nothing about, both of which were wrong:
   step is `360 / ViewBobSpeed` with `ViewBobSpeed` defaulting to **20** — eighteen degrees a
   tic, not the third of a degree the formula suggests at a glance — and the weapon's multiplier
   (`Player.ViewBob`) is 1.
-
-### What measuring animation changed
 
 ### What measuring animation changed
 
@@ -469,11 +494,10 @@ of building that:
   and an actor comparison meant nothing — GZDoom moved the same Zombieman 72 units in one run
   and 218 in the next. `-rngseed` is passed for every scenario now, so a trace is reproducible
   to the byte; two runs of the chase scenario now produce identical traces.
-* **An actor placed above its floor cannot move.** `moveEnemy` refuses to step down more than
-  24 units, so an actor started at GZDoom's mid-air spawn height never walked in the headless
-  runtime, which has no gravity. Height is therefore not carried into the OpenDLE trace and the
-  vertical fields are excluded from the comparison; vertical motion is a physics question and
-  needs Rapier running in the trace.
+* **Spawn height and thinker phase must agree.** The tracer now runs Rapier, carries the
+  reference's isolated spawn height and samples after player thinking but before actor
+  thinkers, as native `WorldTick` does. Floor-aligned spawning is explicit. Vertical position
+  and velocity are included in strict comparisons, including flying actors and launched victims.
 
 What the comparison can and cannot say is now explicit in `diff.mjs`:
 
@@ -481,25 +505,27 @@ What the comparison can and cannot say is now explicit in `diff.mjs`:
 | --- | --- |
 | the player, every tic | must match; a divergence fails the run |
 | the watched actor, every tic | must match; a divergence fails the run |
+| actor remaining tics, frame and target | exact match; missing fields fail |
 | the watched actor, aggregate | distance closed and the number of frame changes, printed side by side |
 
-With the seed pinned, the latest floor-aligned trace matches the compared fields through the first
-shot at tic 88. The following player displacement still differs, and the full chase remains unequal.
+With the seed pinned, both isolated and arena chase/combat scenarios now match under those
+strict comparisons. Natural map-placed actors initialize independently from the reference.
 
 ### Phase 2 — actor movement and combat
 
-Animation is measured; movement is next, and the trace already carries it: a chase scenario
+Animation, movement and classic combat are now measured: a chase scenario
 (`tools/gzdoom/scenarios/actor-zombieman-chase.json`) records `vx/vy/vz` and the position every
 tic, and a Zombieman moves 8 units every four tics — the same rate OpenDLE's `A_Chase` produces,
 so the two can now be compared for drift over a whole chase rather than by inspection. The
-OpenDLE trace spawns the actor at the reference position and seeds its initial frame timer.
+OpenDLE trace spawns an isolated actor at the reference position and seeds its initial frame timer.
+Natural map watches do neither; they use the imported map and native map-spawn RNG.
 
 
 The player alone proves physics; monsters prove behaviour.
 
-1. A scenario already summons actors by name (`"summon": ["Zombieman"]`, GZDoom's own
-   command) and turns them to face the player once (`"face": true`) so they can see it — ZScript
-   can only name a class as a literal, so spawning by name belongs to the console, not the tracer.
+1. A scenario uses `"spawnActor": "ZombieMan"`, `"face": true` and `"spawnFloor": true`.
+   The trace mod's explicit class table spawns it, with deterministic placement and orientation.
+   `"secondActor"` adds an infighting opponent; `"traceChildren": true` watches spawned skulls.
 2. Watching them works: `"watch": "Zombieman"` prints position, velocity, angle, health, the
    remaining state tics and the current sprite/frame every tic.
 3. Use `ODT EVENT` damage/death lines to compare combat: who hit whom, for how much, on
@@ -543,8 +569,9 @@ commit message.
 
 ## Cost and risks
 
-* A run needs a display (GZDoom has no headless mode) and opens a window. CI would need Xvfb;
-  locally it is just a window that never takes focus.
+* The suite uses SDL's offscreen driver with both display variables empty. GZDoom receives
+  `-nosound` and `SDL_AUDIODRIVER=dummy`; native references must not open a window or play audio.
+  Run scenarios serially on this 16 GB machine.
 * The trace is a fixed set of fields. Adding a field means changing both emitters, which is
   why the format is deliberately flat `key=value`.
 * Demos are version-sensitive: a demo recorded on GZDoom 4.14.2 may not replay on a later
