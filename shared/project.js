@@ -590,6 +590,9 @@ export function validateEntity(entity, { assetRef, clipRef, modelRef, assets = [
     // X-Ray's `attenuation0..2`, with the falloff derived so the light ends at its radius.
     if (entity.light.cone !== undefined) number(entity.light.cone, 'Light cone (degrees)', 1, 180);
     if (entity.light.shadows !== undefined) assert(typeof entity.light.shadows === 'boolean', 'Light shadows must be true or false');
+    // How far above the height it was placed the lamp hangs. A ceiling lamp is 48; a light a rule
+    // parks at the player's eye says 0, and 48 there put the beam a metre over the player's head.
+    if (entity.light.height !== undefined) number(entity.light.height, 'Light height above its position', 0, 512);
     if (entity.light.attenuation !== undefined) {
       object(entity.light.attenuation, 'Light attenuation');
       for (const key of ['constant', 'linear', 'quadratic']) {

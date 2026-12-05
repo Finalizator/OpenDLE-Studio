@@ -57,7 +57,10 @@ test('F switches the beam on, and the lamp follows the player', t => {
   assert.equal(light.x, 40, 'the lamp is carried, not left where it was authored');
   assert.equal(Math.round(light.y), -20 + FLASHLIGHT_REACH, 'and rides just in front of the eye');
   assert.equal(light.angle, 90, 'and it points where the player faces');
-  assert.ok(light.z > (state.player.z ?? 0) + 6, `the lamp sits at eye height, got ${light.z}`);
+  // The runtime's player z is the eye height, and the lamp is placed exactly there: a lamp hung
+  // 48 units above it (the ceiling-lamp default) put the beam a metre over the player's head.
+  assert.equal(light.z, state.player.z ?? 0, `the lamp sits at the eye, got ${light.z}`);
+  assert.equal(light.light.height, 0, 'and is carried rather than hung');
 
   // Looking down aims the beam down: a level beam is the difference between a flashlight and a
   // searchlight bolted to the player's chest.

@@ -130,9 +130,9 @@ export function attenuationAt(settings, distance) {
 export function coneFactor(settings, cosAngle) {
   if (settings.cone >= 180) return 1;
   const outer = Math.cos(settings.cone * RAD);
-  // The edge fades over the outer 55% of the cone rather than the outer 34%: a torch has a soft
-  // beam, and a hard-rimmed disc reads as a bug however correct the geometry is.
-  const inner = Math.cos(settings.cone * RAD * .45);
+  // The falloff starts a sixth of the way out and runs to the rim: a torch has no visible edge at
+  // all, and any hard rim reads as a bug however correct the cone's geometry is.
+  const inner = Math.cos(settings.cone * RAD * .15);
   if (outer >= inner) return cosAngle >= outer ? 1 : 0;
   const t = clamp((cosAngle - outer) / (inner - outer), 0, 1);
   return t * t * (3 - 2 * t);
@@ -157,7 +157,12 @@ export function lightDirection(entity = {}) {
 
 export function lightPosition(entity = {}, floorHeight = 0) {
   const z = Number.isFinite(entity.z) ? entity.z : floorHeight + (Number(entity.elevation) || 0);
-  return { x: Number(entity.x) || 0, y: z + 48, z: Number(entity.y) || 0 };
+  // A lamp placed by hand hangs 48 units above the height it was put at, which is a ceiling lamp's
+  // bulb. A light that a rule carries — a flashlight at the player's eye — says so with
+  // `light.height`, and adding 48 to that put the beam a metre above the eyes: the pool then sat
+  // far down the room however the player looked, and the beam read as detached from the view.
+  const offset = Number.isFinite(entity.light?.height) ? entity.light.height : 48;
+  return { x: Number(entity.x) || 0, y: z + offset, z: Number(entity.y) || 0 };
 }
 
 /**

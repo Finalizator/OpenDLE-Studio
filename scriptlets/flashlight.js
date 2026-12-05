@@ -15,7 +15,7 @@ export const FLASHLIGHT_REACH = 16;
  * 7 was the first guess and it blew every surface it touched to white; 2.5 keeps a wall readable
  * inside the beam and still lights a room-corner clearly.
  */
-export const FLASHLIGHT_PROFILE = Object.freeze({ color: '#fff3d6', intensity: 2.5, radius: 640, cone: 34,
+export const FLASHLIGHT_PROFILE = Object.freeze({ color: '#fff3d6', intensity: 2.5, radius: 640, cone: 34, height: 0,
   // What stands in front of the beam stops it: the renderer keeps a depth map of the level from the
   // lamp's own point of view and draws no light behind whatever that map records.
   shadows: true });
@@ -58,7 +58,10 @@ export function installFlashlight(project) {
       { type: 'setEntityPosition', entityId: light,
         x: { expr: `${read('x')} + ${FLASHLIGHT_REACH} * cos(${read('angle')} * pi / 180)` },
         y: { expr: `${read('y')} + ${FLASHLIGHT_REACH} * sin(${read('angle')} * pi / 180)` },
-        z: { expr: `${read('z')} + 8` } },
+        // The player's z *is* the eye height, so the lamp goes exactly there: `light.height` 0
+        // stops `lightPosition` from hanging it another 48 units up, which is what put the beam
+        // over the player's head.
+        z: { expr: read('z') } },
       { type: 'rotateEntity', entityId: light, angle: { expr: read('angle') } },
       // Looking up or down aims the beam too, or a flashlight would shine level at knee height
       // whatever the player does.
