@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createProject, validateProject } from '../shared/project.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
-import { installFlashlight, removeFlashlight, FLASHLIGHT_SHEET, FLASHLIGHT_LIGHT, FLASHLIGHT_PROFILE, FLASHLIGHT_VARIABLE } from '../scriptlets/flashlight.js';
+import { installFlashlight, removeFlashlight, FLASHLIGHT_SHEET, FLASHLIGHT_LIGHT, FLASHLIGHT_PROFILE, FLASHLIGHT_REACH, FLASHLIGHT_VARIABLE } from '../scriptlets/flashlight.js';
 import { selectLights, lightSettings, lightPosition, lightDirection } from '../shared/dynamic-lights.js';
 
 /** The starter project with the scriptlet installed, stepped like the game steps it. */
@@ -52,10 +52,24 @@ test('F switches the beam on, and the lamp follows the player', t => {
   const light = lamp(state);
   assert.equal(state.variables[FLASHLIGHT_VARIABLE], 1, 'the variable records the toggle');
   assert.equal(light.light.intensity, FLASHLIGHT_PROFILE.intensity, 'the beam is on');
+  // Carried, not left where it was authored — and held a hand's width ahead of the eye, because a
+  // light exactly at the camera cannot cast a shadow the camera can see.
   assert.equal(light.x, 40, 'the lamp is carried, not left where it was authored');
-  assert.equal(light.y, -20);
+  assert.equal(Math.round(light.y), -20 + FLASHLIGHT_REACH, 'and rides just in front of the eye');
   assert.equal(light.angle, 90, 'and it points where the player faces');
   assert.ok(light.z > (state.player.z ?? 0) + 6, `the lamp sits at eye height, got ${light.z}`);
+
+  // Looking down aims the beam down: a level beam is the difference between a flashlight and a
+  // searchlight bolted to the player's chest.
+  state.player.pitch = -Math.PI / 4;
+  tick(3);
+  const aimed = lamp(state);
+  assert.equal(Math.round(aimed.modelTilt?.pitch ?? 0), -45, 'the lamp takes the player\'s pitch');
+  const beam = lightDirection(aimed);
+  // The player faces 90 degrees here, so "forward" is +z in renderer space.
+  assert.ok(beam.y < -.7 && beam.z > .7 && Math.abs(beam.x) < 1e-6, `and points down and forward, got ${JSON.stringify(beam)}`);
+  state.player.pitch = 0;
+  tick(4);
 
   // A second press turns it off.
   tick(1, { pressed: new Set(['KeyF']) });

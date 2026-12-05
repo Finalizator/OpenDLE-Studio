@@ -72,6 +72,18 @@ test('light placement matches the renderer: authored height wins, else floor plu
   assert.ok(near(east.x, 0, 1e-9) && near(east.z, 1) && east.y === 0, JSON.stringify(east));
 });
 
+test('a tilted light aims where the pitch says, the same way the camera does', () => {
+  const level = lightDirection({ angle: 0, modelTilt: { pitch: 0, roll: 0 } });
+  assert.ok(near(level.x, 1) && near(level.y, 0) && near(level.z, 0), JSON.stringify(level));
+  const up = lightDirection({ angle: 0, modelTilt: { pitch: 60, roll: 0 } });
+  assert.ok(near(up.x, .5) && near(up.y, Math.sin(Math.PI / 3)) && near(up.z, 0), JSON.stringify(up));
+  const down = lightDirection({ angle: 0, pitch: -90 });
+  assert.ok(near(down.y, -1) && near(down.x, 0, 1e-6), 'straight down is a beam, not a fold-back: ' + JSON.stringify(down));
+  // Past vertical the yaw would fold back on itself, so the tilt stops at it.
+  const over = lightDirection({ angle: 0, pitch: 200 });
+  assert.ok(near(over.y, 1), JSON.stringify(over));
+});
+
 test('importance ranks a bright near light above a dim far one, and the budget keeps the top few', () => {
   const lights = [];
   for (let index = 0; index < 30; index++) {

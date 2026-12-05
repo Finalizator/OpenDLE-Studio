@@ -129,11 +129,21 @@ export function coneFactor(settings, cosAngle) {
   return t * t * (3 - 2 * t);
 }
 
-/** Where a light shines: the object's own angle, pitched by its elevation if it has one. */
+/**
+ * Where a light shines: the object's own yaw, tilted by its pitch.
+ *
+ * The tilt is what lets a beam follow a look up and down rather than sweeping a room's full height
+ * at eye level. `render.js` aims the sky and the view with `(cos p·cos h, sin p, cos p·sin h)`, and
+ * a light uses the same formula, so a lamp tilted with `setEntityTilt` points where the author
+ * measured. Positive pitch is up, as it is for the camera.
+ */
 export function lightDirection(entity = {}) {
   const yaw = (Number(entity.angle) || 0) * RAD;
+  const raw = entity.modelTilt?.pitch ?? entity.pitch ?? 0;
+  const pitch = clamp(Number(raw) || 0, -90, 90) * RAD;
   // Renderer space: map x stays, map y becomes z, and height becomes y.
-  return { x: Math.cos(yaw), y: 0, z: Math.sin(yaw) };
+  const horizontal = Math.cos(pitch);
+  return { x: horizontal * Math.cos(yaw), y: Math.sin(pitch), z: horizontal * Math.sin(yaw) };
 }
 
 export function lightPosition(entity = {}, floorHeight = 0) {

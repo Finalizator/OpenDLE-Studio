@@ -5,6 +5,8 @@ const ID = 'flashlight';
 /** The lamp the scriptlet owns. Named so a releaser can find it without a second record. */
 export const FLASHLIGHT_LIGHT = 'engine_flashlight';
 export const FLASHLIGHT_VARIABLE = 'flashlight';
+/** How far in front of the eye the lamp rides, in map units: 16 reads as carried, not bolted to the nose. */
+export const FLASHLIGHT_REACH = 16;
 /**
  * What the beam looks like: a narrow, warm cone that reaches across a Doom room.
  *
@@ -25,7 +27,9 @@ export const FLASHLIGHT_PROFILE = Object.freeze({ color: '#fff3d6', intensity: 2
  * which is the same number the renderer's importance budget reads, so a flashlight that is off
  * costs nothing.
  *
- * The beam follows the player's *facing*, not the pitch: a light object's direction is horizontal.
+ * The beam follows the player's facing *and* their pitch: the follow rule tilts the lamp, and a
+ * light's direction is `(cos p·cos h, sin p, cos p·sin h)` — the same formula the view uses — so
+ * looking down lights the floor in front of you instead of casting a level beam through it.
  */
 export function installFlashlight(project) {
   const player = (project.map.entities || []).find(entity => entity.type === 'player');
@@ -43,10 +47,19 @@ export function installFlashlight(project) {
     // Every tick the lamp is parked on the player and pointed the way they face, so it reads as
     // carried rather than placed. The eye height is the player's own z plus a little, matching
     // where the view is drawn from.
+    //
+    // It also rides `FLASHLIGHT_REACH` units in front of the eye, like a torch held out rather than
+    // a lamp bolted between the eyes. The offset is invisible in the beam and it is the difference
+    // between light that starts at the nose and light that is carried.
     { name: 'flashlight_follow', condition: { type: 'always' }, conditions: [], actions: [
-      { type: 'setEntityPosition', entityId: light, x: { expr: read('x') }, y: { expr: read('y') },
+      { type: 'setEntityPosition', entityId: light,
+        x: { expr: `${read('x')} + ${FLASHLIGHT_REACH} * cos(${read('angle')} * pi / 180)` },
+        y: { expr: `${read('y')} + ${FLASHLIGHT_REACH} * sin(${read('angle')} * pi / 180)` },
         z: { expr: `${read('z')} + 8` } },
       { type: 'rotateEntity', entityId: light, angle: { expr: read('angle') } },
+      // Looking up or down aims the beam too, or a flashlight would shine level at knee height
+      // whatever the player does.
+      { type: 'setEntityTilt', entityId: light, pitch: { expr: read('pitch') }, roll: 0 },
       { type: 'setLight', entityId: light, intensity: { expr: `global("${FLASHLIGHT_VARIABLE}") > 0 ? ${FLASHLIGHT_PROFILE.intensity} : 0` } },
     ] },
   ];
