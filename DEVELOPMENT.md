@@ -6400,17 +6400,32 @@ sprites on the CPU and the water shader through `lightAttenuationNode`.
 
 `shared/dynamic-lights.js` implements the parts of X-Ray's lighting that this renderer can use:
 
-| Technique | In X-Ray | Here |
-| --- | --- | --- |
-| Attenuation | `1/(a0 + a1·d + a2·d²) − d·falloff` (`LightTrack.cpp`) | Same formula, with `falloff` derived so the light is exactly zero at its radius; distance converted with 64 map units = 1 metre |
-| Importance | per-object energy sort (`prepare_lights`) | per-frame sort by emittance × screen coverage; `MAX_DRAWN_LIGHTS` (16) shaded |
-| Fading | `lt_inc`/`lt_dec` + `energy = 0.9·energy + 0.1·test` | Same rates in `fadeLight`, so a lamp entering or leaving the selection fades |
-| Spot lights | `cone` with a soft edge | `light.cone` in degrees, smooth step between the inner and outer cosine |
-| Deferred accumulation | light volumes into `accum` | **Not** implemented: the world is a forward pass over the sixteen selected lights |
+| Technique | In X-Ray | Here | Status |
+| --- | --- | --- | --- |
+| Attenuation | `1/(a0 + a1·d + a2·d²) − d·falloff` (`LightTrack.cpp:229`) | Same formula in `attenuationAt`, with `falloff` **derived** so the light is exactly zero at its radius, and distance converted with 64 map units = 1 metre | Implemented, unit-tested, measured in pixels |
+| Importance | per-object energy sort (`prepare_lights`) | per-frame rank by emittance × screen coverage, `MAX_DRAWN_LIGHTS` = 16 of up to 64 authored | Implemented as an adaptation — the observer is the camera, not each object |
+| Fading | `lt_inc = 4`, `lt_dec = 2`, `energy = 0.9·energy + 0.1·test`, clamped to [-0.5, 1] (`LightTrack.h`) | `fadeLight` uses those constants verbatim; a light seen for the first time starts at full, like X-Ray's `bFirstTime` | Implemented |
+| Spot lights | `cone` (radians) with a projected shadow | `light.cone` in degrees, smooth step between the inner and outer cosine | Cone implemented; no per-light shadow map |
+| Deferred accumulation | light volumes shaded into `accum` targets | — | **Not implemented**: this is a forward pass over sixteen lights, so the saving comes from the selection, not from a different pass structure |
+| Per-light shadows | `smap` shadow maps | Only the sun casts shadows | **Not implemented** for point/spot lights |
 
 A light object stores `{ color, intensity, radius, cone, attenuation:{constant,linear,quadratic}, shadows }`.
 A map may author up to `MAX_AUTHORED_LIGHTS` (64) and only the sixteen that matter are drawn;
-`sceneStats().lighting.lights` reports `{authored, drawn, fading}` so the budget is observable.
+`sceneStats().lighting.lights` reports `{authored, drawn, fading, slot0}` so the budget is observable.
+
+**What receives the light.** Sector surfaces (imported Doom geometry) — the world shader, sprites
+and the water shader all read the same illumination expression. **Brush surfaces do not**: an
+editor-drawn brush is still drawn with an unlit `MeshBasicNodeMaterial` (`brushMaterialFor`), which
+predates this work and was left alone. A hand-drawn brush room is therefore unaffected by the sun,
+the fill and every lamp. Measured: a wall pixel stays at RGB 229 under a 4× sun and a 10× lamp,
+while a sector wall beside it goes 71→96. Giving brushes the same illumination needs per-vertex
+sector light and normals on their batches in both the play and editor builders; it is the next
+piece of work, not something this change claims.
+
+**Proving it reaches the screen.** `sceneStats().probe(x, y)` renders the current scene and reads
+one pixel back out of the framebuffer (`renderer.probePixel`). The automation scenario asserts on
+those numbers: the sun brightens a wall and leaves the sky alone, and turning the lamps off returns
+the pixel to its exact unlit value.
 
 ### Camera objects
 

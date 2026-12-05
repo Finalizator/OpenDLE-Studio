@@ -2669,8 +2669,12 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       // The lighting the shader is actually holding, so a panel change can be checked as applied
       // rather than inferred from a screenshot.
       const lighting = view.lightingReport?.() || null;
+      // The editor's own state, handed to the probe so a scenario can read a rendered pixel.
+      // Hand the probe this editor's own state: a freshly rebuilt view has not drawn a frame yet,
+      // and waiting for one is not something a caller of stats() should have to know about.
+      const probe = (x, y) => view.probePixel?.(x, y, state);
       return { objects, triangles, brushMeshes, brushTriangles, handles: brushHandleGroup.children.length,
-        lighting,
+        lighting, probe,
         waterMeshes: waterMeshes.length, waterSpread: Math.round(waterSpread * 100) / 100,
         position: camera.position.toArray().map(value => Math.round(value)),
         far: Math.round(camera.far) };
@@ -2724,7 +2728,9 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       updateCeilings(dt);
       // The water rides its swells with the same clock the game uses, so the surface a mapper
       // designs is the surface that moves in play.
-      view.render(state);
+      // The editor's frame has a clock too: without it a light's fade never advances, which is
+      // why a lamp added while the 3D view was open stayed black.
+      view.render(state, dt);
       canvas.dataset.camera = camera.position.toArray().map(value => value.toFixed(2)).join(',');
       canvas.dataset.flySpeed = String(Math.round(speed));
       canvas.dataset.outline = selectionOutline.visible ? 'visible' : 'hidden';

@@ -2660,7 +2660,9 @@ export async function createPreview(canvas, project, state, { editor = false, on
       return true;
     }
 
+    let lastState = null;
     function render(state, dt = 0) {
+      lastState = state;
       // A disposed preview has no renderer, materials or textures left; drawing with it re-uploads
       // into a state the GPU already released. The caller is not allowed to be stale (the game loop
       // checks), but this is the one function whose misuse corrupts the frame rather than failing.
@@ -3129,7 +3131,11 @@ export async function createPreview(canvas, project, state, { editor = false, on
           if (idle) idle.intensity = 0;
           continue;
         }
-        const fadeState = fadeLight(lightFades.get(light.id), 1, dt);
+        // A light seen for the first time starts at full strength: X-Ray's tracker does the same
+        // (`bFirstTime`), and fading in from black would leave a map that loads with lamps lit
+        // dark for half a second. Only a light that *re-enters* the selection fades.
+        const previousFade = lightFades.get(light.id);
+        const fadeState = previousFade ? fadeLight(previousFade, 1, dt) : { test: 1, energy: 1 };
         lightFades.set(light.id, fadeState);
         const factor = fadeFactor(fadeState);
         const { constant, linear, quadratic, falloff } = attenuationCoefficients(light.settings);
@@ -3668,6 +3674,32 @@ export async function createPreview(canvas, project, state, { editor = false, on
       return next;
     }
     /**
+     * One rendered pixel, read straight out of the frame that was just drawn.
+     *
+     * The uniforms can say a light is on and a compiled shader can still multiply it by nothing;
+     * this draws the current scene and reads the framebuffer back in the same task, which is the
+     * only evidence that the light reached the picture. `x`/`y` are 0..1 with y up, matching the
+     * canvas the author sees. WebGL2 only: the WebGPU backend exposes no `readPixels`.
+     */
+    function probePixel(x = .5, y = .5, state_ = lastState) {
+      // three's WebGPURenderer wraps a WebGL backend when the browser has no WebGPU, and its
+      // `getContext()` does not always reach the GL context; the canvas does, and asking it for
+      // the context it already has returns that same one.
+      const context = (typeof renderer.getContext === 'function' ? renderer.getContext() : null)
+        || renderer.backend?.gl || null;
+      const gl = context && typeof context.readPixels === 'function' ? context
+        : (canvas.getContext('webgl2') || canvas.getContext('webgl') || null);
+      if (!gl || typeof gl.readPixels !== 'function') return { error: 'no readable graphics context' };
+      if (!state_) return { error: 'no frame has been drawn yet' };
+      render(state_, 0);
+      const width = canvas.width, height = canvas.height;
+      const px = Math.min(width - 1, Math.max(0, Math.round(x * (width - 1))));
+      const py = Math.min(height - 1, Math.max(0, Math.round((1 - y) * (height - 1))));
+      const pixel = new Uint8Array(4);
+      gl.readPixels(px, py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      return [...pixel];
+    }
+    /**
      * What the shader and the light rig actually hold, so "the sun is on" is answerable without a
      * screenshot. The numbers are the uniforms and lights, not the project record: a setting that
      * never reached the renderer shows up here as the old value.
@@ -3684,10 +3716,14 @@ export async function createPreview(canvas, project, state, { editor = false, on
         shadowLights: sunLights.length,
         // The dynamic-light budget as the frame actually spent it, so "only the nearest lamps are
         // drawn" is a number a test can read instead of a claim.
-        lights: { authored: lightAuthored, drawn: activeLights.length, fading: lightFades.size },
+        lights: { authored: lightAuthored, drawn: activeLights.length, fading: lightFades.size,
+          // The first slot exactly as the shader reads it, which is what a "the light is on"
+          // claim stands on.
+          slot0: { colour: lightColors[0].toArray(), shape: lightShapes[0].toArray(),
+            cone: lightCones[0].toArray(), edge: lightEdges[0].toArray() } },
       };
     }
-    return { render, dispose, scene, camera, renderer, rendererStatus, setProject, setLighting, lightingReport, boundsOfEntity, handlePointerDown, updateScreenInteraction, closeWorldTerminal,
+    return { render, dispose, scene, camera, renderer, rendererStatus, setProject, setLighting, lightingReport, probePixel, boundsOfEntity, handlePointerDown, updateScreenInteraction, closeWorldTerminal,
       /**
        * The look of one brush face: its texture or material, or — when it carries a shader or is
        * a water body — the surface built for it here. The editor's 3D view calls this too, so the

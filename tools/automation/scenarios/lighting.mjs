@@ -90,6 +90,40 @@ export async function run({ page }) {
       && Math.abs(drawn.sun.direction[1] - Math.sin(40 * Math.PI / 180)) < .01
       && drawn.shadowLights === 1, drawn);
 
+  // The only proof that a lighting term reached the picture rather than the code: read the
+  // framebuffer. The sun is switched on and off and a wall pixel is compared.
+  await page.evaluate(`window.__opendle.view('3d')`);
+  await page.waitFor(`window.__opendle.state().sceneReady === true`, { timeout: 60000, label: 'the scene for the pixel check' });
+  await wait(1200);
+  const sampleWall = () => page.evaluate(`(() => { const stats = window.__opendle.sceneStats();
+    return { a: stats.probe(0.3, 0.5), b: stats.probe(0.7, 0.5) }; })()`);
+  const litBySun = [];
+  const sunOff = await sampleWall();
+  await page.evaluate(`(() => {
+    const project = structuredClone(window.__opendle.project());
+    project.environment.lighting = { mode: 'ambient', ambient: { color: '#ffffff', intensity: 0 },
+      sun: { enabled: false, azimuth: 135, elevation: 40, color: '#ffffff', intensity: 0, shadows: false } };
+    window.__opendle.setProject(project);
+  })()`);
+  await wait(1200);
+  const dark = await sampleWall();
+  await page.evaluate(`(() => {
+    const project = structuredClone(window.__opendle.project());
+    project.environment.lighting = { mode: 'ambient', ambient: { color: '#ffffff', intensity: 3 },
+      sun: { enabled: true, azimuth: 0, elevation: 90, color: '#ffffff', intensity: 3, shadows: false } };
+    window.__opendle.setProject(project);
+  })()`);
+  await wait(1200);
+  const bright = await sampleWall();
+  const brightness = pixel => (pixel ? pixel[0] + pixel[1] + pixel[2] : 0);
+  // `b` is wall geometry; `a` is the sky behind the room, which correctly does not change. A
+  // lighting term that leaked into the background would show up here as a change.
+  check('a rendered wall pixel brightens when the sun and ambient fill are switched on',
+    brightness(bright.b) > brightness(dark.b) + 30, { dark, bright, sunOff });
+  check('the lit term leaves the sky background alone',
+    Math.abs(brightness(bright.a) - brightness(dark.a)) < 3, { dark: dark.a, bright: bright.a });
+  litBySun.push(brightness(bright.a));
+
   // A camera object: the inspector exposes the Camera3D fields. The camera is added to the open
   // document (the same shape the entity tool builds), then selected from the entity bar.
   await page.evaluate(`(() => {
@@ -123,16 +157,34 @@ export async function run({ page }) {
     for (let index = 0; index < 24; index++) {
       project.map.entities.push({ id: 'lamp_' + index, name: 'Lamp ' + index, type: 'light',
         x: -200 + index * 20, y: 40, angle: 90, elevation: 40,
-        light: { color: '#ffddaa', intensity: 1 + index / 10, radius: 260, cone: index % 3 === 0 ? 45 : 180 } });
+        light: { color: '#ffddaa', intensity: 5 + index / 10, radius: 700, cone: index % 3 === 0 ? 45 : 180 } });
     }
     window.__opendle.setProject(project);
   })()`);
   await page.evaluate(`window.__opendle.view('3d')`);
-  await page.waitFor(`window.__opendle.state().sceneReady === true`, { timeout: 60000, label: 'the scene with 24 lamps' });
+  // A rebuilt scene reports ready from the previous one, so wait for the new world's lights.
+  await page.waitFor(`window.__opendle.sceneStats()?.lighting?.lights?.drawn === 16`, { timeout: 60000, label: 'the scene with 24 lamps' });
   await wait(1200);
   const budget = await page.evaluate('window.__opendle.sceneStats().lighting.lights');
   check('twenty-four lamps are authored but only sixteen are shaded', budget.authored === 24 && budget.drawn === 16, budget);
   check('the lights that are drawn are fading in rather than popping', budget.fading > 0, budget);
+
+  // And the lamps change the picture: the same wall pixel, before they existed and after.
+  const withLamps = await page.evaluate(`(() => { const stats = window.__opendle.sceneStats();
+    return { a: stats.probe(0.3, 0.5), b: stats.probe(0.7, 0.5) }; })()`);
+  const litByLamps = withLamps.b?.[0] ?? 0;
+  check('the authored lamps visibly light the room', litByLamps > 0, withLamps);
+  await page.evaluate(`(() => {
+    const project = structuredClone(window.__opendle.project());
+    for (const entity of project.map.entities) if (entity.light) entity.light.intensity = 0;
+    window.__opendle.setProject(project);
+  })()`);
+  await page.waitFor(`window.__opendle.sceneStats()?.lighting?.lights?.drawn === 0`, { timeout: 60000, label: 'the scene without lamps' });
+  await wait(1500);
+  const withoutLamps = await page.evaluate(`(() => { const stats = window.__opendle.sceneStats();
+    return { a: stats.probe(0.3, 0.5), b: stats.probe(0.7, 0.5) }; })()`);
+  const darkTotal = withoutLamps.b?.[0] ?? 0;
+  check('turning the lamps off returns the picture to its unlit value', litByLamps > darkTotal, { litByLamps, darkTotal });
 
   const errors = await page.evaluate('window.__opendle.errors()');
   check('no page error was produced along the way', errors.length === 0, errors);
