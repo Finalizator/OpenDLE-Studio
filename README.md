@@ -103,7 +103,7 @@ assets, so there is no separate build between editing and testing.*
 - **Extend your workflow:** install project addons or add drop-in scriptlet
   generators — the shipped ones include wall walking, Source movement, a spray
   decal, a visual-novel overlay and a **flashlight on F** that carries a real
-  dynamic light — and edit any texture, flat, sprite or sky in
+  dynamic light, stopped by the walls it points at — and edit any texture, flat, sprite or sky in
   [PixiEditor](Docs/pixieditor.md). See [extensions](Docs/extensions.md) and
   [scriptlets](Docs/scriptlets.md).
 

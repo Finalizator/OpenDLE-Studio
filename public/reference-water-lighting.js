@@ -1,4 +1,4 @@
-import { max, vec3, float, mix } from 'three/tsl';
+import { max, vec2, vec3, vec4, float, mix, texture, select } from 'three/tsl';
 
 /**
  * The level surface's Doom light calculation, evaluated at an arbitrary ray
@@ -30,8 +30,56 @@ export function lightAttenuationNode(light, position) {
   return curve.mul(spot);
 }
 
+/**
+ * The shadow term of one light, as the multiplier its contribution is scaled by.
+ *
+ * X-Ray's spot lights keep a depth map drawn from the lamp: `X-Ray` projects a fragment into that
+ * map, compares its own depth with the nearest surface recorded there, and shades nothing that is
+ * behind it. The same test here, for every map a light owns (`light.shadows` says which maps are
+ * this light's, so one shared texture per lamp serves all sixteen slots).
+ *
+ * A fragment outside a map's frustum is treated as lit: a bezel that does not cover it cannot have
+ * occluded it, and treating "outside" as shadowed would blacken the rim of every beam.
+ */
+export function lightShadowNode(light, position, normal = null) {
+  if (!light.shadows?.length) return float(1);
+  // A Doom wall is a plane with no thickness, and its neighbour is the same plane seen from the
+  // other side: without an offset every wall blocks nothing, because the surface being shaded is
+  // exactly as deep in the map as the surface doing the shading. Moving the sample a metre and a
+  // half along the surface's own normal fixes both cases at once — a face turned towards the lamp
+  // is sampled slightly nearer than the map records (lit), and the back of a wall is sampled
+  // slightly farther (shadowed), which is what "solid" means for geometry that has no volume.
+  const sample = normal ? position.add(normal.mul(light.shadowOffset)) : position;
+  let factor = float(1);
+  for (let index = 0; index < light.shadows.length; index++) {
+    const enabled = light.shadows[index];
+    const clip = light.shadowMatrices[index].mul(vec4(sample.x, sample.y, sample.z, 1));
+    const inverseW = float(1).div(max(clip.w, 1e-6));
+    const ndc = clip.xy.mul(inverseW);
+    const screen = vec2(ndc.x.mul(.5).add(.5), ndc.y.mul(.5).add(.5));
+    const depth = clip.z.mul(inverseW).mul(.5).add(.5);
+    const inside = clip.w.greaterThan(0)
+      .and(screen.x.greaterThan(0)).and(screen.x.lessThan(1))
+      .and(screen.y.greaterThan(0)).and(screen.y.lessThan(1));
+    const stored = texture(light.shadowMaps[index], screen).x;
+    const lit = stored.add(light.shadowBias).greaterThan(depth);
+    factor = factor.mul(mix(float(1), select(lit.or(inside.not()), float(1), float(0)), enabled));
+  }
+  return factor;
+}
+
+/**
+ * What one light adds to a surface: its colour, the attenuation curve, the cone and its shadows.
+ *
+ * Every lit surface goes through this one function, so a wall, a pool and a hand-drawn brush cannot
+ * disagree about whether a lamp reaches them.
+ */
+export function lightContributionNode(light, position, normal = null) {
+  return light.color.mul(lightAttenuationNode(light, position)).mul(lightShadowNode(light, position, normal));
+}
+
 export function waterWorldLightNode(vertexLight, position, lightBoost, lights = []) {
   let illumination = max(max(vertexLight, lightBoost), 0.03);
-  for (const light of lights) illumination = illumination.add(light.color.mul(lightAttenuationNode(light, position)));
+  for (const light of lights) illumination = illumination.add(lightContributionNode(light, position));
   return illumination.max(0.03).pow(2.2).min(vec3(2));
 }

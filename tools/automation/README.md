@@ -11,6 +11,7 @@ npm run automation:agent       # the Agent window: open, apply, undo, stop, dest
 npm run automation:lighting    # lighting panel, sun, 24 lamps and pixel checks
 npm run automation:flashlight  # install the F-key flashlight scriptlet from the editor
 npm run automation:brush-light # a lamp lighting a hand-drawn brush wall, read from the playtest's pixels
+npm run automation:spot-shadow # a beam blocked by a wall, with and without its depth map
 npm run automation:maps        # a Quake .map as a new project, and as a layout beside the open one
 npm run automation:game        # builds a bundled export and drives the real player window
 node tools/automation/run.mjs brushes --port 3000

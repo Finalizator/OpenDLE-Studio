@@ -17,8 +17,8 @@ import { surfaceBrightness } from '/shared/light-levels.js';
 import { verticalFov } from '/shared/game-settings.js';
 import { normalizeLighting, sunDirection, rgbOf, lightingSummary } from '/shared/lighting.js';
 import { MAX_DRAWN_LIGHTS, selectLights, lightSettings, lightPosition, lightDirection, attenuationCoefficients,
-  lightIllumination, fadeLight, fadeFactor } from '/shared/dynamic-lights.js';
-import { lightAttenuationNode } from './reference-water-lighting.js';
+  lightIllumination, fadeLight, fadeFactor, MAX_SHADOWED_LIGHTS } from '/shared/dynamic-lights.js';
+import { lightContributionNode } from './reference-water-lighting.js';
 import { cameraSettings, cameraVerticalFov, clipPlanes, orthogonalExtent, cameraSeesLayer } from '/shared/camera-settings.js';
 import { wallSegments } from '/shared/runtime.js';
 import { switchPairs } from '/shared/switches.js';
@@ -285,10 +285,46 @@ export async function createPreview(canvas, project, state, { editor = false, on
   const lightShapes = Array.from({ length: MAX_DRAWN_LIGHTS }, () => new THREE.Vector4(1, 0, 1, 0));
   const lightCones = Array.from({ length: MAX_DRAWN_LIGHTS }, () => new THREE.Vector4(0, 0, 1, -1));
   const lightEdges = Array.from({ length: MAX_DRAWN_LIGHTS }, () => new THREE.Vector2(1, 0));
+  // Shadow maps, the way X-Ray does spot lights: one depth map per shadowed lamp, drawn from the
+  // lamp's own point of view, and the fragment compares its own depth against it. X-Ray's deferred
+  // `accum` pass shades only the pixels a light volume covers, which a forward renderer gets for
+  // free — every surface evaluates the cone and a pixel outside it costs one multiply. What it must
+  // pay for is the depth pass, so only the level's static geometry is drawn into it — the merged
+  // world buffers and the brushes, culled against the lamp's own frustum — and only while a lamp
+  // actually asks for shadows, and only when that lamp has moved since the map was drawn.
+  const shadowMaps = Array.from({ length: MAX_SHADOWED_LIGHTS }, () => {
+    const size = 1024;
+    const depth = new THREE.DepthTexture(size, size);
+    return {
+      size, depth,
+      target: new THREE.RenderTarget(size, size, { depthBuffer: true, depthTexture: depth }),
+      camera: new THREE.PerspectiveCamera(90, 1, 8, 1024),
+      matrix: uniform(new THREE.Matrix4()),
+      caster: null,
+    };
+  });
+  const shadowBias = uniform(.0025);
+  // World units the shadow test moves along the surface normal, so a wall with no thickness blocks
+  // the lamp behind it without shadowing its own front face.
+  const shadowOffset = uniform(1.5);
+  // One flag per slot *and* map: the map itself is shared, but only the lamp it was drawn for may
+  // be shadowed by it, or a second lamp in the same room would multiply by a stranger's shadow.
+  const lightShadowEnable = Array.from({ length: MAX_DRAWN_LIGHTS }, () => shadowMaps.map(() => uniform(0)));
   const lightNodes = lightPositions.map((position, index) => ({
     position: uniform(position), color: uniform(lightColors[index]),
     shape: uniform(lightShapes[index]), cone: uniform(lightCones[index]), edge: uniform(lightEdges[index]),
+    shadows: lightShadowEnable[index], shadowMatrices: shadowMaps.map(map => map.matrix),
+    shadowMaps: shadowMaps.map(map => map.depth), shadowBias, shadowOffset,
   }));
+  // Two maps at most (X-Ray's own budget is a small list), shared by all sixteen slots: a slot knows
+  // which maps are its own through `light.shadows` and `light.shadowMatrices`.
+  let shadowDrawnAt = -1, frameSerial = 0, shadowFailed = false, shadowMs = 0, shadowPasses = 0;
+  const shadowScene = new THREE.Scene();
+  const shadowOccluderMaterial = new THREE.MeshBasicNodeMaterial({ side: THREE.DoubleSide });
+  const shadowOccluders = new Map();
+  // Bumped whenever the set of occluders changes, so a map that was drawn against the old geometry
+  // is drawn again.
+  let occludersBuilt = 0;
   // Fade state per light id, so a lamp entering or leaving the sixteen fades instead of popping.
   const lightFades = new Map();
   let lightAuthored = 0;
@@ -1098,7 +1134,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
       result.userData.assetId = assetId;
       result.userData.batchKey = key;
       let illumination = varying(attribute('surfaceLight', 'float')).max(lightBoost).max(.03);
-      for (const light of lightNodes) illumination = illumination.add(light.color.mul(lightAttenuationNode(light, positionWorld)));
+      for (const light of lightNodes) illumination = illumination.add(lightContributionNode(light, positionWorld, attribute('normal', 'vec3')));
       // Doom's light is a multiply on the *displayed* colour: its colormap scales palette entries,
       // so light 87 draws a colour at 87/255 of what it would be at full light. Three.js samples a
       // texture into linear space and converts back to sRGB on output, so multiplying the linear
@@ -1490,7 +1526,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
     function brushShading() {
       const surfaceNormal = attribute('normal', 'vec3');
       let shade = brushFill;
-      for (const light of lightNodes) shade = shade.add(light.color.mul(lightAttenuationNode(light, positionWorld)));
+      for (const light of lightNodes) shade = shade.add(lightContributionNode(light, positionWorld, attribute('normal', 'vec3')));
       const hemisphere = surfaceNormal.y.mul(.5).add(.5);
       const extraLight = mix(groundFill, skyFill, hemisphere).add(ambientFill)
         .add(sunTint.mul(surfaceNormal.dot(sunUniform).max(0)));
@@ -1595,7 +1631,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
           const key = [shaderId, face.material || face.texture || '', referenceWater ? entry.index : '',
             water ? `${water.color}/${water.opacity}/${moving ? 'moving' : 'still'}` : ''].join('|');
           if (!byMaterial.has(key)) {
-            byMaterial.set(key, { positions: [], uvs: [], index: [], shaderId, water,
+            byMaterial.set(key, { positions: [], uvs: [], normals: [], index: [], shaderId, water,
               moving: moving && !referenceWater, referenceWater, frame: piece.frame,
               material: (face.material && brushMaterialForMaterial(face.material)) || brushMaterialFor(face.texture) });
           }
@@ -1603,16 +1639,22 @@ export async function createPreview(canvas, project, state, { editor = false, on
           const base = target.positions.length / 3;
           target.positions.push(...piece.positions);
           target.uvs.push(...piece.uvs);
+          // The face's own plane normal, turned into renderer space (map y becomes z). Deriving it
+          // from the triangle winding instead put the west face of a box inside-out, which the sun,
+          // the sky fill and the shadow offset all then read the wrong way round.
+          const [nx, ny, nz] = entry.plane.normal;
+          for (let vertex = 0; vertex < piece.positions.length / 3; vertex++) target.normals.push(nx, nz, ny);
           for (const value of piece.index) target.index.push(value + base);
         }
-        for (const { positions, uvs, index, material: baseMaterial, shaderId, water, moving, referenceWater, frame } of byMaterial.values()) {
+        for (const { positions, uvs, normals, index, material: baseMaterial, shaderId, water, moving, referenceWater, frame } of byMaterial.values()) {
           const { material: surfaceMaterial, waves } = referenceWater ? { material: baseMaterial, waves: null }
             : brushSurface({ shaderId, base: baseMaterial, water });
           const buffer = new THREE.BufferGeometry();
           buffer.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
           buffer.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+          if (normals.length === positions.length) buffer.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+          else buffer.computeVertexNormals();
           buffer.setIndex(index);
-          buffer.computeVertexNormals();
           buffer.computeBoundingSphere();
           const mesh = new THREE.Mesh(buffer, surfaceMaterial);
           if (referenceWater) mesh.userData.disposeReferenceWater = registerReferenceWater(mesh, referenceWater, frame, shaderId);
@@ -2846,7 +2888,53 @@ export async function createPreview(canvas, project, state, { editor = false, on
         if (pass) node.value = effectivePostValue(state, pass, name);
       }
     }
+  /**
+   * One flat copy of every mesh the level is drawn with, for the shadow pass.
+   *
+   * The copies share the geometry, so this costs an object per mesh rather than a buffer, and they
+   * are re-pointed at the live meshes each pass: a rebuilt world drops its old meshes and the map is
+   * updated the first time they are gone.
+   */
+  function rebuildShadowOccluders() {
+    scene.updateMatrixWorld(true);
+    const seen = new Set();
+    let changed = false;
+    scene.traverse(object => {
+      if (!object.isMesh || !object.geometry || !object.visible) return;
+      seen.add(object);
+      const matrix = object.matrixWorld;
+      const copy = shadowOccluders.get(object);
+      if (copy) {
+        copy.geometry = object.geometry;
+        copy.matrix.copy(matrix);
+        copy.matrixWorld.copy(matrix);
+        return;
+      }
+      changed = true;
+      const made = new THREE.Mesh(object.geometry, shadowOccluderMaterial);
+      // Written by hand, both of them: a fresh object starts with `matrixWorldNeedsUpdate = false`,
+      // so a copy whose matrix was set but never composed sits at the origin and the map records the
+      // wrong geometry entirely.
+      made.matrixAutoUpdate = false;
+      made.matrixWorldAutoUpdate = false;
+      made.matrix.copy(matrix);
+      made.matrixWorld.copy(matrix);
+      // Culled against the lamp's own frustum by three: a cone 34 degrees wide sees a fraction of
+      // a level, and the boxes it cannot reach cost nothing.
+      made.frustumCulled = true;
+      shadowOccluders.set(object, made);
+      shadowScene.add(made);
+    });
+    for (const [object, copy] of shadowOccluders) {
+      if (seen.has(object)) continue;
+      shadowScene.remove(copy);
+      shadowOccluders.delete(object);
+      changed = true;
+    }
+    if (changed) occludersBuilt += 1;
+  }
     function renderFrame(state, dt) {
+      frameSerial += 1;
       const frameStarted = clock();
       if (state.settings) {
         applyRenderSize(state.settings);
@@ -3145,6 +3233,11 @@ export async function createPreview(canvas, project, state, { editor = false, on
         else lightFades.set(id, next);
       }
       activeLights.length = 0;
+      // Which lamp gets which map. A spot shows shadows when its record asks for them; the two maps
+      // go to the two most important ones, because each map is a whole extra pass.
+      for (const map of shadowMaps) map.caster = null;
+      for (const flags of lightShadowEnable) for (const flag of flags) flag.value = 0;
+      let mapSlot = 0;
       for (let index = 0; index < MAX_DRAWN_LIGHTS; index++) {
         const light = selected[index];
         if (!light) {
@@ -3168,6 +3261,14 @@ export async function createPreview(canvas, project, state, { editor = false, on
         lightCones[index].set(light.direction.x, light.direction.y, light.direction.z, Math.cos(light.settings.cone * Math.PI / 180));
         const isSpot = light.settings.cone < 180;
         lightEdges[index].set(isSpot ? Math.cos(light.settings.cone * Math.PI / 180 * .66) : 1, isSpot ? 1 : 0);
+        // A map is assigned here and switched on by the pass once it has actually drawn: a failed
+        // pass would leave surfaces reading an empty depth texture, and the lamp would vanish
+        // instead of merely losing its shadows.
+        if (isSpot && light.settings.shadows && mapSlot < shadowMaps.length) {
+          const map = shadowMaps[mapSlot++];
+          map.caster = { slot: index, settings: light.settings,
+            position: light.position, direction: light.direction };
+        }
         // Sprites are shaded on the CPU from the same numbers, so a lamp lights a picture and the
         // wall behind it by one rule rather than two.
         activeLights.push({ settings: light.settings, position: lightPositions[index], factor,
@@ -3470,9 +3571,77 @@ export async function createPreview(canvas, project, state, { editor = false, on
           panorama.userData.panoramaUniforms.scroll.value = -degrees * Math.PI / 180;
         }
       }
+      /**
+       * The shadow maps, drawn from each lamp's own point of view.
+       *
+       * X-Ray's spot lights work this way and the order is the same: the light's camera is placed
+       * at the lamp, the level's static geometry is drawn into a depth texture once, and the world
+       * pass compares each fragment's depth with the nearest one stored. Only the merged world
+       * buffers and the brushes are drawn — the flat copy of each mesh in `shadowScene` — which is
+       * a handful of draw calls, and the pass only happens while a lamp asks for shadows.
+       *
+       * The copies exist because a wall is a one-sided quad: a lamp outside a room looks at the back
+       * of it, and rendering the scene's own materials would cull it and let the light through.
+       */
+      const drawSpotShadow = () => {
+        if (shadowDrawnAt === frameSerial) return;
+        shadowDrawnAt = frameSerial;
+        if (!shadowMaps.some(map => map.caster)) return;
+        const started = clock();
+        let drew = false;
+        rebuildShadowOccluders();
+        const autoClear = renderer.autoClear;
+        try {
+          renderer.autoClear = true;
+          for (const [at, map] of shadowMaps.entries()) {
+            if (!map.caster) { continue; }
+            const { direction, settings, position } = map.caster;
+            // X-Ray re-renders a light's map because its levels move; a level editor's lamps mostly
+            // do not. A still lamp whose geometry has not changed keeps the map it already has,
+            // which is the difference between one depth pass per frame and none at all. The
+            // flashlight moves every tick, so it redraws every tick.
+            const state = `${position.x},${position.y},${position.z}|${direction.x},${direction.y},${direction.z}`
+              + `|${settings.cone}|${settings.radius}|${occludersBuilt}`;
+            if (map.drawnFor === state && map.drawn) {
+              // The map still describes this lamp: it only has to stay switched on.
+              lightShadowEnable[map.caster.slot][at].value = 1;
+              continue;
+            }
+            map.drawnFor = state; map.drawn = true;
+            drew = true;
+            // The cone, with a margin, is the light's whole influence: a tighter frustum is a
+            // sharper depth map for the same texture.
+            const fov = Math.min(170, Math.max(4, settings.cone * 2 * 1.15));
+            map.camera.fov = fov;
+            map.camera.aspect = 1;
+            map.camera.near = 8;
+            map.camera.far = Math.max(64, settings.radius * 1.5);
+            map.camera.updateProjectionMatrix();
+            map.camera.position.set(position.x, position.y, position.z);
+            // Straight up or down leaves `lookAt` without an up vector to work from.
+            map.camera.up.set(0, Math.abs(direction.y) > .99 ? 0 : 1, Math.abs(direction.y) > .99 ? 1 : 0);
+            map.camera.lookAt(position.x + direction.x, position.y + direction.y, position.z + direction.z);
+            map.camera.updateMatrixWorld();
+            map.matrix.value.multiplyMatrices(map.camera.projectionMatrix, map.camera.matrixWorldInverse);
+            renderer.setRenderTarget(map.target);
+            renderer.render(shadowScene, map.camera);
+            renderer.setRenderTarget(null);
+            lightShadowEnable[map.caster.slot][at].value = 1;
+          }
+        } catch (error) {
+          if (!shadowFailed) { shadowFailed = true; canvas.dataset.shadowError = error.message; }
+        } finally {
+          renderer.setRenderTarget(null);
+          renderer.autoClear = autoClear;
+        }
+        // Only an actual pass is timed: a frame that reused a still lamp's map must not report
+        // 0 ms as if the pass had become free.
+        if (drew) { shadowMs = clock() - started; shadowPasses += 1; }
+      };
       // The sky and the world, drawn in one go. Effects that read the screen run it into
       // a render target first, with themselves hidden, so they refract the level behind.
       const drawWorld = () => {
+        drawSpotShadow();
         renderer.autoClear = true;
         renderer.setClearColor(clearColor(project.environment.sky));
         renderer.render(backgroundScene, backgroundScene.userData.skybox ? camera : backgroundCamera);
@@ -3737,6 +3906,14 @@ export async function createPreview(canvas, project, state, { editor = false, on
         indirect: bounceFill.value,
         brush: brushFill.value,
         shadowLights: sunLights.length,
+        // The spot shadow maps as the frame actually spent them: which slots own one, how many
+        // occluders were drawn and what the pass cost. "Efficient" has to be a number.
+        spotShadows: shadowMaps.map(map => ({ slot: map.caster?.slot ?? null, cone: map.caster?.settings?.cone ?? null,
+          radius: map.caster?.settings?.radius ?? null })),
+        spotShadowOccluders: shadowOccluders.size,
+        spotShadowMs: Math.round(shadowMs * 100) / 100,
+        spotShadowPasses: shadowPasses,
+        spotShadowError: canvas.dataset.shadowError || null,
         // The dynamic-light budget as the frame actually spent it, so "only the nearest lamps are
         // drawn" is a number a test can read instead of a claim.
         lights: { authored: lightAuthored, drawn: activeLights.length, fading: lightFades.size,

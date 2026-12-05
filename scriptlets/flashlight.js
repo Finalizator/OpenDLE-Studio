@@ -15,7 +15,10 @@ export const FLASHLIGHT_REACH = 16;
  * 7 was the first guess and it blew every surface it touched to white; 2.5 keeps a wall readable
  * inside the beam and still lights a room-corner clearly.
  */
-export const FLASHLIGHT_PROFILE = Object.freeze({ color: '#fff3d6', intensity: 2.5, radius: 640, cone: 34 });
+export const FLASHLIGHT_PROFILE = Object.freeze({ color: '#fff3d6', intensity: 2.5, radius: 640, cone: 34,
+  // What stands in front of the beam stops it: the renderer keeps a depth map of the level from the
+  // lamp's own point of view and draws no light behind whatever that map records.
+  shadows: true });
 
 /**
  * A flashlight on F: a real dynamic light carried by the player.

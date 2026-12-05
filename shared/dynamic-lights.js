@@ -19,10 +19,17 @@
  *   for things drawn on the CPU (picture cards), so a lamp cannot light a wall by one rule and a
  *   sprite by another.
  *
+ * - **Shadows** are a depth map per shadowed spot light, drawn from the lamp's point of view, plus
+ *   the compare X-Ray makes: a fragment behind the nearest recorded surface gets no light. This
+ *   engine draws that pass itself (`render.js`), because its world is drawn by node materials that
+ *   three's own shadow pipeline does not reach. The pass draws only the level's static geometry, is
+ *   skipped entirely for a lamp that has not moved, and the budget is `MAX_SHADOWED_LIGHTS` maps.
+ *
  * What is *not* copied is X-Ray's deferred accumulation: it shades light volumes into an `accum`
  * target, so its cost is per covered pixel. This engine's world is a forward pass over a small,
  * fixed number of lights, so the saving here comes from selecting those few lights well rather
- * than from a different pass structure. `MAX_DRAWN_LIGHTS` is that fixed count.
+ * than from a different pass structure. `MAX_DRAWN_LIGHTS` is that fixed count. Point lights cast no
+ * shadows: a point light in X-Ray uses six cube-map faces, and none of the maps here is a cube.
  *
  * Nothing here imports three.js: the renderer, the editor and the tests share these numbers.
  */

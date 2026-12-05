@@ -15,7 +15,8 @@ movement** (Half-Life/Source air-strafing and surf), **Spray** (a decal on a
 surface), **Visual novel** (a dialogue overlay) and **Flashlight** (press F to
 carry a real dynamic light; it uses the `setLight` action and installs the lamp
 it drives — on a hand-drawn room the beam lights the brush walls, which respond
-to the Environment tab's **Brush light** level).
+to the Environment tab's **Brush light** level, and it is stopped by whatever
+stands in front of it: the lamp casts shadows from its own depth map).
 
 **Only install trusted local code.** Modules run in Studio with the editor's
 privileges, not in a sandbox. Folder discovery only lists and serves files;

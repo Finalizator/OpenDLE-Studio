@@ -32,6 +32,7 @@ const scenarios = {
   lighting: () => import('./scenarios/lighting.mjs'),
   flashlight: () => import('./scenarios/flashlight.mjs'),
   'brush-light': () => import('./scenarios/brush-light.mjs'),
+  'spot-shadow': () => import('./scenarios/spot-shadow.mjs'),
   invisible: () => import('./scenarios/invisible.mjs'),
   skybox: () => import('./scenarios/skybox.mjs'),
   water: () => import('./scenarios/water.mjs'),

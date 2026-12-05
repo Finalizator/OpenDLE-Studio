@@ -3186,7 +3186,11 @@ function renderInspector() {
           value => changeAttenuation('linear', Math.max(0, Number(value) || 0))));
         field(parent, 'Attenuation quadratic (a2)', input(attenuation.quadratic ?? 1, 'number',
           value => changeAttenuation('quadratic', Math.max(0, Number(value) || 0))));
-        parent.append(make('p', 'Lights are drawn by importance: the sixteen that change this view most are shaded, the rest fade out. Intensity is per light; a radius is where the light reaches zero.', 'muted'));
+        // Shadows are a second depth pass over the level for each lamp that asks for them, so they
+        // are opt-in per light and only a spot can cast them (a point light would need six maps).
+        parent.append(checkbox('Cast shadows from this cone (one depth pass while it is on screen)',
+          Boolean(light.shadows), value => changeLight('shadows', value)));
+        parent.append(make('p', 'Lights are drawn by importance: the sixteen that change this view most are shaded, the rest fade out. Intensity is per light; a radius is where the light reaches zero. A cone under 180° can cast shadows, which costs one extra draw of the level while the lamp is on screen.', 'muted'));
         if (!item.light) parent.append(button('Enable point light', () => update('light', light)));
       }
       if (item.type === 'camera') {
@@ -4730,7 +4734,7 @@ function renderEnvironment() {
     if (Object.values(skybox).some(value => !value)) throw new Error('Choose an image for all six skybox faces');
     next.environment.skybox = skybox;
   })), button('Use panorama / solid sky instead', () => edit(next => { delete next.environment.skybox; })));
-  parent.append(cube, make('p', 'Sky is visible through sky-enabled ceilings and outside geometry. Sector lights multiply materials; point lights add colored illumination without shadows (maximum 16). Weapon images are visual overlays; separate hitscan event actions implement prototype firing and damage.', 'muted'));
+  parent.append(cube, make('p', 'Sky is visible through sky-enabled ceilings and outside geometry. Sector lights multiply materials; point lights add colored illumination (maximum 16), and a cone can cast shadows from its own depth map. Weapon images are visual overlays; separate hitscan event actions implement prototype firing and damage.', 'muted'));
   parent.append(make('h2', 'Global variables'));
   renderVariables(parent, project.variables, variables => edit(next => { next.variables = variables; }));
   parent.append(make('h2', 'Arrays'));
@@ -10606,7 +10610,8 @@ function installAutomation() {
     getSceneStats: () => sceneEditor?.stats?.() || null,
     /** Whether a playtest is running, and the same pixel read from *its* canvas rather than the editor's. */
     getPlayInfo: () => (previewRenderer
-      ? { playing: true, lighting: previewRenderer.lightingReport?.() || null }
+      ? { playing: true, lighting: previewRenderer.lightingReport?.() || null,
+        perf: previewRenderer.perf?.() || null }
       : { playing: false }),
     playProbe: (x = .5, y = .5) => (previewRenderer ? previewRenderer.probePixel(x, y) : null),
     playStats: () => (previewRenderer?.spriteReport ? { sprites: previewRenderer.spriteReport() } : null),
