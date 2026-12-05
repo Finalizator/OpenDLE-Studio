@@ -3262,7 +3262,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
         lightShapes[index].set(constant, linear, quadratic, falloff);
         lightCones[index].set(light.direction.x, light.direction.y, light.direction.z, Math.cos(light.settings.cone * Math.PI / 180));
         const isSpot = light.settings.cone < 180;
-        lightEdges[index].set(isSpot ? Math.cos(light.settings.cone * Math.PI / 180 * .66) : 1, isSpot ? 1 : 0);
+        lightEdges[index].set(isSpot ? Math.cos(light.settings.cone * Math.PI / 180 * .45) : 1, isSpot ? 1 : 0);
         // A map is assigned here and switched on by the pass once it has actually drawn: a failed
         // pass would leave surfaces reading an empty depth texture, and the lamp would vanish
         // instead of merely losing its shadows.

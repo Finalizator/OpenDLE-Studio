@@ -124,13 +124,15 @@ export function attenuationAt(settings, distance) {
  * The cone factor for a spot light.
  *
  * `cosAngle` is the cosine between the light's own direction and the direction to the point. The
- * edge is smoothed over the inner third of the cone, so a spotlight has a soft rim instead of the
+ * edge is smoothed over the outer half of the cone, so a spotlight has a soft rim instead of the
  * hard circle a `cos > threshold` test would draw.
  */
 export function coneFactor(settings, cosAngle) {
   if (settings.cone >= 180) return 1;
   const outer = Math.cos(settings.cone * RAD);
-  const inner = Math.cos(settings.cone * RAD * .66);
+  // The edge fades over the outer 55% of the cone rather than the outer 34%: a torch has a soft
+  // beam, and a hard-rimmed disc reads as a bug however correct the geometry is.
+  const inner = Math.cos(settings.cone * RAD * .45);
   if (outer >= inner) return cosAngle >= outer ? 1 : 0;
   const t = clamp((cosAngle - outer) / (inner - outer), 0, 1);
   return t * t * (3 - 2 * t);
