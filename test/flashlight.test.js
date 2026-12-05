@@ -4,6 +4,7 @@ import { createProject, validateProject } from '../shared/project.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
 import { installFlashlight, removeFlashlight, FLASHLIGHT_SHEET, FLASHLIGHT_LIGHT, FLASHLIGHT_PROFILE, FLASHLIGHT_REACH, FLASHLIGHT_VARIABLE } from '../scriptlets/flashlight.js';
 import { selectLights, lightSettings, lightPosition, lightDirection } from '../shared/dynamic-lights.js';
+import { EYE_HEIGHT } from '../shared/gravity.js';
 
 /** The starter project with the scriptlet installed, stepped like the game steps it. */
 function scene(t) {
@@ -57,9 +58,10 @@ test('F switches the beam on, and the lamp follows the player', t => {
   assert.equal(light.x, 40, 'the lamp is carried, not left where it was authored');
   assert.equal(Math.round(light.y), -20 + FLASHLIGHT_REACH, 'and rides just in front of the eye');
   assert.equal(light.angle, 90, 'and it points where the player faces');
-  // The runtime's player z is the eye height, and the lamp is placed exactly there: a lamp hung
-  // 48 units above it (the ceiling-lamp default) put the beam a metre over the player's head.
-  assert.equal(light.z, state.player.z ?? 0, `the lamp sits at the eye, got ${light.z}`);
+  // The player's z is their feet; the view is drawn EYE_HEIGHT above it, and the lamp goes to the
+  // eye. A lamp at the feet put the beam out of the player's knees; one more 48 above the eye put it
+  // over their head.
+  assert.equal(light.z, (state.player.z ?? 0) + EYE_HEIGHT, `the lamp sits at the eye, got ${light.z}`);
   assert.equal(light.light.height, 0, 'and is carried rather than hung');
 
   // Looking down aims the beam down: a level beam is the difference between a flashlight and a

@@ -1,4 +1,5 @@
 import { findScriptletSheet, installScriptletRules, removeScriptletSheet, scriptletRuleCount } from '../shared/scriptlets.js';
+import { EYE_HEIGHT } from '../shared/gravity.js';
 
 export const FLASHLIGHT_SHEET = 'Flashlight';
 const ID = 'flashlight';
@@ -58,10 +59,11 @@ export function installFlashlight(project) {
       { type: 'setEntityPosition', entityId: light,
         x: { expr: `${read('x')} + ${FLASHLIGHT_REACH} * cos(${read('angle')} * pi / 180)` },
         y: { expr: `${read('y')} + ${FLASHLIGHT_REACH} * sin(${read('angle')} * pi / 180)` },
-        // The player's z *is* the eye height, so the lamp goes exactly there: `light.height` 0
-        // stops `lightPosition` from hanging it another 48 units up, which is what put the beam
-        // over the player's head.
-        z: { expr: read('z') } },
+        // The player's z is their feet, and the view is drawn `EYE_HEIGHT` above it. The lamp goes
+        // to the eye, and `light.height` 0 stops `lightPosition` from hanging it another 48 units
+        // up on top of that — the two offsets together are what put the beam a metre over the
+        // player's head, and then, when only one was left, out of the player's knees.
+        z: { expr: `${read('z')} + ${EYE_HEIGHT}` } },
       { type: 'rotateEntity', entityId: light, angle: { expr: read('angle') } },
       // Looking up or down aims the beam too, or a flashlight would shine level at knee height
       // whatever the player does.
