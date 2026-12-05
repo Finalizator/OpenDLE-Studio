@@ -28,6 +28,9 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
   let panel = null, session = null, controller = null, busy = false, drag = null;
   let log = null, composer = null, input = null, sendButton = null, stopButton = null, badge = null;
   let settingsBox = null, settingsModel = null, settingsKey = null, settingsStatus = null, settingsTest = null, headerModel = null;
+  // Minimising keeps the conversation and its request alive: only the surface changes, so a turn
+  // that finishes while the window is a pill can still report it there.
+  let minimized = false, pill = null, unseen = false;
   let settingsSave = null, settingsClear = null;
 
   const scrollToEnd = () => { log.scrollTop = log.scrollHeight; };
@@ -46,6 +49,7 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
 
   const notice = (text, kind = 'info') => {
     const row = append(node('div', `agent-notice agent-${kind}`, text));
+    if (kind === 'error' && minimized) { unseen = true; paintPill(); }
     return row;
   };
 
@@ -94,6 +98,42 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
     return append(row);
   };
 
+  /**
+   * The minimised surface: one small pill that says what the Agent is doing.
+   *
+   * It is the same conversation, not a second one — the window is hidden, so a running turn keeps
+   * running and its result is announced on the pill instead of interrupting the map.
+   */
+  const paintPill = () => {
+    if (!pill) return;
+    const state = busy ? 'busy' : unseen ? 'done' : 'idle';
+    pill.dataset.state = state;
+    pill.querySelector('.agent-pill-text').textContent = busy ? 'Agent working…'
+      : unseen ? 'Agent finished' : 'Agent';
+    pill.querySelector('.agent-pill-dot').classList.toggle('agent-pill-alert', unseen && !busy);
+    pill.setAttribute('aria-label', busy ? 'Agent is working; open the window'
+      : unseen ? 'Agent finished; open the window' : 'Open the Agent');
+  };
+
+  const minimize = () => {
+    if (!panel || minimized) return;
+    minimized = true;
+    panel.hidden = true;
+    pill.hidden = false;
+    paintPill();
+    status(busy ? 'Agent minimised; it is still working' : 'Agent minimised');
+  };
+
+  const restore = () => {
+    if (!panel) return;
+    minimized = false;
+    unseen = false;
+    panel.hidden = false;
+    pill.hidden = true;
+    paintPill();
+    (busy ? input : input)?.focus();
+  };
+
   const setBusy = value => {
     busy = value;
     panel.dataset.state = value ? 'busy' : 'idle';
@@ -102,6 +142,10 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
     stopButton.hidden = !value;
     badge.textContent = value ? 'Working' : 'Ready';
     badge.classList.toggle('busy', value);
+    // A turn that ends while the window is a pill has to say so there; otherwise the author would
+    // watch a silent icon and not know the answer had arrived.
+    if (!value && minimized) unseen = true;
+    paintPill();
   };
 
   const describeError = error => error?.message || String(error);
@@ -307,13 +351,18 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
     gear.title = 'DeepSeek API key and model';
     gear.setAttribute('aria-expanded', 'false');
     gear.addEventListener('click', () => { openSettings(); });
+    const collapse = node('button', 'agent-collapse', '–');
+    collapse.type = 'button';
+    collapse.title = 'Minimise to an icon (the conversation and any running turn continue)';
+    collapse.setAttribute('aria-label', 'Minimise the Agent');
+    collapse.addEventListener('click', () => { minimize(); });
     const close = node('button', 'agent-close', '×');
     close.type = 'button';
     close.title = 'Close the Agent and discard this conversation';
     close.setAttribute('aria-label', 'Close the Agent');
     close.addEventListener('click', () => destroy());
     headerModel = node('span', 'agent-model', `${info.model}`);
-    head.append(dot, node('strong', 'agent-title', 'Agent'), gear, headerModel, badge, close);
+    head.append(dot, node('strong', 'agent-title', 'Agent'), gear, headerModel, badge, collapse, close);
     head.addEventListener('pointerdown', event => {
       if (event.target.closest('button')) return;
       const rect = panel.getBoundingClientRect();
@@ -367,6 +416,15 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
 
     panel.append(head, buildSettings(info), mcp, log, composer);
     document.body.append(panel);
+
+    pill = node('button', 'agent-pill');
+    pill.type = 'button';
+    pill.hidden = true;
+    const pillDot = node('span', 'agent-pill-dot');
+    const pillText = node('span', 'agent-pill-text', 'Agent');
+    pill.append(pillDot, pillText);
+    pill.addEventListener('click', () => { restore(); });
+    document.body.append(pill);
   };
 
   const greet = info => {
@@ -385,7 +443,7 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
   };
 
   const open = async () => {
-    if (panel) { input?.focus(); return panel; }
+    if (panel) { restore(); return panel; }
     const info = await api('/api/agent', { method: 'POST' });
     session = info;
     build(info);
@@ -400,7 +458,11 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
     const closing = session?.sessionId;
     session = null;
     panel?.remove();
+    pill?.remove();
     panel = null;
+    pill = null;
+    minimized = false;
+    unseen = false;
     log = null;
     composer = null;
     input = null;
@@ -408,7 +470,15 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
     status('Agent closed');
   };
 
-  const toggle = () => (panel ? destroy() : open());
+  // The menu entry opens or focuses, and a second press while open minimises rather than throwing
+  // the conversation away — closing is the × in the header, on purpose.
+  const toggle = () => {
+    if (!panel) return open();
+    if (minimized) { restore(); return panel; }
+    minimize();
+    return panel;
+  };
 
-  return { open, destroy, toggle, isOpen: () => Boolean(panel) };
+  return { open, destroy, toggle, minimize, restore, isOpen: () => Boolean(panel) && !minimized,
+    isMinimized: () => minimized };
 }

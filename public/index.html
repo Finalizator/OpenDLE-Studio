@@ -434,19 +434,6 @@
         <p class="layer-help">Objects in the world layer. Double-click to edit a visual script.</p>
         <div id="entities" class="entity-list" aria-label="Objects bar"></div>
       </section>
-      <details class="assistant-dock">
-      <summary class="assistant-heading">DeepSeek assistant <span id="ai-state" class="badge">Checking</span></summary>
-      <div class="assistant-body">
-      <p class="muted">Describe an edit. Review the draft before it touches your world.</p>
-      <label for="prompt">Your instruction</label>
-      <textarea id="prompt" rows="4" maxlength="8000" placeholder="Add a blue room to the east and a pickup inside it."></textarea>
-      <button id="ask-ai" class="primary">Propose changes</button>
-      <p class="privacy">Sends the saved project and this prompt to DeepSeek. API key stays on this computer's server.</p>
-      <pre id="ai-result" aria-live="polite"></pre>
-      <details id="ai-draft" hidden><summary>Inspect proposed project JSON</summary><pre id="ai-project"></pre></details>
-      <div class="button-row"><button id="apply-ai" hidden>Apply draft</button><button id="discard-ai" hidden>Discard</button></div>
-      </div>
-      </details>
     </aside>
   </main>
   <footer><span id="status" role="status">Connecting to local service...</span><span>Layout 1 / WebGPU preferred + WebGL2 fallback / experimental</span></footer>

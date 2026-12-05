@@ -92,7 +92,9 @@ assets, so there is no separate build between editing and testing.*
   no `.env` edit or restart. It reads the project through paged engine tools — never by
   sending the document — and prints each turn's real token cost;
   the same tools are published over MCP, so Copilot or another MCP client can drive
-  the studio too. The one-shot DeepSeek panel still reviews a draft before applying.
+  the studio too. It is the only AI surface: the old sidebar draft panel is gone. Minimise
+  it to a small pill that shows whether the Agent is working, or has finished while you
+  were looking at the map.
 - **Extend your workflow:** install project addons or add drop-in scriptlet
   generators, and edit any texture, flat, sprite or sky in
   [PixiEditor](Docs/pixieditor.md). See [extensions](Docs/extensions.md) and

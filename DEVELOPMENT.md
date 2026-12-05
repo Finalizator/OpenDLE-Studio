@@ -6362,9 +6362,16 @@ any in-flight request go with it, and a closed conversation answers HTTP 404.
   as one undoable change — the server never saves it.
 - `DELETE /api/agent/<id>` destroys the conversation.
 
-A turn uses the same `applyTool` operations as MCP and the reviewed DeepSeek panel,
-including a shared system prompt (`assistantSystemPrompt`) so the three paths cannot
-describe the engine differently. `server/agent.js` holds the loop: one provider
+The window is the **only** AI surface: the sidebar "DeepSeek assistant" draft panel was
+removed with its `/api/ai` UI wiring, so there is one place to ask and one place to see
+the result. Its `−` button minimises the window to a pill in the corner that reports
+`Agent`, `Agent working…` or `Agent finished`; the conversation, a running turn and the
+pending `Keep`/`Undo` stay alive while minimised, and the menu entry minimises an open
+window rather than discarding it. `POST /api/ai` still exists for API clients that want
+the older single reviewed draft (`server/deepseek.js`), but nothing in the studio calls it.
+
+A turn uses the same `applyTool` operations as MCP, including a shared system prompt
+(`assistantSystemPrompt`), so the two paths cannot describe the engine differently. `server/agent.js` holds the loop: one provider
 deadline, a ten-round tool limit, and a tool failure returned to the model instead
 of ending the turn.
 

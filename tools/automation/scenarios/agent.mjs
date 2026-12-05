@@ -32,6 +32,13 @@ export async function run({ page }) {
   })()`);
 
   check('the Menu offers the Agent', await page.evaluate(`Boolean(document.querySelector('#file-menu #menu-agent'))`));
+  const surfaces = await page.evaluate(`(() => ({
+    dock: Boolean(document.querySelector('.assistant-dock')),
+    draftButton: Boolean(document.getElementById('ask-ai')),
+    prompt: Boolean(document.getElementById('prompt')),
+  }))()`);
+  check('there is exactly one AI surface: the old sidebar draft panel is gone',
+    !surfaces.dock && !surfaces.draftButton && !surfaces.prompt, surfaces);
   check('no window exists before it is opened', await page.evaluate(`!document.querySelector('.agent-window')`));
 
   await openFromMenu();
@@ -45,6 +52,30 @@ export async function run({ page }) {
     /\/mcp · \d+ tools shared with Copilot/.test(opened.mcp || ''), opened.mcp);
   check('it opens idle with a composer and an explanation', opened.state === 'idle' && opened.composer
     && /undoable step|no \.env edit or restart/.test(opened.notice || ''), opened);
+
+  // 0a. Minimising keeps the conversation: the window hides, a pill reports the state, and the
+  // pill brings it back. The menu entry minimises too instead of destroying the chat.
+  await page.evaluate(`document.querySelector('.agent-window .agent-collapse').click()`);
+  await page.waitFor(`document.querySelector('.agent-window').hidden`, { timeout: 10000, label: 'the minimised window' });
+  const minimised = await page.evaluate(`(() => {
+    const pill = document.querySelector('.agent-pill');
+    return { pillVisible: !pill.hidden, text: pill.querySelector('.agent-pill-text').textContent,
+      state: pill.dataset.state, rows: document.querySelectorAll('.agent-window .agent-row').length };
+  })()`);
+  check('minimising hides the window into a visible pill', minimised.pillVisible && minimised.state === 'idle', minimised);
+  check('the pill names the Agent', /Agent/.test(minimised.text), minimised);
+
+  await page.evaluate(`document.querySelector('.agent-pill').click()`);
+  await page.waitFor(`!document.querySelector('.agent-window').hidden`, { timeout: 10000, label: 'the restored window' });
+  check('clicking the pill restores the same conversation',
+    await page.evaluate(`document.querySelector('.agent-pill').hidden === true`));
+
+  await page.evaluate(`(() => { document.getElementById('menu-toggle').click(); document.getElementById('menu-agent').click(); })()`);
+  await page.waitFor(`document.querySelector('.agent-window').hidden`, { timeout: 10000, label: 'the menu to minimise' });
+  check('the menu entry minimises an open Agent instead of discarding it',
+    await page.evaluate(`document.querySelectorAll('.agent-pill').length === 1 && !document.querySelector('.agent-pill').hidden`));
+  await page.evaluate(`document.querySelector('.agent-pill').click()`);
+  await page.waitFor(`!document.querySelector('.agent-window').hidden`, { timeout: 10000, label: 'the restored window again' });
 
   // 0. Settings are reachable from the window itself, visibly: a labelled button, not a glyph.
   const entry = await page.evaluate(`(() => {
@@ -178,6 +209,46 @@ export async function run({ page }) {
     bar: document.querySelector('.agent-changes span')?.textContent })`);
   check('Undo returns the document to how it was', undone.title !== 'Agent made this', undone);
   check('and the bar says so', /Undone/.test(undone.bar || ''), undone.bar);
+
+  // 2b. A turn that finishes while minimised has to say so on the pill, or the author waits for nothing.
+  await page.evaluate(`document.querySelector('.agent-window .agent-collapse').click()`);
+  await page.waitFor(`document.querySelector('.agent-window').hidden`, { timeout: 10000, label: 'the minimised window' });
+  await page.evaluate(`(() => {
+    const real = window.fetch;
+    window.fetch = async (url, options = {}) => {
+      if (typeof url === 'string' && /^\\/api\\/agent\\/[a-f0-9]+$/.test(url) && options.method === 'POST') {
+        await new Promise(done => setTimeout(done, 400));
+        return new Response(JSON.stringify({ reply: 'Nothing to change.', tools: [], changed: false,
+          usage: { requests: 1, promptTokens: 9000, completionTokens: 8, cachedPromptTokens: 8800, sentChars: 51000 },
+          budget: { systemChars: 17031, toolSchemaChars: 32220, contextChars: 610, tools: 52 } }),
+          { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return real(url, options);
+    };
+  })()`);
+  await page.evaluate(`(() => {
+    const panel = document.querySelector('.agent-window');
+    panel.querySelector('.agent-input').value = 'Is anything out of date?';
+    panel.querySelector('.agent-compose').requestSubmit();
+  })()`);
+  await page.waitFor(`document.querySelector('.agent-pill')?.dataset.state === 'busy'`, { timeout: 10000, label: 'the working pill' });
+  check('a running turn says so on the pill',
+    /working/.test(await page.evaluate(`document.querySelector('.agent-pill-text').textContent`)));
+  await page.waitFor(`document.querySelector('.agent-pill')?.dataset.state === 'done'`, { timeout: 20000, label: 'the finished pill' });
+  const finished = await page.evaluate(`(() => {
+    const pill = document.querySelector('.agent-pill');
+    return { text: pill.querySelector('.agent-pill-text').textContent, state: pill.dataset.state,
+      alert: pill.querySelector('.agent-pill-dot').classList.contains('agent-pill-alert'),
+      panelHidden: document.querySelector('.agent-window').hidden };
+  })()`);
+  check('a turn that ends while minimised is announced on the pill',
+    /finished/i.test(finished.text) && finished.state === 'done' && finished.alert && finished.panelHidden, finished);
+  await page.evaluate(`document.querySelector('.agent-pill').click()`);
+  await page.waitFor(`!document.querySelector('.agent-window').hidden`, { timeout: 10000, label: 'the restored window' });
+  check('the finished turn still shows its cost line',
+    await page.evaluate(`document.querySelectorAll('.agent-window .agent-cost').length >= 1`));
+  check('restoring clears the finished marker',
+    await page.evaluate(`document.querySelector('.agent-pill').dataset.state === 'idle'`));
 
   // 3. Stop: a turn that never answers must be cancellable, and must apply nothing.
   await page.evaluate(`(() => {

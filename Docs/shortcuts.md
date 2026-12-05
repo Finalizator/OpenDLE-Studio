@@ -152,6 +152,9 @@ composer keeps the usual field behaviour.
 | Agent composer | Shift+Enter | Add a line without sending. |
 | Agent transcript | Stop | Cancel the running turn; nothing from it is applied. |
 | Agent changes | Undo | Revert the turn's edits as one step. |
+| Agent header | − | Minimise to a pill; the conversation and a running turn continue. |
+| Agent pill (minimised) | Click | Restore the window. |
+| Menu → Agent while open | — | Minimise. Use the header's × to close and discard the conversation. |
 
 ## Timeline, scripts and other controls
 

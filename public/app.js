@@ -261,7 +261,7 @@ function clearAddonUi(addonId = null) {
 // import replaces it, so the badge says so instead of "Saved".
 let projectTemporary = false;
 const badgeText = () => dirty ? 'Unsaved' : projectTemporary ? 'Temporary' : 'Saved';
-let history = [], future = [], pendingAI = null, loadedWad = null, runtime = null;
+let history = [], future = [], loadedWad = null, runtime = null;
 let scriptScope = '$all';
 const collapsedGroups = new Set(), collapsedEvents = new Set();
 const openSpriteClips = new Set();
@@ -521,13 +521,6 @@ function persistDraft() {
     writeProjectDraft(localStorage, project, { baseRevision: revision, projectId });
   }
   catch (error) { status(`Edit kept in memory, but browser backup failed: ${error.message}. Save or export now.`, true); }
-}
-function clearDraft() {
-  pendingAI = null;
-  $('apply-ai').hidden = true;
-  $('discard-ai').hidden = true;
-  $('ai-draft').hidden = true;
-  $('ai-project').textContent = '';
 }
 // Rings are recomputed only when the geometry changed: clicking around the layout, or
 // an edit that leaves the walls alone, re-renders without walking every sector.
@@ -1066,7 +1059,6 @@ function commit(next, message = 'Project updated', limit = historyLimit(next), n
   // A replaced document replaces every section, so the other windows are told to adopt it whole
   // (`reset`); an ordinary edit is a merge and goes out through `commit` below.
   if (newDocument) globalThis.__opendleWindows?.reset(next);
-  clearDraft();
   // The draft backup can report its own notice (large projects skip it), so it
   // runs before the edit message instead of replacing it.
   persistDraft();
@@ -6828,7 +6820,7 @@ async function reloadProject(initial = false) {
     const before = project.assets?.length || 0;
     syncRampModels(project);
     if ((project.assets?.length || 0) !== before) { dirty = true; status('Ramp meshes generated for this map; save to keep them.'); }
-    history = []; future = []; selection = null; scriptScope = '$all'; editVersion++; clearDraft();
+    history = []; future = []; selection = null; scriptScope = '$all'; editVersion++;
     // The 3D view of a different map starts framed on that map, not on the last one's camera.
     scenePose = null;
     render(); fitMap();
@@ -7935,7 +7927,7 @@ $('undo').addEventListener('click', () => {
   if (!history.length) return;
   // Projects are never mutated in place (see cloneProjectForEdit), so the current
   // value is already a safe snapshot and needs no copy.
-  future.push(historySnapshot()); restoreHistory(history.pop()); dirty = true; editVersion++; clearDraft();
+  future.push(historySnapshot()); restoreHistory(history.pop()); dirty = true; editVersion++;
   persistDraft(); render(); refreshTerrainPanel(); status('Undone');
   // A detached window edits the same document, so an undo has to reach it like any other change.
   globalThis.__opendleWindows?.commit(project);
@@ -7944,7 +7936,7 @@ $('redo').addEventListener('click', () => {
   closeBrushAmend();
   if (meshKnifeDraft) cancelMeshKnife();
   if (!future.length) return;
-  history.push(historySnapshot()); restoreHistory(future.pop()); dirty = true; editVersion++; clearDraft();
+  history.push(historySnapshot()); restoreHistory(future.pop()); dirty = true; editVersion++;
   persistDraft(); render(); refreshTerrainPanel(); status('Redone');
   globalThis.__opendleWindows?.commit(project);
 });
@@ -9231,40 +9223,6 @@ $('add-sheet').addEventListener('click', guard(() => {
   }, 'Event sheet created');
   openScript(`$sheet:${id}`);
 }));
-$('ask-ai').addEventListener('click', guard(async () => {
-  const prompt = $('prompt').value.trim();
-  if (!prompt) throw new Error('Describe the edit you want first');
-  if (!askConfirm('Send the project and your instruction to DeepSeek? Current edits will first be saved to the local server.')) return;
-  $('ask-ai').disabled = true;
-  try {
-    await savePendingProject();
-    if (dirty) throw new Error('Project changed while saving. Save the new edits and request a fresh proposal.');
-    const baseVersion = editVersion;
-    $('ai-result').textContent = 'DeepSeek is preparing a tool-driven draft...';
-    const result = await api('/api/ai', { method: 'POST', body: JSON.stringify({ prompt, revision }) });
-    if (editVersion !== baseVersion) throw new Error('Project was edited during the request. Draft was not applied; request a new one.');
-    validateProject(result.project);
-    pendingAI = { ...result, baseVersion };
-    $('ai-draft').hidden = false;
-    $('ai-project').textContent = JSON.stringify(result.project, null, 2);
-    $('ai-result').textContent = `${result.explanation}\n\nTools: ${result.changes.join(', ') || 'No edits proposed'}\nReview the explanation; applying is undoable.`;
-    $('apply-ai').hidden = result.changes.length === 0; $('discard-ai').hidden = false;
-    status('AI draft ready for review; your project is unchanged');
-  } catch (error) {
-    $('ai-result').textContent = error.message;
-    throw error;
-  } finally { $('ask-ai').disabled = false; }
-}));
-$('discard-ai').addEventListener('click', () => {
-  clearDraft(); $('ai-result').textContent = 'Draft discarded.';
-});
-$('apply-ai').addEventListener('click', guard(async () => {
-  if (!pendingAI || pendingAI.baseVersion !== editVersion) throw new Error('Draft is stale; request a fresh proposal');
-  const snapshot = await api('/api/project');
-  if (snapshot.revision !== pendingAI.revision) throw new Error('Server project changed. Reload it and request a fresh proposal.');
-  await replaceDocument(pendingAI.project, 'AI draft applied. Changes will be saved automatically; Undo restores the previous document.');
-  $('ai-result').textContent = 'Draft applied. You can undo this change.';
-}));
 /* ---------------------------------------------------------------------------
    Context menus
 
@@ -10463,14 +10421,9 @@ async function start() {
   const response = await fetch('/api/session');
   if (!response.ok) throw new Error(`Local session failed (HTTP ${response.status})`);
   const session = await response.json(); token = session.token;
-  $('ai-state').textContent = session.deepseekConfigured ? session.model : 'Not configured';
   // The shader library is read before the project is opened, because a project that carries a water
   // body or a curtain is refreshed from it while loading.
   await loadShaderLibrary();
-  $('ask-ai').disabled = !session.deepseekConfigured;
-  // A disabled button that cannot say why it is disabled is a dead end, so it carries the fix.
-  $('ask-ai').title = session.deepseekConfigured ? '' :
-    'DeepSeek is not configured. Set a key in Menu → Agent (the gear), or set DEEPSEEK_API_KEY in the local .env and restart the server.';
   if (automationMode) {
     // A blank document keeps a test run small: the stored campaign is ~100 MB of artwork and a
     // scenario only needs geometry. Nothing is saved, so the library is untouched.
