@@ -18,7 +18,7 @@ import { verticalFov } from '/shared/game-settings.js';
 import { normalizeLighting, sunDirection, rgbOf, lightingSummary } from '/shared/lighting.js';
 import { MAX_DRAWN_LIGHTS, selectLights, lightSettings, lightPosition, lightDirection, attenuationCoefficients,
   lightIllumination, fadeLight, fadeFactor, MAX_SHADOWED_LIGHTS } from '/shared/dynamic-lights.js';
-import { lightContributionNode } from './reference-water-lighting.js';
+import { lightContributionNode, viewFacingNormalNode } from './reference-water-lighting.js';
 import { cameraSettings, cameraVerticalFov, clipPlanes, orthogonalExtent, cameraSeesLayer } from '/shared/camera-settings.js';
 import { wallSegments } from '/shared/runtime.js';
 import { switchPairs } from '/shared/switches.js';
@@ -295,20 +295,31 @@ export async function createPreview(canvas, project, state, { editor = false, on
   const shadowMaps = Array.from({ length: MAX_SHADOWED_LIGHTS }, () => {
     const size = 1024;
     const depth = new THREE.DepthTexture(size, size);
+    // A comparison sampler with linear filtering: every fetch is a hardware 2x2 PCF, which is what
+    // X-Ray's `shadow_hw` relies on for its soft edge at four fetches a pixel.
+    depth.compareFunction = THREE.LessEqualCompare;
+    depth.minFilter = THREE.LinearFilter;
+    depth.magFilter = THREE.LinearFilter;
     return {
       size, depth,
       target: new THREE.RenderTarget(size, size, { depthBuffer: true, depthTexture: depth }),
       camera: new THREE.PerspectiveCamera(90, 1, 8, 1024),
+      // World position to (u, v, depth) in the map, texture adjustment included.
       matrix: uniform(new THREE.Matrix4()),
+      // The map's angular texel size: a texel spans `distance * texel` world units.
+      texel: uniform(0),
       caster: null,
     };
   });
-  const shadowBias = uniform(.0018);
-  // How much the bias grows with the depth slope, in depth units per depth unit across a pixel.
-  const shadowSlope = uniform(3);
-  // World units the shadow test moves along the surface normal, so a wall with no thickness blocks
-  // the lamp behind it without shadowing its own front face.
-  const shadowOffset = uniform(1);
+  // A small constant depth bias on top of the depth pass's slope-scaled polygon offset.
+  const shadowBias = uniform(.0001);
+  // Shadow-map texels the sample moves along the surface normal (scaled by its distance from the
+  // lamp), which removes acne on surfaces nearly parallel to the beam.
+  const shadowOffset = uniform(1.5);
+  const shadowStep = uniform(1 / 1024);
+  // NDC to texture space: x and y from -1..1 to 0..1 with v running down (three's texture
+  // convention on both backends), depth to 0..1 — WebGL's clip depth is -1..1, WebGPU's is 0..1.
+  const shadowTexgen = new THREE.Matrix4();
   // One flag per slot *and* map: the map itself is shared, but only the lamp it was drawn for may
   // be shadowed by it, or a second lamp in the same room would multiply by a stranger's shadow.
   const lightShadowEnable = Array.from({ length: MAX_DRAWN_LIGHTS }, () => shadowMaps.map(() => uniform(0)));
@@ -316,13 +327,18 @@ export async function createPreview(canvas, project, state, { editor = false, on
     position: uniform(position), color: uniform(lightColors[index]),
     shape: uniform(lightShapes[index]), cone: uniform(lightCones[index]), edge: uniform(lightEdges[index]),
     shadows: lightShadowEnable[index], shadowMatrices: shadowMaps.map(map => map.matrix),
-    shadowMaps: shadowMaps.map(map => map.depth), shadowBias, shadowOffset, shadowSlope,
+    shadowMaps: shadowMaps.map(map => map.depth), shadowTexels: shadowMaps.map(map => map.texel),
+    shadowBias, shadowOffset, shadowStep,
   }));
   // Two maps at most (X-Ray's own budget is a small list), shared by all sixteen slots: a slot knows
   // which maps are its own through `light.shadows` and `light.shadowMatrices`.
   let shadowDrawnAt = -1, frameSerial = 0, shadowFailed = false, shadowMs = 0, shadowPasses = 0;
   const shadowScene = new THREE.Scene();
-  const shadowOccluderMaterial = new THREE.MeshBasicNodeMaterial({ side: THREE.DoubleSide });
+  // The rasterizer's slope-scaled depth bias, as X-Ray's `ps_r2_ls_depth_slope`: a face at a grazing
+  // angle to the lamp is pushed back by as much as its depth changes across a texel, so it cannot
+  // shadow itself, and a face square to the lamp is barely moved and still casts a tight shadow.
+  const shadowOccluderMaterial = new THREE.MeshBasicNodeMaterial({ side: THREE.DoubleSide,
+    polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 });
   const shadowOccluders = new Map();
   // Bumped whenever the set of occluders changes, so a map that was drawn against the old geometry
   // is drawn again.
@@ -1136,7 +1152,8 @@ export async function createPreview(canvas, project, state, { editor = false, on
       result.userData.assetId = assetId;
       result.userData.batchKey = key;
       let illumination = varying(attribute('surfaceLight', 'float')).max(lightBoost).max(.03);
-      for (const light of lightNodes) illumination = illumination.add(lightContributionNode(light, positionWorld, attribute('normal', 'vec3')));
+      const litNormal = viewFacingNormalNode(positionWorld);
+      for (const light of lightNodes) illumination = illumination.add(lightContributionNode(light, positionWorld, litNormal));
       // Doom's light is a multiply on the *displayed* colour: its colormap scales palette entries,
       // so light 87 draws a colour at 87/255 of what it would be at full light. Three.js samples a
       // texture into linear space and converts back to sRGB on output, so multiplying the linear
@@ -1528,7 +1545,8 @@ export async function createPreview(canvas, project, state, { editor = false, on
     function brushShading() {
       const surfaceNormal = attribute('normal', 'vec3');
       let shade = brushFill;
-      for (const light of lightNodes) shade = shade.add(lightContributionNode(light, positionWorld, attribute('normal', 'vec3')));
+      const litNormal = viewFacingNormalNode(positionWorld);
+      for (const light of lightNodes) shade = shade.add(lightContributionNode(light, positionWorld, litNormal));
       const hemisphere = surfaceNormal.y.mul(.5).add(.5);
       const extraLight = mix(groundFill, skyFill, hemisphere).add(ambientFill)
         .add(sunTint.mul(surfaceNormal.dot(sunUniform).max(0)));
@@ -3621,13 +3639,23 @@ export async function createPreview(canvas, project, state, { editor = false, on
             map.camera.aspect = 1;
             map.camera.near = 8;
             map.camera.far = Math.max(64, settings.radius * 1.4);
+            // The projection must be the backend's own (its clip depth range) before it is baked
+            // into the lookup matrix; three only switches it inside `render()`, a frame too late.
+            map.camera.coordinateSystem = renderer.coordinateSystem;
             map.camera.updateProjectionMatrix();
+            map.texel.value = 2 * Math.tan(fov * Math.PI / 360) / map.size;
             map.camera.position.set(position.x, position.y, position.z);
             // Straight up or down leaves `lookAt` without an up vector to work from.
             map.camera.up.set(0, Math.abs(direction.y) > .99 ? 0 : 1, Math.abs(direction.y) > .99 ? 1 : 0);
             map.camera.lookAt(position.x + direction.x, position.y + direction.y, position.z + direction.z);
             map.camera.updateMatrixWorld();
-            map.matrix.value.multiplyMatrices(map.camera.projectionMatrix, map.camera.matrixWorldInverse);
+            const webgpuDepth = renderer.coordinateSystem === THREE.WebGPUCoordinateSystem;
+            shadowTexgen.set(
+              .5, 0, 0, .5,
+              0, -.5, 0, .5,
+              0, 0, webgpuDepth ? 1 : .5, webgpuDepth ? 0 : .5,
+              0, 0, 0, 1);
+            map.matrix.value.multiplyMatrices(shadowTexgen, map.camera.projectionMatrix).multiply(map.camera.matrixWorldInverse);
             renderer.setRenderTarget(map.target);
             renderer.render(shadowScene, map.camera);
             renderer.setRenderTarget(null);

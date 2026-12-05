@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createProject, validateProject } from '../shared/project.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
-import { installFlashlight, removeFlashlight, FLASHLIGHT_SHEET, FLASHLIGHT_LIGHT, FLASHLIGHT_PROFILE, FLASHLIGHT_REACH, FLASHLIGHT_VARIABLE } from '../scriptlets/flashlight.js';
+import { installFlashlight, removeFlashlight, FLASHLIGHT_SHEET, FLASHLIGHT_LIGHT, FLASHLIGHT_PROFILE, FLASHLIGHT_OFFSET, FLASHLIGHT_CONVERGE, FLASHLIGHT_VARIABLE } from '../scriptlets/flashlight.js';
 import { selectLights, lightSettings, lightPosition, lightDirection } from '../shared/dynamic-lights.js';
 import { EYE_HEIGHT } from '../shared/gravity.js';
 
@@ -42,6 +42,23 @@ test('the scriptlet installs one editable light and a sheet of three rules', () 
   assert.equal(lamp({ entities: project.map.entities }), undefined, 'removing the scriptlet takes its lamp with it');
 });
 
+test('reinstalling gives an untuned lamp from the first release the current reach, and leaves a tuned one alone', () => {
+  const project = createProject();
+  project.events = [];
+  installFlashlight(project);
+  const installed = project.map.entities.find(entity => entity.id === FLASHLIGHT_LIGHT);
+  installed.light.radius = 640;
+  delete installed.light.attenuation;
+  installFlashlight(project);
+  validateProject(project);
+  assert.equal(installed.light.radius, FLASHLIGHT_PROFILE.radius);
+  assert.deepEqual(installed.light.attenuation, FLASHLIGHT_PROFILE.attenuation);
+  assert.notEqual(installed.light.attenuation, FLASHLIGHT_PROFILE.attenuation, 'a copy, not the frozen profile');
+  installed.light.radius = 500;
+  installFlashlight(project);
+  assert.equal(installed.light.radius, 500, 'a radius the author chose is kept');
+});
+
 test('F switches the beam on, and the lamp follows the player', t => {
   const { state, tick } = scene(t);
   // Turn the player and walk a little, so a lamp stuck at its authored position would show. The
@@ -53,15 +70,17 @@ test('F switches the beam on, and the lamp follows the player', t => {
   const light = lamp(state);
   assert.equal(state.variables[FLASHLIGHT_VARIABLE], 1, 'the variable records the toggle');
   assert.equal(light.light.intensity, FLASHLIGHT_PROFILE.intensity, 'the beam is on');
-  // Carried, not left where it was authored — and held a hand's width ahead of the eye, because a
-  // light exactly at the camera cannot cast a shadow the camera can see.
-  assert.equal(light.x, 40, 'the lamp is carried, not left where it was authored');
-  assert.equal(Math.round(light.y), -20 + FLASHLIGHT_REACH, 'and rides just in front of the eye');
-  assert.equal(light.angle, 90, 'and it points where the player faces');
+  // Carried, not left where it was authored — and hung off the eye the way X-Ray hangs its torch:
+  // to the left, up and behind, so its shadows are visible and it never ends up inside a wall the
+  // player is pressed against. Facing +y, "left" is -x and "back" is -y.
+  assert.equal(Math.round(light.x), 40 - FLASHLIGHT_OFFSET.left, 'the lamp is carried, to the left of the eye');
+  assert.equal(Math.round(light.y), -20 - FLASHLIGHT_OFFSET.back, 'and just behind it');
+  assert.ok(Math.abs(light.angle - (90 - FLASHLIGHT_CONVERGE)) < 1e-6 && FLASHLIGHT_CONVERGE > 0 && FLASHLIGHT_CONVERGE < 2,
+    `and it points where the player faces, turned in to meet the crosshair, got ${light.angle}`);
   // The player's z is their feet; the view is drawn EYE_HEIGHT above it, and the lamp goes to the
   // eye. A lamp at the feet put the beam out of the player's knees; one more 48 above the eye put it
   // over their head.
-  assert.equal(light.z, (state.player.z ?? 0) + EYE_HEIGHT, `the lamp sits at the eye, got ${light.z}`);
+  assert.equal(light.z, (state.player.z ?? 0) + EYE_HEIGHT + FLASHLIGHT_OFFSET.up, `the lamp sits just above the eye, got ${light.z}`);
   assert.equal(light.light.height, 0, 'and is carried rather than hung');
 
   // Looking down aims the beam down: a level beam is the difference between a flashlight and a
@@ -72,7 +91,7 @@ test('F switches the beam on, and the lamp follows the player', t => {
   assert.equal(Math.round(aimed.modelTilt?.pitch ?? 0), -45, 'the lamp takes the player\'s pitch');
   const beam = lightDirection(aimed);
   // The player faces 90 degrees here, so "forward" is +z in renderer space.
-  assert.ok(beam.y < -.7 && beam.z > .7 && Math.abs(beam.x) < 1e-6, `and points down and forward, got ${JSON.stringify(beam)}`);
+  assert.ok(beam.y < -.7 && beam.z > .7 && Math.abs(beam.x) < .02, `and points down and forward, got ${JSON.stringify(beam)}`);
   state.player.pitch = 0;
   tick(4);
 
