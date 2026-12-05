@@ -16,6 +16,8 @@ import { PROFILE_FIELDS, CORNER_STYLES, MAX_PROFILE_VERTICES } from '../shared/r
 import { cutLevelGeometry, MAX_CUT_POINTS } from '../shared/geometry-cut.js';
 import { INSTANCE_PICKABLE_TYPES } from '../shared/instance-properties.js';
 import { weaponScriptRules } from '../shared/weapon-script.js';
+import { normalizeLighting, lightingSummary, LIGHTING_MODES } from '../shared/lighting.js';
+import { CAMERA_PROJECTIONS, CAMERA_KEEP_ASPECT, cameraSettings, cameraSummary } from '../shared/camera-settings.js';
 
 const coordinate = z.number().min(-65536).max(65536);
 const cutPointShape = z.object({ x: coordinate, y: coordinate, z: z.number().min(-32768).max(32767).optional() });
@@ -168,11 +170,15 @@ export const toolDefinitions = [
         radius: z.number().min(1).max(8192).optional(), lowerHeight: z.number().min(-32768).max(32767).optional(),
         upperHeight: z.number().min(-32768).max(32767).optional(), speed: z.number().min(.1).max(4096).optional(),
         moveCeiling: z.boolean().optional() }).nullable().optional() } },
-  { name: 'entity_set_visual', description: 'Assign an existing sprite or GLB/glTF model asset, scale, floor-relative elevation and initial animation (clip,speed,loop,autoPlay) to an object, or configure a light. A model replaces the sprite; default modelScale=32 map units per glTF unit. animation:null clears clip settings. At most16 lights, no shadows.',
+  { name: 'entity_set_visual', description: 'Assign an existing sprite or GLB/glTF model asset, scale, floor-relative elevation and initial animation (clip,speed,loop,autoPlay) to an object, or configure a light. A model replaces the sprite; default modelScale=32 map units per glTF unit. animation:null clears clip settings. A light takes colour, intensity, radius, an optional cone (degrees; 180 is a point light, narrower is a spotlight) and X-Ray-style attenuation {constant,linear,quadratic}; the falloff is derived so it reaches zero at that radius. At most 64 authored lights, 16 drawn per frame by importance.',
     shape: { id: z.string(), spriteAsset: z.string().nullable().optional(), spriteScale: z.number().min(.05).max(16).optional(),
       modelAsset: z.string().nullable().optional(), modelScale: z.number().min(.001).max(4096).optional(), elevation: z.number().min(-32768).max(32767).optional(),
       animation: z.object({ clip: z.string(), speed: z.number().min(.01).max(10), loop: z.boolean(), autoPlay: z.boolean() }).nullable().optional(),
-      light: z.object({ color: z.string().regex(/^#[0-9a-fA-F]{6}$/), intensity: z.number().min(0).max(10), radius: z.number().min(1).max(8192) }).optional() } },
+      light: z.object({ color: z.string().regex(/^#[0-9a-fA-F]{6}$/), intensity: z.number().min(0).max(10),
+        radius: z.number().min(1).max(8192), cone: z.number().min(1).max(180).optional(),
+        shadows: z.boolean().optional(),
+        attenuation: z.object({ constant: z.number().min(0).max(1000).optional(),
+          linear: z.number().min(0).max(1000).optional(), quadratic: z.number().min(0).max(1000).optional() }).optional() }).optional() } },
   { name: 'entity_set_physics', description: 'Configure a non-player Rapier rigid body with a primitive collider. 64 map units = 1 metre. height is total height; ball height must be 2*radius; capsule height >=2*radius. Player always uses its built-in capsule. Sensors fire the same contact conditions without blocking. body:none disables physics. All collider fields have defaults.',
     shape: { id: z.string(), body: z.enum(['none', 'fixed', 'dynamic', 'kinematic']), shape: z.enum(['box', 'ball', 'capsule']).default('box'),
       width: z.number().min(.1).max(4096).default(24), height: z.number().min(.1).max(4096).default(32), depth: z.number().min(.1).max(4096).default(24),
@@ -181,6 +187,23 @@ export const toolDefinitions = [
   { name: 'environment_set_visuals', description: 'Choose existing sky/weapon image IDs and sky projection. Optional weaponAssets maps weapon names to image IDs/null, so selected owned weapons use their own overlay (null/missing hides that weapon). weaponAsset is the fixed overlay when no mapping is present. Visuals do not supply firing rules; new Engine starters/imports install nine editable weapon rules separately. Use project_replace for six-face skybox configuration.',
     shape: { skyAsset: z.string().nullable().optional(), skyMode: z.enum(['doom', 'panorama']).optional(), weaponAsset: z.string().nullable().optional(),
       weaponAssets: z.record(z.string().nullable()).optional() } },
+  { name: 'environment_set_lighting', description: 'Set the lighting a level draws with: global illumination mode (none/ambient/bounce), ambient fill, sky/ground hemisphere, the indirect bounce strength, tone-mapping exposure, and one sun (azimuth, elevation, colour, intensity, shadows). Every term defaults to off. Read the current values from project_overview or the Environment tab; unspecified fields are left alone and the result is validated and reported.', shape: {
+    mode: z.enum(LIGHTING_MODES).optional(),
+    ambient: z.object({ color: z.string().optional(), intensity: z.number().min(0).max(8).optional() }).optional(),
+    sky: z.object({ color: z.string().optional(), ground: z.string().optional(), intensity: z.number().min(0).max(8).optional() }).optional(),
+    indirect: z.number().min(0).max(2).optional(), exposure: z.number().min(.1).max(8).optional(),
+    sun: z.object({ enabled: z.boolean().optional(), azimuth: z.number().min(-360).max(360).optional(),
+      elevation: z.number().min(-90).max(90).optional(), color: z.string().optional(),
+      intensity: z.number().min(0).max(8).optional(), shadows: z.boolean().optional() }).optional() } },
+  { name: 'camera_update', description: 'Configure a camera object the way a Camera3D is configured: id or name selects it. projection perspective|orthogonal, fov (vertical or horizontal per keepAspect), near/far planes, orthogonal size, keepAspect width|height, exposure, roll, and cullLayers (world layer ids; empty draws every layer). `current: true` makes it the view the level starts on. Only the fields given are changed.', shape: {
+    camera: z.string().min(1).max(80),
+    projection: z.enum(CAMERA_PROJECTIONS).optional(),
+    fov: z.number().min(10).max(170).optional(), near: z.number().min(.01).max(4096).optional(),
+    far: z.number().min(1).max(262144).optional(), size: z.number().min(1).max(262144).optional(),
+    keepAspect: z.enum(CAMERA_KEEP_ASPECT).optional(), exposure: z.number().min(.05).max(32).optional(),
+    roll: z.number().min(-180).max(180).optional(), pitch: z.number().min(-89).max(89).optional(),
+    height: z.number().min(-32768).max(32768).optional(),
+    cullLayers: z.array(z.string().max(80)).max(64).optional(), current: z.boolean().optional() } },
   { name: 'events_add_rule', description: 'Add an ordered visual rule with optional ownerId and AND conditions. Conditions: onStart, always, keyPressed(key), nearEntity(entityId,distance), playerGrounded, collisionStarted/collisionEnded/isTouching(entityId,otherId; otherId may be "$world"; both targets need physics), animationFinished(entityId). Actions: showMessage(message), setVariable/addVariable(variable,value), teleport(x,y,z? player), removeEntity(entityId), setEntityPosition(entityId,x,y,z? absolute height), rotateEntity(entityId,angle degrees), applyImpulse/applyForce/setVelocity(entityId,x,y,z; dynamic bodies only, SI units kg*m/s,N,m/s; x/y horizontal,z up; force lasts one simulation tick), playAnimation(entityId,clip,speed,loop), stopAnimation(entityId). "$self" resolves owner. Rules stop when owner is destroyed. References must exist.',
     shape: { name: z.string().min(1).max(100).optional(), sheetId: z.string().optional(), groupId: z.string().optional(), parentId: z.string().optional(),
       comment: z.string().max(2000).optional(), conditionMode: z.enum(['and', 'or']).optional(), forEachType: z.enum(INSTANCE_PICKABLE_TYPES).optional(),
@@ -621,6 +644,43 @@ export function applyTool(project, name, args, context = {}) {
       }
       const { id, ...physics } = input;
       entity.physics = physics;
+      break;
+    }
+    case 'environment_set_lighting': {
+      const current = normalizeLighting(next.environment.lighting);
+      const merged = { ...current, ...Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)) };
+      for (const group of ['ambient', 'sky', 'sun'])
+        if (input[group]) merged[group] = { ...current[group], ...input[group] };
+      // Every scalar goes through the same clamp the panel and the renderer use, so a tool call
+      // cannot store a value the shader would then have to guard against.
+      next.environment.lighting = normalizeLighting(merged);
+      report = { lighting: next.environment.lighting, summary: lightingSummary(next.environment.lighting) };
+      break;
+    }
+    case 'camera_update': {
+      const cameras = (next.map.entities || []).filter(entity => entity.type === 'camera');
+      const camera = cameras.find(entity => entity.id === input.camera)
+        || cameras.find(entity => entity.name.toLowerCase() === input.camera.toLowerCase());
+      if (!camera) throw new Error(`Unknown camera: ${input.camera}`);
+      if (input.projection !== undefined) camera.cameraProjection = input.projection;
+      if (input.fov !== undefined) camera.cameraFov = input.fov;
+      if (input.near !== undefined) camera.cameraNear = input.near;
+      if (input.far !== undefined) camera.cameraFar = input.far;
+      if (input.size !== undefined) camera.cameraSize = input.size;
+      if (input.keepAspect !== undefined) camera.cameraKeepAspect = input.keepAspect;
+      if (input.exposure !== undefined) camera.cameraExposure = input.exposure;
+      if (input.roll !== undefined) camera.cameraRoll = input.roll;
+      if (input.pitch !== undefined) camera.cameraPitch = input.pitch;
+      if (input.height !== undefined) camera.cameraHeight = input.height;
+      if (input.cullLayers !== undefined) camera.cameraCullLayers = [...input.cullLayers];
+      // Only one camera starts current, so setting this clears the flag on the others.
+      if (input.current !== undefined) {
+        for (const other of cameras) delete other.cameraActive;
+        if (input.current) camera.cameraActive = true;
+      }
+      if (camera.cameraNear !== undefined && camera.cameraFar !== undefined && camera.cameraFar <= camera.cameraNear)
+        throw new Error('Camera far plane must be beyond the near plane');
+      report = { camera: { id: camera.id, name: camera.name, ...cameraSettings(camera), summary: cameraSummary(camera) } };
       break;
     }
     case 'environment_set_visuals':

@@ -29,6 +29,7 @@ const scenarios = {
   'wall-opening': () => import('./scenarios/wall-opening.mjs'),
   menus: () => import('./scenarios/menus.mjs'),
   agent: () => import('./scenarios/agent.mjs'),
+  lighting: () => import('./scenarios/lighting.mjs'),
   invisible: () => import('./scenarios/invisible.mjs'),
   skybox: () => import('./scenarios/skybox.mjs'),
   water: () => import('./scenarios/water.mjs'),

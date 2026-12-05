@@ -82,6 +82,11 @@ assets, so there is no separate build between editing and testing.*
 - **Make water:** a brush type that is a [water body](Docs/water.md) — swim, float and
   submerge, with buoyancy, currents and speed per pool — plus a water shader that ships
   with the engine. Any brush can run a GLSL effect, water or not.
+- **Light your world:** sector light plus an ambient/sky fill, a light bounce and a sun with
+  shadows; point and spot lights use OpenXRay's attenuation, importance sorting and fading, so a
+  map can hold many lamps and only the ones that matter are shaded. Cameras carry the fields a
+  Godot `Camera3D` does — projection, near/far, orthogonal size, aspect mode, exposure, roll and
+  cull layers.
 - **Design the sky:** a [skybox designer](Docs/skybox.md) with an angular coverage
   window in degrees, layered pictures with blends, drift and animation, saved
   presets a rule can switch to, and panoramas in PNG, JPEG, TGA, DDS, HDR, EXR or

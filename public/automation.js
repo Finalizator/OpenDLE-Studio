@@ -207,6 +207,8 @@ export function installAutomationHooks({
     lastDrag: () => getLastDrag(),
     newDocument: () => newDocument(),
     setProject: value => setProject(value),
+    /** Read-only: what a scenario needs to check what an editor control actually stored. */
+    project: () => getProject(),
     importMap: (text, options) => importMap(text, options),
     layouts: () => getLayouts(),
     state: () => {

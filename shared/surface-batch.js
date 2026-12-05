@@ -14,7 +14,9 @@ export const BATCH_PIECE_QUADS = 2048;
 
 /**
  * A record is one surface as the world build produced it:
- * `{ positions: number[], uvs: number[], indices: number[], light: number, selection?: object }`.
+ * `{ positions: number[], uvs: number[], indices: number[], light: number, normal?: number[],
+ * selection?: object }`. The normal feeds the sky fill and the sun; a record without one is
+ * treated as facing up, which is what a floor does.
  */
 export function createSurfaceBatcher({ pieceQuads = BATCH_PIECE_QUADS } = {}) {
   const limit = Math.max(1, Math.floor(pieceQuads));
@@ -91,6 +93,7 @@ export function mergePiece(piece) {
   const positions = new Float32Array(vertices * 3);
   const uvs = new Float32Array(vertices * 2);
   const lights = new Float32Array(vertices);
+  const normals = new Float32Array(vertices * 3);
   const index = vertices > 65535 ? new Uint32Array(indices) : new Uint16Array(indices);
   const ranges = [];
   let vertex = 0, offset = 0, triangles = 0;
@@ -99,13 +102,17 @@ export function mergePiece(piece) {
     positions.set(record.positions, vertex * 3);
     uvs.set(record.uvs, vertex * 2);
     lights.fill(record.light, vertex, vertex + count);
+    const normal = record.normal || [0, 1, 0];
+    for (let at = vertex; at < vertex + count; at++) {
+      normals[at * 3] = normal[0]; normals[at * 3 + 1] = normal[1]; normals[at * 3 + 2] = normal[2];
+    }
     for (let at = 0; at < record.indices.length; at++) index[offset + at] = record.indices[at] + vertex;
     if (record.selection) ranges.push({ first: triangles, count: record.indices.length / 3, selection: record.selection });
     triangles += record.indices.length / 3;
     vertex += count;
     offset += record.indices.length;
   }
-  return { positions, uvs, lights, index, ranges };
+  return { positions, uvs, lights, normals, index, ranges };
 }
 
 /** The selection a raycast landed on, resolved through a merged mesh's triangle ranges. */

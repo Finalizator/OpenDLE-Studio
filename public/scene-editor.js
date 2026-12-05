@@ -874,6 +874,9 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
    * selection outline and gizmo snap back to the pre-drag position.
    */
   function refreshProjectData() {
+    // Lighting is not geometry: the batches and their materials stay, and the refresh moves the
+    // sun and the ambient uniforms those materials already read.
+    view.setLighting?.(project.environment?.lighting);
     sectors = sectorGeometry(project);
     cutEdges = null;
     sectorById = new Map(sectors.map(sector => [sector.id, sector]));
@@ -2663,7 +2666,11 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
         }
         if (Number.isFinite(low)) waterSpread = Math.max(waterSpread, high - low);
       }
+      // The lighting the shader is actually holding, so a panel change can be checked as applied
+      // rather than inferred from a screenshot.
+      const lighting = view.lightingReport?.() || null;
       return { objects, triangles, brushMeshes, brushTriangles, handles: brushHandleGroup.children.length,
+        lighting,
         waterMeshes: waterMeshes.length, waterSpread: Math.round(waterSpread * 100) / 100,
         position: camera.position.toArray().map(value => Math.round(value)),
         far: Math.round(camera.far) };

@@ -15,6 +15,11 @@ import { WAVE_DEFAULTS, animateWaterSurface, buildWaterSurface, waterSurfaceData
 import { wallScroll, TICRATE } from '/shared/scrollers.js';
 import { surfaceBrightness } from '/shared/light-levels.js';
 import { verticalFov } from '/shared/game-settings.js';
+import { normalizeLighting, sunDirection, rgbOf, lightingSummary } from '/shared/lighting.js';
+import { MAX_DRAWN_LIGHTS, selectLights, lightSettings, lightPosition, lightDirection, attenuationCoefficients,
+  attenuationAt, fadeLight, fadeFactor } from '/shared/dynamic-lights.js';
+import { lightAttenuationNode } from './reference-water-lighting.js';
+import { cameraSettings, cameraVerticalFov, clipPlanes, orthogonalExtent, cameraSeesLayer } from '/shared/camera-settings.js';
 import { wallSegments } from '/shared/runtime.js';
 import { switchPairs } from '/shared/switches.js';
 import { screenTint } from '/shared/player-state.js';
@@ -102,6 +107,25 @@ export const entityColors = { player: '#70ddba', enemy: '#ed8b83', pickup: '#efd
 // sRGB 0.22) so a lit face lands near its authored tone instead of washing out to
 // mid grey. Sector light still tints a model down to `ambientFloor`.
 export const MODEL_LIGHTING = { environment: .18, fill: .9, key: 2.8, rim: .6, ambientFloor: .25 };
+
+/**
+ * The outward normal of a batch record's first triangle.
+ *
+ * World surfaces are merged without normals; the sun and the sky fill need one, and deriving it
+ * from the vertices the record already carries means every caller — walls, floors, ceilings,
+ * glows and mid-textures — gets the right normal without passing it. A degenerate triangle (a
+ * zero-area sliver a map can legitimately contain) answers "straight up", which leaves it lit by
+ * the sky fill rather than by an arbitrary direction.
+ */
+function faceNormal(positions, indices) {
+  const at = index => [positions[index * 3], positions[index * 3 + 1], positions[index * 3 + 2]];
+  const [a, b, c] = [at(indices[0] || 0), at(indices[1] || 1), at(indices[2] || 2)];
+  const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+  const v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+  const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+  const length = Math.hypot(...n);
+  return length > 1e-9 ? n.map(value => value / length) : [0, 1, 0];
+}
 let rapierReady;
 
 export async function createPreview(canvas, project, state, { editor = false, onMediaError = () => {} } = {}) {
@@ -125,9 +149,21 @@ export async function createPreview(canvas, project, state, { editor = false, on
   // because the editor keeps one preview across `switchLevel`: a level with a different mode used
   // to keep drawing the first level's curve for the whole session.
   let lightMode = Number(project.environment.lightMode) || 0;
+  // What the author asked for beyond Doom's per-sector light: ambient fill, a sky/ground
+  // hemisphere, the indirect bounce and one sun. All of it defaults to off, so a project that
+  // never opened the lighting panel draws exactly what it drew before these settings existed.
+  const lighting = normalizeLighting(project.environment.lighting);
+  const sunVector = sunDirection(lighting.sun);
+  const ambientColour = rgbOf(lighting.ambient.color), skyColour = rgbOf(lighting.sky.color), groundColour = rgbOf(lighting.sky.ground);
+  const sunColour = rgbOf(lighting.sun.color);
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(project.environment.sky);
   const camera = new THREE.PerspectiveCamera(70, 800 / 450, 1, 40000);
+  // An orthogonal projection is a second camera kept in step with the first: three.js cannot change
+  // a camera's projection type in place, and everything that looks at the view reads position and
+  // orientation — which the two share — so only the render call has to choose between them.
+  const orthoCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 40000);
+  let projectionCamera = camera;
   const mediaRaycaster = new THREE.Raycaster(), mediaPointer = new THREE.Vector2();
   let geometry = editor ? sectorGeometry(project) : state.sectors;
   const textures = new Map();
@@ -241,16 +277,42 @@ export async function createPreview(canvas, project, state, { editor = false, on
     // A silhouette has a few anti-aliased edge pixels; a glow has thousands of them.
     return partial > width * height * 0.01 ? 'translucent' : 'masked';
   }
-  const lightPositions = Array.from({ length: 16 }, () => new THREE.Vector3());
-  const lightColors = Array.from({ length: 16 }, () => new THREE.Color(0));
-  const lightRadii = new Float32Array(16);
+  // Dynamic lights, laid out the way `shared/dynamic-lights.js` describes: position and colour,
+  // then the four attenuation numbers, the spot direction and the cone edges. Sixteen slots, but
+  // which sixteen is decided per frame by importance rather than by authoring order.
+  const lightPositions = Array.from({ length: MAX_DRAWN_LIGHTS }, () => new THREE.Vector3());
+  const lightColors = Array.from({ length: MAX_DRAWN_LIGHTS }, () => new THREE.Color(0));
+  const lightShapes = Array.from({ length: MAX_DRAWN_LIGHTS }, () => new THREE.Vector4(1, 0, 1, 0));
+  const lightCones = Array.from({ length: MAX_DRAWN_LIGHTS }, () => new THREE.Vector4(0, 0, 1, -1));
+  const lightEdges = Array.from({ length: MAX_DRAWN_LIGHTS }, () => new THREE.Vector2(1, 0));
   const lightNodes = lightPositions.map((position, index) => ({
-    position: uniform(position), color: uniform(lightColors[index]), radius: uniform(0),
+    position: uniform(position), color: uniform(lightColors[index]),
+    shape: uniform(lightShapes[index]), cone: uniform(lightCones[index]), edge: uniform(lightEdges[index]),
   }));
+  // Fade state per light id, so a lamp entering or leaving the sixteen fades instead of popping.
+  const lightFades = new Map();
+  let lightAuthored = 0;
+  // Reused every frame for the light cull: allocating a frustum per frame is how a renderer turns
+  // into a garbage collector.
+  const lightFrustum = new THREE.Frustum(), lightProjection = new THREE.Matrix4(), lightBoundsSphere = new THREE.Sphere();
   const effectTime = uniform(0), effectEnabled = uniform(1);
   // The light-amp visor lifts every surface to full brightness while its clock runs, which is the
   // whole of what it does in Doom. Zero leaves the sector lighting exactly as it is.
   const lightBoost = uniform(0);
+  // The world shader adds these after the sector light has been gamma-mapped, so an untouched
+  // setting adds a black nothing and the Doom palette keeps its exact brightness.
+  const sunUniform = uniform(new THREE.Vector3(sunVector.x * lighting.sun.intensity,
+    sunVector.y * lighting.sun.intensity, sunVector.z * lighting.sun.intensity));
+  const sunTint = uniform(new THREE.Color(lighting.sun.enabled
+    ? new THREE.Color().setRGB(...sunColour) : new THREE.Color(0, 0, 0)));
+  const ambientFill = uniform(new THREE.Color().setRGB(
+    ambientColour[0] * lighting.ambient.intensity, ambientColour[1] * lighting.ambient.intensity,
+    ambientColour[2] * lighting.ambient.intensity));
+  const skyFill = uniform(new THREE.Color().setRGB(skyColour[0] * lighting.sky.intensity,
+    skyColour[1] * lighting.sky.intensity, skyColour[2] * lighting.sky.intensity));
+  const groundFill = uniform(new THREE.Color().setRGB(groundColour[0] * lighting.sky.intensity,
+    groundColour[1] * lighting.sky.intensity, groundColour[2] * lighting.sky.intensity));
+  const bounceFill = uniform(lighting.mode === 'bounce' ? lighting.indirect : 0);
   // The pictures a map's scrollers slide, each with the speed its line gives it. A scrolled
   // surface gets its own copy of the texture so its offset can move without dragging every
   // other surface that samples the same artwork along with it.
@@ -584,6 +646,10 @@ export async function createPreview(canvas, project, state, { editor = false, on
   const loader = new THREE.TextureLoader();
   let physics = null, environmentTarget = null;
   const models = new Map(), modelList = [], mixers = new Set(), pointLights = [];
+  // The authored sun's shadow casters, and which objects a layer-limited camera hid so the
+  // player's own view can show them again.
+  const sunLights = [];
+  const hiddenByCull = new Set();
   const projectileMeshes = new Map();
   // Camera-texture render targets, filled with live views each frame.
   const cameraViews = new Map();
@@ -807,6 +873,27 @@ export async function createPreview(canvas, project, state, { editor = false, on
       const local = new THREE.Box3().setFromObject(loaded.scene);
       if (!local.isEmpty()) modelBounds.set(id, local);
     }
+    // The authored sun exists whether or not anything in the map is a model: a room of plain
+    // surfaces is exactly what a mapper turns the sun on for. It is created once here and updated
+    // by `setLighting`, so switching shadows on in the panel does not need a rebuilt scene.
+    const sunLight = new THREE.DirectionalLight(lighting.sun.color, 0);
+    sunLight.position.set(sunVector.x, sunVector.y, sunVector.z).multiplyScalar(4096);
+    sunLight.target.position.set(0, 0, 0);
+    sunLight.shadow.mapSize.set(2048, 2048);
+    {
+      const extent = 4096;
+      sunLight.shadow.camera.left = -extent; sunLight.shadow.camera.right = extent;
+      sunLight.shadow.camera.top = extent; sunLight.shadow.camera.bottom = -extent;
+      sunLight.shadow.camera.near = 1; sunLight.shadow.camera.far = 16384;
+      sunLight.shadow.bias = -0.0006;
+    }
+    if (lighting.sun.enabled) {
+      sunLight.intensity = lighting.sun.intensity;
+      sunLight.castShadow = Boolean(lighting.sun.shadows);
+    }
+    scene.add(sunLight, sunLight.target);
+    sunLights.push(sunLight);
+    renderer.toneMappingExposure = lighting.exposure;
     // Models are shaded physically, and so is a PBR material: both need the lights.
     if (usedModels.size || pbrByBaseColor.size) {
       const room = new RoomEnvironment(), generator = new THREE.PMREMGenerator(renderer);
@@ -814,14 +901,23 @@ export async function createPreview(canvas, project, state, { editor = false, on
       scene.environment = environmentTarget.texture;
       scene.environmentIntensity = MODEL_LIGHTING.environment;
       room.dispose(); generator.dispose();
-      // Fixed studio-style lights only reach the models; the classic surface shaders
-      // keep their palette-faithful sector light.
-      scene.add(new THREE.HemisphereLight('#e8f0ff', '#454c58', MODEL_LIGHTING.fill));
-      const key = new THREE.DirectionalLight('#fff3e2', MODEL_LIGHTING.key);
+      // Models and PBR surfaces are shaded physically, so they take the authored lighting where
+      // there is any and the studio rig where there is none — a map with no lighting settings
+      // must look exactly as it did, which is what `lighting.mode === 'none'` means.
+      const authored = lighting.mode !== 'none';
+      scene.add(new THREE.HemisphereLight(
+        authored && lighting.sky.intensity ? lighting.sky.color : '#e8f0ff',
+        authored && lighting.sky.intensity ? lighting.sky.ground : '#454c58',
+        authored ? MODEL_LIGHTING.fill * Math.max(.15, lighting.sky.intensity + lighting.ambient.intensity) : MODEL_LIGHTING.fill));
+      const key = new THREE.DirectionalLight(authored && lighting.sun.enabled ? lighting.sun.color : '#fff3e2',
+        authored && lighting.sun.enabled ? MODEL_LIGHTING.key * lighting.sun.intensity : MODEL_LIGHTING.key);
       key.position.set(.55, 1, .35).normalize().multiplyScalar(2048);
       const rim = new THREE.DirectionalLight('#93b7ff', MODEL_LIGHTING.rim);
       rim.position.set(-.5, .4, -.8).normalize().multiplyScalar(2048);
       scene.add(key, key.target, rim, rim.target);
+      scene.environmentIntensity = authored
+        ? Math.max(.05, MODEL_LIGHTING.environment + lighting.ambient.intensity * .5 + lighting.indirect * .2)
+        : MODEL_LIGHTING.environment;
       for (let i = 0; i < 16; i++) { const light = new THREE.PointLight('#ffffff', 0); scene.add(light); pointLights.push(light); }
     }
     // Static world surfaces are merged into a few shared buffers instead of one mesh
@@ -895,6 +991,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
         // Sector light is per vertex, so one material covers every light level and a
         // merged buffer can hold surfaces from sectors of different brightness.
         geometry.setAttribute('surfaceLight', new THREE.BufferAttribute(merged.lights, 1));
+        geometry.setAttribute('normal', new THREE.BufferAttribute(merged.normals, 3));
         geometry.setIndex(new THREE.BufferAttribute(merged.index, 1));
         geometry.computeBoundingSphere();
         geometry.computeBoundingBox();
@@ -998,10 +1095,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
       result.userData.assetId = assetId;
       result.userData.batchKey = key;
       let illumination = varying(attribute('surfaceLight', 'float')).max(lightBoost).max(.03);
-      for (const light of lightNodes) {
-        const falloff = positionWorld.distance(light.position).div(light.radius.max(1)).oneMinus().max(0);
-        illumination = illumination.add(light.color.mul(falloff.mul(falloff)));
-      }
+      for (const light of lightNodes) illumination = illumination.add(light.color.mul(lightAttenuationNode(light, positionWorld)));
       // Doom's light is a multiply on the *displayed* colour: its colormap scales palette entries,
       // so light 87 draws a colour at 87/255 of what it would be at full light. Three.js samples a
       // texture into linear space and converts back to sRGB on output, so multiplying the linear
@@ -1009,9 +1103,20 @@ export async function createPreview(canvas, project, state, { editor = false, on
       // measured 6.3 against GZDoom's 1.8 on the title screen). Raising the factor to 2.2 in
       // linear space is what makes the displayed result `colour x light`.
       const shade = illumination.max(.03).pow(2.2);
+      // Global illumination as this renderer can afford it: a hemisphere fill for surfaces the
+      // sector light leaves black, the sector's own light fed back as a bounce, and one sun with a
+      // directional term from the face normal. It is added in display space on purpose — the
+      // sector term above already carries Doom's colour curve, and mixing the two in linear space
+      // made a lit wall darker than the palette allowed.
+      const surfaceNormal = attribute('normal', 'vec3');
+      const hemisphere = surfaceNormal.y.mul(.5).add(.5);
+      const skyGround = mix(groundFill, skyFill, hemisphere);
+      const bounce = varying(attribute('surfaceLight', 'float')).mul(bounceFill);
+      const sunTerm = surfaceNormal.dot(sunUniform).max(0);
+      const extraLight = skyGround.add(ambientFill).add(vec3(bounce, bounce, bounce)).add(sunTint.mul(sunTerm));
       const aboveCamera = positionWorld.y.greaterThan(ceilingCut).select(1, 0);
       const colour = materialColor;
-      result.colorNode = vec4(colour.rgb.mul(shade.min(vec3(2))),
+      result.colorNode = vec4(colour.rgb.mul(shade.min(vec3(2))).add(colour.rgb.mul(extraLight)),
         ceiling ? colour.a.mul(aboveCamera) : colour.a);
       materials.add(result); materialCache.set(key, result); batchMaterials.set(key, result);
       if (pbr) {
@@ -1091,7 +1196,8 @@ export async function createPreview(canvas, project, state, { editor = false, on
     function surface(positions, uvs, indices, surfaceMaterial, light, selection) {
       // Doom's lighting is not linear: a map that asks for `lightmode = 2` gets GZDoom's
       // crushed curve, where light 136 is drawn at 87 rather than 136.
-      const record = { positions, uvs, indices, light: surfaceBrightness(light, lightMode), selection };
+      const record = { positions, uvs, indices, light: surfaceBrightness(light, lightMode), selection,
+        normal: faceNormal(positions, indices) };
       batcher.add(blendedKey(surfaceMaterial.userData.batchKey, record, surfaceMaterial), record);
       if (collecting) collecting.push(record);
       return record;
@@ -2808,10 +2914,37 @@ export async function createPreview(canvas, project, state, { editor = false, on
         // own field of view when it has one — that is what makes a scripted zoom a zoom — and
         // falls back to the game's setting when it does not.
         const horizontalFov = validFov(cameraEntity?.cameraFov) ?? state.settings.fov;
-        const fieldOfView = verticalFov(horizontalFov, aspect);
-        if (camera.aspect !== aspect || camera.fov !== fieldOfView) {
-          camera.aspect = aspect; camera.fov = fieldOfView; camera.updateProjectionMatrix();
+        // A camera actor carries its own projection the way a Godot Camera3D does; the player's
+        // view keeps the perspective projection the game settings describe.
+        const projection = cameraEntity ? cameraSettings(cameraEntity) : null;
+        const fieldOfView = projection
+          ? cameraVerticalFov(projection, aspect)
+          : verticalFov(horizontalFov, aspect);
+        const planes = projection ? clipPlanes(projection) : { near: camera.near, far: camera.far };
+        if (projection?.projection === 'orthogonal') {
+          const extent = orthogonalExtent(projection, aspect);
+          projectionCamera = orthoCamera;
+          if (orthoCamera.left !== -extent.halfWidth || orthoCamera.right !== extent.halfWidth
+            || orthoCamera.top !== extent.halfHeight || orthoCamera.bottom !== -extent.halfHeight
+            || orthoCamera.near !== planes.near || orthoCamera.far !== planes.far) {
+            orthoCamera.left = -extent.halfWidth; orthoCamera.right = extent.halfWidth;
+            orthoCamera.top = extent.halfHeight; orthoCamera.bottom = -extent.halfHeight;
+            orthoCamera.near = planes.near; orthoCamera.far = planes.far;
+            orthoCamera.updateProjectionMatrix();
+          }
+        } else {
+          projectionCamera = camera;
+          if (camera.aspect !== aspect || camera.fov !== fieldOfView
+            || camera.near !== planes.near || camera.far !== planes.far) {
+            camera.aspect = aspect; camera.fov = fieldOfView;
+            camera.near = planes.near; camera.far = planes.far;
+            camera.updateProjectionMatrix();
+          }
         }
+        // A camera's own exposure multiplies the project's, and the project's is the base the
+        // renderer was created with. Restoring it when the view goes back to the player matters:
+        // a cutscene must not leave the game looking over- or under-exposed.
+        renderer.toneMappingExposure = lighting.exposure * (projection?.exposure ?? 1);
         let selected = project.environment.weaponAssets
           ? project.environment.weaponAssets[state.inventory.selectedWeapon] : project.environment.weaponAsset;
         // The weapon actor's own state machine owns the gun's picture, so the gun and its muzzle
@@ -2918,32 +3051,108 @@ export async function createPreview(canvas, project, state, { editor = false, on
         if (viewUp.lengthSq() < 1e-8) viewUp.copy(targetUp); else viewUp.normalize();
         camera.up.copy(viewUp);
         camera.lookAt(eye[0] + direction[0], eye[2] + direction[2], eye[1] + direction[1]);
+        // Roll is a camera property, not a turn: rotating around the view axis keeps the eye and
+        // the target where they are, which is what a Camera3D's roll does.
+        const roll = spectator ? (cameraSettings(spectator).roll * Math.PI / 180) : 0;
+        if (roll) { camera.up.set(Math.sin(roll), Math.cos(roll), 0).applyQuaternion(camera.quaternion); camera.lookAt(eye[0] + direction[0], eye[2] + direction[2], eye[1] + direction[1]); }
+        // The orthogonal camera films from exactly the same place whenever it is the one in use.
+        orthoCamera.position.copy(camera.position);
+        orthoCamera.quaternion.copy(camera.quaternion);
+        orthoCamera.up.copy(camera.up);
       }
 
-      lightRadii.fill(0);
-      for (let index = 0; index < lightColors.length; index++) lightColors[index].setRGB(0, 0, 0);
-      for (let index = 0; index < lightNodes.length; index++) lightNodes[index].radius.value = 0;
-      activeLights.length = 0;
-      for (let index = 0; index < state.entities.length && activeLights.length < 16; index++) {
-        const entity = state.entities[index];
-        if (entity.type === 'light' && entity.light) activeLights.push(entity);
+      // A camera's cull layers decide what it draws, the way a Camera3D's cull mask does. The
+      // player's own view always draws every layer, and a camera with no list does the same.
+      const cull = cameraEntity ? cameraSettings(cameraEntity).cullLayers : [];
+      if (cull.length) {
+        for (const entity of state.entities) {
+          const visible = cameraSeesLayer({ cullLayers: cull }, entity.worldLayerId || 'default');
+          const model = models.get(entity.id);
+          if (model) model.root.visible = visible;
+          const worldNode = worldNodes.get(entity.id);
+          if (worldNode) worldNode.root.visible = visible;
+          const sprite = sprites.get(entity.id);
+          if (sprite) sprite.visible = visible;
+        }
+      } else if (hiddenByCull.size) {
+        // Leaving a layer-limited camera restores everything it hid, or the map would stay partly
+        // invisible for the player after the cutscene ends.
+        for (const entity of state.entities) {
+          const model = models.get(entity.id);
+          if (model) model.root.visible = true;
+          const worldNode = worldNodes.get(entity.id);
+          if (worldNode) worldNode.root.visible = true;
+          const sprite = sprites.get(entity.id);
+          if (sprite && !sprite.userData.unloaded) sprite.visible = true;
+        }
+        hiddenByCull.clear();
       }
-      for (let index = 0; index < activeLights.length; index++) {
-        const entity = activeLights[index];
-        // The documented placement: authored Z wins, otherwise the sector floor plus the floor-relative
-    // elevation. Dropping the elevation put a raised lamp's light on the floor beneath it.
-    const z = entity.z ?? (sectorOf(entity)?.floorHeight ?? 0) + (entity.elevation || 0);
-        lightPositions[index].set(entity.x, z + 48, entity.y);
-        lightColors[index].set(entity.light.color).multiplyScalar(entity.light.intensity);
-        lightRadii[index] = entity.light.radius;
-        lightNodes[index].radius.value = entity.light.radius;
-        const light = pointLights[index];
-        if (light) {
-          light.position.copy(lightPositions[index]); light.color.set(entity.light.color);
-          light.intensity = entity.light.intensity * 25; light.distance = entity.light.radius; light.decay = 1;
+      if (cull.length) for (const entity of state.entities) if (!cameraSeesLayer({ cullLayers: cull }, entity.worldLayerId || 'default')) hiddenByCull.add(entity.id);
+      // Dynamic lights, the way X-Ray spends its lighting budget: collect the authored lamps,
+      // keep only the ones whose sphere can be seen from here, rank them by how much they actually
+      // change the picture, and shade the top sixteen. A light climbing into or out of that set
+      // fades over a fraction of a second instead of popping, which is X-Ray's temporal `energy`.
+      const candidates = [];
+      for (const entity of state.entities) {
+        if (entity.type !== 'light' || !entity.light) continue;
+        const settings = lightSettings(entity.light);
+        candidates.push({ id: entity.id, entity, settings,
+          position: lightPosition(entity, sectorOf(entity)?.floorHeight ?? 0), direction: lightDirection(entity) });
+      }
+      projectionCamera.updateMatrixWorld();
+      lightProjection.multiplyMatrices(projectionCamera.projectionMatrix, projectionCamera.matrixWorldInverse);
+      lightFrustum.setFromProjectionMatrix(lightProjection);
+      const selected = selectLights(candidates, { observer: projectionCamera.position, budget: MAX_DRAWN_LIGHTS,
+        isVisible: (position, radius) => {
+          // Frustum.intersectsSphere takes one Sphere, not a centre and a radius.
+          lightBoundsSphere.center.set(position.x, position.y, position.z);
+          lightBoundsSphere.radius = radius;
+          return lightFrustum.intersectsSphere(lightBoundsSphere);
+        } });
+      lightAuthored = candidates.length;
+      const drawn = new Set(selected.map(light => light.id));
+      // Everything not drawn this frame decays toward zero and is then dropped, so a lamp that
+      // leaves the list keeps fading for a few frames instead of vanishing.
+      for (const [id, state_] of lightFades) {
+        if (drawn.has(id)) continue;
+        const next = fadeLight(state_, 0, dt);
+        if (fadeFactor(next) <= 0.001 && next.test <= 0) lightFades.delete(id);
+        else lightFades.set(id, next);
+      }
+      activeLights.length = 0;
+      for (let index = 0; index < MAX_DRAWN_LIGHTS; index++) {
+        const light = selected[index];
+        if (!light) {
+          lightColors[index].setRGB(0, 0, 0);
+          lightEdges[index].set(1, 0);
+          const idle = pointLights[index];
+          if (idle) idle.intensity = 0;
+          continue;
+        }
+        const fadeState = fadeLight(lightFades.get(light.id), 1, dt);
+        lightFades.set(light.id, fadeState);
+        const factor = fadeFactor(fadeState);
+        const { constant, linear, quadratic, falloff } = attenuationCoefficients(light.settings);
+        lightPositions[index].set(light.position.x, light.position.y, light.position.z);
+        lightColors[index].set(light.settings.color).multiplyScalar(light.settings.intensity * factor);
+        lightShapes[index].set(constant, linear, quadratic, falloff);
+        lightCones[index].set(light.direction.x, light.direction.y, light.direction.z, Math.cos(light.settings.cone * Math.PI / 180));
+        const isSpot = light.settings.cone < 180;
+        lightEdges[index].set(isSpot ? Math.cos(light.settings.cone * Math.PI / 180 * .66) : 1, isSpot ? 1 : 0);
+        // Sprites are shaded on the CPU from the same numbers, so a lamp lights a picture and the
+        // wall behind it by one rule rather than two.
+        activeLights.push({ settings: light.settings, position: lightPositions[index], factor, colour: lightColors[index] });
+        const pointLight = pointLights[index];
+        if (pointLight) {
+          pointLight.position.copy(lightPositions[index]);
+          pointLight.color.set(light.settings.color);
+          // three's own lights shade models and PBR surfaces: the same intensity, range and
+          // inverse-square decay the shader applies to the world, scaled to three's units.
+          pointLight.intensity = light.settings.intensity * factor * 25;
+          pointLight.distance = light.settings.radius;
+          pointLight.decay = 2;
         }
       }
-      for (let index = activeLights.length; index < pointLights.length; index++) pointLights[index].intensity = 0;
       entityIndex.clear();
       for (let index = 0; index < state.entities.length; index++) {
         const entity = state.entities[index];
@@ -3128,16 +3337,15 @@ export async function createPreview(canvas, project, state, { editor = false, on
           elevation: entity.elevation, drawnBottom: Math.round((sprite.position.y - height / 2) * 100) / 100,
         });
         let red = surfaceBrightness(sector?.light ?? 255, lightMode), green = red, blue = red;
-        for (let light = 0; light < activeLights.length; light++) {
-          const dx = sprite.position.x - lightPositions[light].x;
-          const dy = sprite.position.y - lightPositions[light].y;
-          const dz = sprite.position.z - lightPositions[light].z;
-          const amount = Math.max(0, 1 - Math.sqrt(dx * dx + dy * dy + dz * dz) / activeLights[light].light.radius);
-          if (!amount) continue;
-          const falloff = amount * amount;
-          red += lightColors[light].r * falloff;
-          green += lightColors[light].g * falloff;
-          blue += lightColors[light].b * falloff;
+        for (const light of activeLights) {
+          const dx = sprite.position.x - light.position.x;
+          const dy = sprite.position.y - light.position.y;
+          const dz = sprite.position.z - light.position.z;
+          const amount = attenuationAt(light.settings, Math.hypot(dx, dy, dz)) * light.factor;
+          if (!(amount > 0)) continue;
+          red += (light.colour?.r ?? 0) * amount;
+          green += (light.colour?.g ?? 0) * amount;
+          blue += (light.colour?.b ?? 0) * amount;
         }
         if (record.red !== red || record.green !== green || record.blue !== blue) {
           record.red = red; record.green = green; record.blue = blue;
@@ -3244,7 +3452,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
         renderer.autoClear = false;
         // Preserve the rendered sky; only opaque world surfaces write depth/color.
         const background = scene.background; scene.background = null;
-        renderer.clearDepth(); renderer.render(scene, camera); scene.background = background;
+        renderer.clearDepth(); renderer.render(scene, projectionCamera); scene.background = background;
       };
       renderer.getDrawingBufferSize(screenSize);
       effectResolution.value.set(screenSize.x, screenSize.y);
@@ -3432,7 +3640,54 @@ export async function createPreview(canvas, project, state, { editor = false, on
       for (const id of plan.add) addEntity(byId.get(id));
       return true;
     }
-    return { render, dispose, scene, camera, renderer, rendererStatus, setProject, boundsOfEntity, handlePointerDown, updateScreenInteraction, closeWorldTerminal,
+    /**
+     * Applies lighting settings to a view that is already built.
+     *
+     * Materials are created once per surface batch, so a sun or ambient change cannot rebuild the
+     * world — it moves the uniforms the shaders already read, the same numbers the frame loop uses.
+     * The editor calls this when the Lighting panel changes, which is what makes the 3D view answer
+     * a slider instead of waiting for the next Play.
+     */
+    function setLighting(value) {
+      const next = normalizeLighting(value);
+      Object.assign(lighting, next);
+      const direction = sunDirection(next.sun);
+      sunUniform.value.set(direction.x * next.sun.intensity, direction.y * next.sun.intensity, direction.z * next.sun.intensity);
+      sunTint.value.setRGB(...(next.sun.enabled ? rgbOf(next.sun.color) : [0, 0, 0]));
+      ambientFill.value.setRGB(...rgbOf(next.ambient.color).map(channel => channel * next.ambient.intensity));
+      skyFill.value.setRGB(...rgbOf(next.sky.color).map(channel => channel * next.sky.intensity));
+      groundFill.value.setRGB(...rgbOf(next.sky.ground).map(channel => channel * next.sky.intensity));
+      bounceFill.value = next.mode === 'bounce' ? next.indirect : 0;
+      renderer.toneMappingExposure = next.exposure;
+      for (const sun of sunLights) {
+        sun.color.set(next.sun.color);
+        sun.intensity = next.sun.enabled ? next.sun.intensity : 0;
+        sun.castShadow = next.sun.enabled && next.sun.shadows;
+        sun.position.set(direction.x, direction.y, direction.z).multiplyScalar(4096);
+      }
+      return next;
+    }
+    /**
+     * What the shader and the light rig actually hold, so "the sun is on" is answerable without a
+     * screenshot. The numbers are the uniforms and lights, not the project record: a setting that
+     * never reached the renderer shows up here as the old value.
+     */
+    function lightingReport() {
+      return {
+        mode: lighting.mode,
+        exposure: renderer.toneMappingExposure,
+        sun: { enabled: lighting.sun.enabled, intensity: lighting.sun.intensity,
+          direction: [sunUniform.value.x, sunUniform.value.y, sunUniform.value.z] },
+        ambient: { intensity: lighting.ambient.intensity, colour: ambientFill.value.toArray() },
+        sky: { intensity: lighting.sky.intensity, colour: skyFill.value.toArray() },
+        indirect: bounceFill.value,
+        shadowLights: sunLights.length,
+        // The dynamic-light budget as the frame actually spent it, so "only the nearest lamps are
+        // drawn" is a number a test can read instead of a claim.
+        lights: { authored: lightAuthored, drawn: activeLights.length, fading: lightFades.size },
+      };
+    }
+    return { render, dispose, scene, camera, renderer, rendererStatus, setProject, setLighting, lightingReport, boundsOfEntity, handlePointerDown, updateScreenInteraction, closeWorldTerminal,
       /**
        * The look of one brush face: its texture or material, or — when it carries a shader or is
        * a water body — the surface built for it here. The editor's 3D view calls this too, so the

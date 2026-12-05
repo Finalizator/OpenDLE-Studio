@@ -6375,6 +6375,63 @@ A turn uses the same `applyTool` operations as MCP, including a shared system pr
 deadline, a ten-round tool limit, and a tool failure returned to the model instead
 of ending the turn.
 
+## Lighting
+
+Doom lights a room with one number per sector, so both sides of a corner are equally bright. The
+Environment tab's **Global illumination** and **Sun** sections add what that model cannot express,
+and the light objects themselves follow OpenXRay's dynamic-light techniques (source in
+`Ancestors/xray-16-latest-nightly`).
+
+| Setting | What it does |
+| --- | --- |
+| `environment.lighting.mode` | `none` (default, exact palette), `ambient` (fill + sky), `bounce` (also feeds each sector's own light back) |
+| `ambient` | flat colour and intensity for surfaces the sector light leaves black |
+| `sky` | hemisphere: sky colour up, ground colour down |
+| `indirect` | strength of the sector-light bounce (0-2) |
+| `exposure` | tone-mapping multiplier (0.1-8) |
+| `sun` | one directional light: azimuth/elevation (same convention as the sky disc), colour, intensity, optional shadow map |
+
+World surfaces take the sun and fill **after** the sector light is gamma-mapped, so a project that
+leaves these settings off renders byte-for-byte what it drew before. Surfaces carry a per-vertex
+normal derived from their first triangle, which the fill and the sun need; the same numbers shade
+sprites on the CPU and the water shader through `lightAttenuationNode`.
+
+### Dynamic lights
+
+`shared/dynamic-lights.js` implements the parts of X-Ray's lighting that this renderer can use:
+
+| Technique | In X-Ray | Here |
+| --- | --- | --- |
+| Attenuation | `1/(a0 + a1·d + a2·d²) − d·falloff` (`LightTrack.cpp`) | Same formula, with `falloff` derived so the light is exactly zero at its radius; distance converted with 64 map units = 1 metre |
+| Importance | per-object energy sort (`prepare_lights`) | per-frame sort by emittance × screen coverage; `MAX_DRAWN_LIGHTS` (16) shaded |
+| Fading | `lt_inc`/`lt_dec` + `energy = 0.9·energy + 0.1·test` | Same rates in `fadeLight`, so a lamp entering or leaving the selection fades |
+| Spot lights | `cone` with a soft edge | `light.cone` in degrees, smooth step between the inner and outer cosine |
+| Deferred accumulation | light volumes into `accum` | **Not** implemented: the world is a forward pass over the sixteen selected lights |
+
+A light object stores `{ color, intensity, radius, cone, attenuation:{constant,linear,quadratic}, shadows }`.
+A map may author up to `MAX_AUTHORED_LIGHTS` (64) and only the sixteen that matter are drawn;
+`sceneStats().lighting.lights` reports `{authored, drawn, fading}` so the budget is observable.
+
+### Camera objects
+
+A camera object carries the fields a Godot `Camera3D` exposes, defined in
+`shared/camera-settings.js` and editable in its inspector:
+
+| Field | Meaning |
+| --- | --- |
+| `cameraProjection` | `perspective` or `orthogonal` |
+| `cameraFov` | field of view; vertical by default, horizontal with `keepAspect: width` |
+| `cameraNear`, `cameraFar` | clip planes (a far plane before the near plane is refused) |
+| `cameraSize` | orthogonal size on the kept axis |
+| `cameraKeepAspect` | `width` or `height` |
+| `cameraExposure` | multiplies the project exposure while the camera is current |
+| `cameraRoll` | roll around the view axis |
+| `cameraCullLayers` | world layers this camera draws; empty draws all |
+| `cameraActive` | the camera the level starts on (`current` in Godot) |
+
+The orthogonal projection is a second camera kept in step with the first, because three.js cannot
+change a camera's projection in place; only the render call has to pick one.
+
 ### What a chat turn costs
 
 A turn does **not** send the project. `agentContext` reduces it to counts, sheet and

@@ -7,6 +7,9 @@ import { validateEventStructure, TRIGGER_CONDITIONS } from './events.js';
 import { MODEL_FACING_SEMANTICS } from './entity-visuals.js';
 import { INSTANCE_PICKABLE_TYPES, FOR_EACH_TYPES, INSTANCE_PROPERTY_NAMES, INSTANCE_TYPES, compareInstanceProperty } from './instance-properties.js';
 export { CAMERA_DEFAULTS } from './instance-properties.js';
+import { LIGHTING_DEFAULTS, LIGHTING_MODES, LIGHTING_LIMITS } from './lighting.js';
+import { MAX_AUTHORED_LIGHTS } from './dynamic-lights.js';
+import { CAMERA_PROJECTIONS, CAMERA_KEEP_ASPECT, CAMERA_LIMITS } from './camera-settings.js';
 import { ADDON_LIMITS, ADDON_VERSION, declaredAddonTypes, setProjectValidator, validateAddonManifest } from './addons.js';
 import { validateHUD, validateHUDProperty, MAX_HUD_ELEMENTS, MAIN_HUD_SCREEN } from './hud.js';
 import { WEAPONS } from './player-state.js';
@@ -363,12 +366,31 @@ export function validateEntity(entity, { assetRef, clipRef, modelRef, assets = [
     // A camera is a point of view: its field of view, its pitch and its eye height are the only
     // numbers that mean anything, and they are checked wherever they appear so a decoration
     // switched to a camera or back cannot carry nonsense into the renderer.
-    if (entity.cameraFov !== undefined) number(entity.cameraFov, 'Camera field of view', 10, 170);
+    if (entity.cameraFov !== undefined) number(entity.cameraFov, 'Camera field of view', ...CAMERA_LIMITS.fov);
     if (entity.cameraPitch !== undefined) number(entity.cameraPitch, 'Camera pitch', -89, 89);
-    if (entity.cameraHeight !== undefined) number(entity.cameraHeight, 'Camera height', -32768, 32768);
+    if (entity.cameraHeight !== undefined) number(entity.cameraHeight, 'Camera height', ...CAMERA_LIMITS.height);
     if (entity.cameraFollow !== undefined) text(entity.cameraFollow, 'Camera follow target', 100);
     if (entity.cameraActive !== undefined) assert(typeof entity.cameraActive === 'boolean', 'Camera active flag must be true or false');
     if (entity.cameraFollowAngle !== undefined) assert(typeof entity.cameraFollowAngle === 'boolean', 'Camera follow angle flag must be true or false');
+    // The rest of a Camera3D: the planes, the orthogonal size, how the viewport aspect is kept,
+    // the camera's own exposure and roll, and the world layers it draws.
+    if (entity.cameraNear !== undefined) number(entity.cameraNear, 'Camera near plane', ...CAMERA_LIMITS.near);
+    if (entity.cameraFar !== undefined) number(entity.cameraFar, 'Camera far plane', ...CAMERA_LIMITS.far);
+    if (entity.cameraSize !== undefined) number(entity.cameraSize, 'Camera orthogonal size', ...CAMERA_LIMITS.size);
+    if (entity.cameraExposure !== undefined) number(entity.cameraExposure, 'Camera exposure', ...CAMERA_LIMITS.exposure);
+    if (entity.cameraRoll !== undefined) number(entity.cameraRoll, 'Camera roll', ...CAMERA_LIMITS.roll);
+    if (entity.cameraProjection !== undefined) assert(CAMERA_PROJECTIONS.includes(entity.cameraProjection),
+      `Camera projection must be ${CAMERA_PROJECTIONS.join(' or ')}`);
+    if (entity.cameraKeepAspect !== undefined) assert(CAMERA_KEEP_ASPECT.includes(entity.cameraKeepAspect),
+      `Camera keep-aspect must be ${CAMERA_KEEP_ASPECT.join(' or ')}`);
+    if (entity.cameraCullLayers !== undefined) {
+      array(entity.cameraCullLayers, 'Camera cull layers', 64);
+      for (const layer of entity.cameraCullLayers) text(layer, 'Camera cull layer', 80);
+    }
+    // A far plane at or behind the near plane renders nothing, so the pair is refused instead of
+    // being silently corrected at run time.
+    if (entity.cameraNear !== undefined && entity.cameraFar !== undefined)
+      assert(entity.cameraFar > entity.cameraNear, 'Camera far plane must be beyond the near plane');
   }
   // Model tilt is a visual roll/pitch on top of the yaw: enough to lay a model on its
   // side or stand it on its head without changing where the object faces.
@@ -564,6 +586,17 @@ export function validateEntity(entity, { assetRef, clipRef, modelRef, assets = [
     assert(colorPattern.test(entity.light.color), 'Light color must be #rrggbb');
     number(entity.light.intensity, 'Light intensity', 0, 10);
     number(entity.light.radius, 'Light radius', 1, 8192);
+    // A cone narrower than 180° turns the lamp into a spotlight; the attenuation terms are
+    // X-Ray's `attenuation0..2`, with the falloff derived so the light ends at its radius.
+    if (entity.light.cone !== undefined) number(entity.light.cone, 'Light cone (degrees)', 1, 180);
+    if (entity.light.shadows !== undefined) assert(typeof entity.light.shadows === 'boolean', 'Light shadows must be true or false');
+    if (entity.light.attenuation !== undefined) {
+      object(entity.light.attenuation, 'Light attenuation');
+      for (const key of ['constant', 'linear', 'quadratic']) {
+        if (entity.light.attenuation[key] === undefined) continue;
+        number(entity.light.attenuation[key], `Light attenuation ${key}`, 0, 1000);
+      }
+    }
   }
   if (entity.area !== undefined) {
     object(entity.area, 'Interaction area');
@@ -636,6 +669,41 @@ function validateLevelJoints(map, entityIds) {
       .map(id => map.entities.find(entity => entity.id === id));
     assert(bodies.every(entity => entity && entity.physics && entity.physics.body !== 'none'),
       `Joint ${joint.id} needs objects with an enabled rigid body`);
+  }
+}
+
+/**
+ * Lighting settings, checked against the same ranges the panel and the renderer use.
+ *
+ * A project may store only what it changed, so a missing record means "everything off"; what it
+ * does store has to be a colour that can be drawn and a number inside its range, otherwise the
+ * shader would receive a value no control could have produced.
+ */
+export function validateLighting(lighting) {
+  if (lighting === undefined) return;
+  object(lighting, 'Lighting');
+  if (lighting.mode !== undefined) assert(LIGHTING_MODES.includes(lighting.mode),
+    `Lighting mode must be ${LIGHTING_MODES.join(', ')}`);
+  for (const group of ['ambient', 'sky']) {
+    if (lighting[group] === undefined) continue;
+    object(lighting[group], `Lighting ${group}`);
+    for (const key of ['color', 'ground']) {
+      if (lighting[group][key] === undefined) continue;
+      assert(colorPattern.test(lighting[group][key]), `Lighting ${group} ${key} must be #rrggbb`);
+    }
+    if (lighting[group].intensity !== undefined)
+      number(lighting[group].intensity, `Lighting ${group} intensity`, ...LIGHTING_LIMITS.intensity);
+  }
+  if (lighting.indirect !== undefined) number(lighting.indirect, 'Lighting indirect bounce', ...LIGHTING_LIMITS.indirect);
+  if (lighting.exposure !== undefined) number(lighting.exposure, 'Lighting exposure', ...LIGHTING_LIMITS.exposure);
+  if (lighting.sun !== undefined) {
+    object(lighting.sun, 'Lighting sun');
+    if (lighting.sun.enabled !== undefined) assert(typeof lighting.sun.enabled === 'boolean', 'Sun enabled must be true or false');
+    if (lighting.sun.shadows !== undefined) assert(typeof lighting.sun.shadows === 'boolean', 'Sun shadows must be true or false');
+    if (lighting.sun.azimuth !== undefined) number(lighting.sun.azimuth, 'Sun azimuth', -360, 360);
+    if (lighting.sun.elevation !== undefined) number(lighting.sun.elevation, 'Sun elevation', -90, 90);
+    if (lighting.sun.color !== undefined) assert(colorPattern.test(lighting.sun.color), 'Sun colour must be #rrggbb');
+    if (lighting.sun.intensity !== undefined) number(lighting.sun.intensity, 'Sun intensity', ...LIGHTING_LIMITS.intensity);
   }
 }
 
@@ -1250,7 +1318,10 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
         `Object ${entity.id} is in an unknown group`);
     }
   }
-  assert(entities.filter(entity => entity.type === 'light' && entity.light).length <= 16, 'At most 16 dynamic point lights are supported');
+  // The shader shades sixteen lights at a time, but which sixteen is decided per frame by
+  // importance (see shared/dynamic-lights.js); a map may author more than that.
+  assert(entities.filter(entity => entity.type === 'light' && entity.light).length <= MAX_AUTHORED_LIGHTS,
+    `At most ${MAX_AUTHORED_LIGHTS} dynamic lights are supported`);
   assert(entities.filter(entity => entity.physics && entity.physics.body !== 'none').length <= 256, 'At most 256 object rigid bodies are supported');
   assert(entities.filter(entity => entity.type === 'player').length === 1, 'A map must have exactly one player');
   // Scenes hold reusable objects and the events that script them; the objects keep
@@ -1415,6 +1486,7 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
   assert(postFxErrors.length === 0, postFxErrors.join('; '));
   for (const shader of project.shaders || []) unique(shader, 'Shader');
   for (const key of ['sky', 'floor']) assert(colorPattern.test(project.environment[key]), `${key} must be #rrggbb`);
+  validateLighting(project.environment.lighting);
   assetRef(project.environment.skyAsset, 'Sky panorama');
   assetRef(project.environment.weaponAsset, 'Weapon overlay');
   // A dangling track is accepted by nothing downstream — the level simply plays no music — so the

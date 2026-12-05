@@ -17,7 +17,11 @@ import { PLAYER_CYLINDER } from './gravity.js';
 import { modelOrientation, modelPoseFromOrientation } from './entity-visuals.js';
 
 /** Horizontal FOV, pitch and eye height above the camera object's position. */
-export const CAMERA_DEFAULTS = Object.freeze({ fov: 90, pitch: 0, height: 48 });
+// A camera's defaults: the three fields the editor always had, plus the ones a Camera3D exposes
+// (near/far plane, orthogonal size, projection, aspect mode, exposure, roll). `shared/camera-
+// settings.js` reads and clamps them; nothing else may invent a second set.
+export const CAMERA_DEFAULTS = Object.freeze({ fov: 90, pitch: 0, height: 48, near: 4, far: 32768,
+  size: 512, projection: 'perspective', keepAspect: 'height', exposure: 1, roll: 0 });
 
 /**
  * The kinds of object a level can hold.
@@ -84,6 +88,12 @@ export const INSTANCE_PROPERTIES = Object.freeze([
   { name: 'cameraFov', label: 'Camera field of view', kind: 'number' },
   { name: 'cameraPitch', label: 'Camera pitch (degrees)', kind: 'number' },
   { name: 'cameraHeight', label: 'Camera eye height', kind: 'number' },
+  { name: 'cameraNear', label: 'Camera near plane', kind: 'number' },
+  { name: 'cameraFar', label: 'Camera far plane', kind: 'number' },
+  { name: 'cameraSize', label: 'Camera orthogonal size', kind: 'number' },
+  { name: 'cameraExposure', label: 'Camera exposure', kind: 'number' },
+  { name: 'cameraRoll', label: 'Camera roll (degrees)', kind: 'number' },
+  { name: 'cameraProjection', label: 'Camera projection name', kind: 'text' },
 ]);
 
 const BY_NAME = new Map(INSTANCE_PROPERTIES.map(property => [property.name, property]));
@@ -187,6 +197,12 @@ function numberFor(project, state, entity, name) {
     case 'lightIntensity': return entity.light?.intensity ?? 0;
     case 'lightRadius': return entity.light?.radius ?? 0;
     case 'cameraFov': return entity.cameraFov ?? (entity.type === 'camera' ? CAMERA_DEFAULTS.fov : 0);
+    case 'cameraNear': return entity.cameraNear ?? (entity.type === 'camera' ? CAMERA_DEFAULTS.near : 0);
+    case 'cameraFar': return entity.cameraFar ?? (entity.type === 'camera' ? CAMERA_DEFAULTS.far : 0);
+    case 'cameraSize': return entity.cameraSize ?? (entity.type === 'camera' ? CAMERA_DEFAULTS.size : 0);
+    case 'cameraExposure': return entity.cameraExposure ?? (entity.type === 'camera' ? CAMERA_DEFAULTS.exposure : 1);
+    case 'cameraRoll': return entity.cameraRoll ?? 0;
+    case 'cameraProjection': return entity.cameraProjection || CAMERA_DEFAULTS.projection;
     case 'cameraPitch': return entity.cameraPitch ?? 0;
     case 'cameraHeight': return entity.cameraHeight ?? (entity.type === 'camera' ? CAMERA_DEFAULTS.height : 0);
   }
@@ -197,6 +213,7 @@ function textFor(project, state, entity, name) {
   // and `property("$self", "id")` in a missile rule returned it as a number, so a comparison
   // against the text it is declared to be never matched.
   if (['type', 'name', 'id'].includes(name)) return String(entity[name] ?? '');
+  if (name === 'cameraProjection') return entity.cameraProjection || CAMERA_DEFAULTS.projection;
   const animation = animationFor(project, state, entity);
   return name === 'animation' ? animation.name : animation.clipId;
 }

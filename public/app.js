@@ -52,6 +52,8 @@ import { createHUDEditor } from './hud-editor.js';
 import { createHUDView } from './hud-view.js';
 import { WEAPONS } from '/shared/player-state.js';
 import { createAgentWindow } from './agent.js';
+import { LIGHTING_DEFAULTS, LIGHTING_MODES, LIGHTING_LIMITS, normalizeLighting, lightingSummary } from '/shared/lighting.js';
+import { CAMERA_PROJECTIONS, CAMERA_KEEP_ASPECT, CAMERA_LIMITS, cameraSummary } from '/shared/camera-settings.js';
 import { readServiceResponse } from './service-response.js';
 import { requestWithSession } from './service-session.js';
 import { createAudioPlayer } from './audio.js';
@@ -3171,7 +3173,20 @@ function renderInspector() {
         const changeLight = (key, value) => update('light', { ...light, [key]: value });
         field(parent, 'Light color', input(light.color, 'color', value => changeLight('color', value)));
         field(parent, 'Light intensity (0-10)', input(light.intensity, 'number', value => changeLight('intensity', value)));
-        field(parent, 'Light radius', input(light.radius, 'number', value => changeLight('radius', value)));
+        field(parent, 'Light radius (falloff ends here)', input(light.radius, 'number', value => changeLight('radius', value)));
+        // A cone under 180° makes it a spotlight; the attenuation terms are the ones X-Ray uses,
+        // and the renderer derives the falloff that brings the light to zero at its radius.
+        field(parent, 'Cone (1-180°; 180 is a point light)', input(light.cone ?? 180, 'number',
+          value => changeLight('cone', Math.min(180, Math.max(1, Number(value) || 180)))));
+        const attenuation = light.attenuation || { constant: 1, linear: 0, quadratic: 1 };
+        const changeAttenuation = (key, value) => changeLight('attenuation', { ...attenuation, [key]: value });
+        field(parent, 'Attenuation constant (a0)', input(attenuation.constant ?? 1, 'number',
+          value => changeAttenuation('constant', Math.max(0, Number(value) || 0))));
+        field(parent, 'Attenuation linear (a1)', input(attenuation.linear ?? 0, 'number',
+          value => changeAttenuation('linear', Math.max(0, Number(value) || 0))));
+        field(parent, 'Attenuation quadratic (a2)', input(attenuation.quadratic ?? 1, 'number',
+          value => changeAttenuation('quadratic', Math.max(0, Number(value) || 0))));
+        parent.append(make('p', 'Lights are drawn by importance: the sixteen that change this view most are shaded, the rest fade out. Intensity is per light; a radius is where the light reaches zero.', 'muted'));
         if (!item.light) parent.append(button('Enable point light', () => update('light', light)));
       }
       if (item.type === 'camera') {
@@ -3185,8 +3200,40 @@ function renderInspector() {
           value => changeCamera('cameraPitch', Math.min(89, Math.max(-89, Number(value) || 0)))));
         field(parent, 'Eye height above the floor', input(item.cameraHeight ?? CAMERA_DEFAULTS.height, 'number',
           value => changeCamera('cameraHeight', Number(value) || 0)));
+        // The rest of a Camera3D: projection, planes, the orthogonal size, how the window's aspect
+        // is kept, the camera's own exposure and roll, and which world layers it draws.
+        parent.append(make('h2', 'Projection'));
+        field(parent, 'Projection', select(CAMERA_PROJECTIONS.map(value => [value, value === 'perspective' ? 'Perspective' : 'Orthogonal']),
+          item.cameraProjection || CAMERA_DEFAULTS.projection, value => changeCamera('cameraProjection', value)));
+        if ((item.cameraProjection || CAMERA_DEFAULTS.projection) === 'orthogonal') {
+          field(parent, 'Orthogonal size (taller axis, map units)', input(item.cameraSize ?? CAMERA_DEFAULTS.size, 'number',
+            value => changeCamera('cameraSize', Math.min(CAMERA_LIMITS.size[1], Math.max(CAMERA_LIMITS.size[0], Number(value) || CAMERA_DEFAULTS.size)))));
+        }
+        field(parent, 'Keep aspect', select(CAMERA_KEEP_ASPECT.map(value => [value, value === 'width' ? 'Width (FOV is horizontal)' : 'Height (FOV is vertical)']),
+          item.cameraKeepAspect || CAMERA_DEFAULTS.keepAspect, value => changeCamera('cameraKeepAspect', value)));
+        field(parent, 'Near plane', input(item.cameraNear ?? CAMERA_DEFAULTS.near, 'number',
+          value => changeCamera('cameraNear', Math.min(CAMERA_LIMITS.near[1], Math.max(CAMERA_LIMITS.near[0], Number(value) || CAMERA_DEFAULTS.near)))));
+        field(parent, 'Far plane', input(item.cameraFar ?? CAMERA_DEFAULTS.far, 'number',
+          value => changeCamera('cameraFar', Math.min(CAMERA_LIMITS.far[1], Math.max(CAMERA_LIMITS.far[0], Number(value) || CAMERA_DEFAULTS.far)))));
+        field(parent, 'Exposure (multiplies the project exposure)', input(item.cameraExposure ?? CAMERA_DEFAULTS.exposure, 'number',
+          value => changeCamera('cameraExposure', Math.min(CAMERA_LIMITS.exposure[1], Math.max(CAMERA_LIMITS.exposure[0], Number(value) || 1)))));
+        field(parent, 'Roll (degrees)', input(item.cameraRoll ?? CAMERA_DEFAULTS.roll, 'number',
+          value => changeCamera('cameraRoll', Math.min(180, Math.max(-180, Number(value) || 0)))));
+        const layers = worldLayers(project);
+        const cull = new Set(item.cameraCullLayers || []);
+        const cullBox = make('div');
+        for (const layer of layers) {
+          cullBox.append(checkbox(`Draw ${layer.name}`, cull.has(layer.id), value => {
+            const nextLayers = new Set(item.cameraCullLayers || []);
+            if (value) nextLayers.add(layer.id); else nextLayers.delete(layer.id);
+            changeCamera('cameraCullLayers', [...nextLayers]);
+          }));
+        }
+        cullBox.append(make('p', cull.size ? 'This camera draws only the checked world layers.' : 'No filter: this camera draws every world layer.', 'muted'));
+        parent.append(make('h2', 'Cull layers'), cullBox);
         parent.append(checkbox('Look through this camera when the level starts', Boolean(item.cameraActive),
           value => changeCamera('cameraActive', value)));
+        parent.append(make('p', cameraSummary(item), 'muted'));
         const targets = project.map.entities.filter(entity => entity.id !== item.id);
         field(parent, 'Follow', select([['', 'Nothing (fixed camera)'],
           ['$player', 'The player'],
@@ -3385,7 +3432,9 @@ function newEntityOfType(type, position, extra = {}) {
   // A camera is a point of view: it is born with the numbers the renderer needs, so a placed
   // camera films something sensible before anyone opens its properties.
   if (type === 'camera') Object.assign(entity, { name: 'Camera', cameraFov: CAMERA_DEFAULTS.fov,
-    cameraPitch: CAMERA_DEFAULTS.pitch, cameraHeight: CAMERA_DEFAULTS.height });
+    cameraPitch: CAMERA_DEFAULTS.pitch, cameraHeight: CAMERA_DEFAULTS.height,
+    cameraProjection: CAMERA_DEFAULTS.projection, cameraNear: CAMERA_DEFAULTS.near, cameraFar: CAMERA_DEFAULTS.far,
+    cameraKeepAspect: CAMERA_DEFAULTS.keepAspect, cameraExposure: CAMERA_DEFAULTS.exposure });
   return entity;
 }
 function imageAssetOptions() {
@@ -4505,8 +4554,59 @@ function assetListSignature() {
 }
 function renderEnvironment() {
   const parent = $('environment-form');
-  if (panelUnchanged('environment', JSON.stringify([project.environment, project.variables, project.arrays, project.shaders, assetListSignature()]), parent)) return;
+  if (panelUnchanged('environment', JSON.stringify([project.environment, project.worldLayers, project.variables, project.arrays, project.shaders, assetListSignature()]), parent)) return;
   parent.replaceChildren();
+  // ---- Lighting and global illumination.
+  const lighting = normalizeLighting(project.environment.lighting);
+  const setLighting = (path, value) => edit(next => {
+    const current = normalizeLighting(next.environment.lighting);
+    const assign = (target, keys, at = 0) => {
+      if (at === keys.length - 1) { target[keys[at]] = value; return; }
+      target[keys[at]] ||= {};
+      assign(target[keys[at]], keys, at + 1);
+    };
+    next.environment.lighting = current;
+    assign(next.environment.lighting, path.split('.'));
+  }, 'Lighting updated');
+  parent.append(make('h2', 'Global illumination'),
+    make('p', 'Doom lights each sector with one number, so every surface in a room is equally bright. These settings add what that model cannot express: a sky/ground fill, a bounce of each room\'s own light, and a sun with a real shadow. All of it is off until you turn it on, and the palette stays exact while it is off.', 'muted'));
+  field(parent, 'Mode', select(LIGHTING_MODES.map(value => [value, value === 'none' ? 'Sector light only'
+    : value === 'ambient' ? 'Ambient + sky fill' : 'Ambient + sky fill + bounce']),
+  lighting.mode, value => setLighting('mode', value)));
+  field(parent, 'Ambient colour', input(lighting.ambient.color, 'color', value => setLighting('ambient.color', value)));
+  field(parent, `Ambient intensity (0-${LIGHTING_LIMITS.intensity[1]})`, input(lighting.ambient.intensity, 'number',
+    value => setLighting('ambient.intensity', Math.min(LIGHTING_LIMITS.intensity[1], Math.max(0, Number(value) || 0)))));
+  field(parent, 'Sky colour (up-facing)', input(lighting.sky.color, 'color', value => setLighting('sky.color', value)));
+  field(parent, 'Ground colour (down-facing)', input(lighting.sky.ground, 'color', value => setLighting('sky.ground', value)));
+  field(parent, `Sky fill intensity (0-${LIGHTING_LIMITS.intensity[1]})`, input(lighting.sky.intensity, 'number',
+    value => setLighting('sky.intensity', Math.min(LIGHTING_LIMITS.intensity[1], Math.max(0, Number(value) || 0)))));
+  field(parent, `Indirect bounce (0-${LIGHTING_LIMITS.indirect[1]})`, input(lighting.indirect, 'number',
+    value => setLighting('indirect', Math.min(LIGHTING_LIMITS.indirect[1], Math.max(0, Number(value) || 0)))));
+  field(parent, `Exposure (${LIGHTING_LIMITS.exposure[0]}-${LIGHTING_LIMITS.exposure[1]})`, input(lighting.exposure, 'number',
+    value => setLighting('exposure', Math.min(LIGHTING_LIMITS.exposure[1], Math.max(LIGHTING_LIMITS.exposure[0], Number(value) || 1)))));
+  parent.append(make('h2', 'Sun'));
+  parent.append(checkbox('Sun light (one directional light, separate from the sky picture)', lighting.sun.enabled,
+    value => setLighting('sun.enabled', value)));
+  field(parent, 'Azimuth (0-360, same as the sky sun)', input(lighting.sun.azimuth, 'number',
+    value => setLighting('sun.azimuth', Number(value) || 0)));
+  field(parent, 'Elevation (-90 to 90)', input(lighting.sun.elevation, 'number',
+    value => setLighting('sun.elevation', Math.min(90, Math.max(-90, Number(value) || 0)))));
+  field(parent, 'Colour', input(lighting.sun.color, 'color', value => setLighting('sun.color', value)));
+  field(parent, `Intensity (0-${LIGHTING_LIMITS.intensity[1]})`, input(lighting.sun.intensity, 'number',
+    value => setLighting('sun.intensity', Math.min(LIGHTING_LIMITS.intensity[1], Math.max(0, Number(value) || 0)))));
+  parent.append(checkbox('Cast shadows (models and PBR surfaces)', Boolean(lighting.sun.shadows),
+    value => setLighting('sun.shadows', value)));
+  const skySun = project.environment.skybox?.sun;
+  parent.append(button('Match the sky picture\'s sun', () => edit(next => {
+    const lit = normalizeLighting(next.environment.lighting);
+    const picture = next.environment.skybox?.sun || {};
+    lit.sun.enabled = true;
+    lit.sun.azimuth = Number(picture.azimuth) || lit.sun.azimuth;
+    lit.sun.elevation = Number(picture.elevation) || lit.sun.elevation;
+    if (picture.color) lit.sun.color = picture.color;
+    next.environment.lighting = lit;
+  }, 'Sun aligned with the sky picture')));
+  parent.append(make('p', `Now: ${lightingSummary(lighting)}`, 'muted'));
   parent.append(make('h2', 'Renderer and GLSL effects'), make('p',
     'WebGPU is preferred when available; WebGL2 is the explicit fallback. Browsers do not expose native Vulkan. The preview reports its actual API. GLSL effects run on both backends using the portable effect function below.', 'muted'));
   field(parent, 'World shader', select([['', 'No effect'], ...(project.shaders || []).filter(shader => shader.language === 'glsl').map(shader => [shader.id, shader.name])],
