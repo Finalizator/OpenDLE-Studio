@@ -1,4 +1,4 @@
-import { max, vec2, vec3, vec4, float, mix, texture, select } from 'three/tsl';
+import { max, vec2, vec3, vec4, float, mix, texture, select, dFdx, dFdy } from 'three/tsl';
 
 /**
  * The level surface's Doom light calculation, evaluated at an arbitrary ray
@@ -69,7 +69,12 @@ export function lightShadowNode(light, position, normal = null) {
       .and(screen.y.greaterThan(0)).and(screen.y.lessThan(1))
       .and(depth.greaterThan(0)).and(depth.lessThan(1));
     const stored = texture(light.shadowMaps[index], screen).x;
-    const lit = stored.add(light.shadowBias).greaterThan(depth);
+    // Slope-scaled bias. A surface seen edge-on to the lamp changes depth enormously between one
+    // pixel and the next, so a fixed bias shadows the far side of it in a hard band — the classic
+    // grazing-angle acne, and what a vertical pillar lit from a metre away shows first. The bias
+    // grows with how fast the projected depth changes across the screen.
+    const slope = dFdx(depth).abs().max(dFdy(depth).abs());
+    const lit = stored.add(light.shadowBias).add(slope.mul(light.shadowSlope)).greaterThan(depth);
     factor = factor.mul(mix(float(1), select(lit.or(covered.not()), float(1), float(0)), enabled));
   }
   return factor;

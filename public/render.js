@@ -304,6 +304,8 @@ export async function createPreview(canvas, project, state, { editor = false, on
     };
   });
   const shadowBias = uniform(.0018);
+  // How much the bias grows with the depth slope, in depth units per depth unit across a pixel.
+  const shadowSlope = uniform(3);
   // World units the shadow test moves along the surface normal, so a wall with no thickness blocks
   // the lamp behind it without shadowing its own front face.
   const shadowOffset = uniform(1);
@@ -314,7 +316,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
     position: uniform(position), color: uniform(lightColors[index]),
     shape: uniform(lightShapes[index]), cone: uniform(lightCones[index]), edge: uniform(lightEdges[index]),
     shadows: lightShadowEnable[index], shadowMatrices: shadowMaps.map(map => map.matrix),
-    shadowMaps: shadowMaps.map(map => map.depth), shadowBias, shadowOffset,
+    shadowMaps: shadowMaps.map(map => map.depth), shadowBias, shadowOffset, shadowSlope,
   }));
   // Two maps at most (X-Ray's own budget is a small list), shared by all sixteen slots: a slot knows
   // which maps are its own through `light.shadows` and `light.shadowMatrices`.
