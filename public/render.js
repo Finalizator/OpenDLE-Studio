@@ -3264,7 +3264,10 @@ export async function createPreview(canvas, project, state, { editor = false, on
         // A map is assigned here and switched on by the pass once it has actually drawn: a failed
         // pass would leave surfaces reading an empty depth texture, and the lamp would vanish
         // instead of merely losing its shadows.
-        if (isSpot && light.settings.shadows && mapSlot < shadowMaps.length) {
+        // Above 85 degrees of half-angle the map's frustum would be wider than a perspective
+        // projection can cover, so such a lamp — nearly a point light — casts no shadows rather
+        // than casting a hard-edged disc where its map stops.
+        if (isSpot && light.settings.cone <= 85 && light.settings.shadows && mapSlot < shadowMaps.length) {
           const map = shadowMaps[mapSlot++];
           map.caster = { slot: index, settings: light.settings,
             position: light.position, direction: light.direction };

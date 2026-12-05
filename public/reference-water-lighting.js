@@ -38,8 +38,10 @@ export function lightAttenuationNode(light, position) {
  * behind it. The same test here, for every map a light owns (`light.shadows` says which maps are
  * this light's, so one shared texture per lamp serves all sixteen slots).
  *
- * A fragment outside a map's frustum is treated as lit: a bezel that does not cover it cannot have
- * occluded it, and treating "outside" as shadowed would blacken the rim of every beam.
+ * A fragment outside a map's frustum is treated as shadowed. The map always covers the lamp's whole
+ * cone (a cone wider than 85 degrees — never a spot worth shadowing — gets no map at all), so
+ * anything outside it was not covered by the map and shadowed is the answer that cannot leak light
+ * through a wall. Treating it as lit left a bright rim where the map's frustum ended.
  */
 export function lightShadowNode(light, position, normal = null) {
   if (!light.shadows?.length) return float(1);
@@ -63,7 +65,7 @@ export function lightShadowNode(light, position, normal = null) {
       .and(screen.y.greaterThan(0)).and(screen.y.lessThan(1));
     const stored = texture(light.shadowMaps[index], screen).x;
     const lit = stored.add(light.shadowBias).greaterThan(depth);
-    factor = factor.mul(mix(float(1), select(lit.or(inside.not()), float(1), float(0)), enabled));
+    factor = factor.mul(mix(float(1), select(lit.and(inside), float(1), float(0)), enabled));
   }
   return factor;
 }

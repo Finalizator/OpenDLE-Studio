@@ -39,7 +39,7 @@ export async function run({ page }) {
     project.map.entities = (project.map.entities || []).filter(entity => entity.id !== 'probe_lamp');
     project.map.entities.push({ id: 'probe_lamp', name: 'Probe lamp', type: 'light',
       x: 396, y: 0, z: 16, angle: 180,
-      light: { color: '#ffffff', intensity: 3, radius: 1536, cone: 110, shadows: ${shadows},
+      light: { color: '#ffffff', intensity: 3, radius: 1536, cone: 80, shadows: ${shadows},
         attenuation: { constant: 1, linear: 0, quadratic: 1 } } });
     window.__opendle.setProject(project);
     return true;
@@ -67,7 +67,7 @@ export async function run({ page }) {
 
   const blocked = await playOnce(true);
   const map = blocked.info.spotShadows[0];
-  check('the lamp owns a spot shadow map', map.slot !== null && map.cone === 110, blocked.info.spotShadows);
+  check('the lamp owns a spot shadow map', map.slot !== null && map.cone === 80, blocked.info.spotShadows);
   check('the map is drawn against the level’s own geometry',
     blocked.info.spotShadowOccluders >= 2, blocked.info.spotShadowOccluders);
   check('the depth pass reports no error', !blocked.info.spotShadowError, blocked.info.spotShadowError);
