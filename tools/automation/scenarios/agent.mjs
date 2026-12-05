@@ -146,7 +146,10 @@ export async function run({ page }) {
         next.title = 'Agent made this';
         return new Response(JSON.stringify({ reply: 'Renamed the project.',
           tools: [{ name: 'project_set_title', ok: true, changed: true, detail: '' }],
-          changed: true, project: next, revision }), { status: 200, headers: { 'content-type': 'application/json' } });
+          changed: true, project: next, revision,
+          usage: { requests: 1, promptTokens: 9350, completionTokens: 42, cachedPromptTokens: 9000, sentChars: 52100 },
+          budget: { systemChars: 17031, toolSchemaChars: 32220, contextChars: 610, tools: 52 } }),
+          { status: 200, headers: { 'content-type': 'application/json' } });
       }
       return real(url, options);
     };
@@ -165,6 +168,8 @@ export async function run({ page }) {
     applied.user === 'Rename the project' && applied.reply === 'Renamed the project.' && applied.chip === 'project_set_title', applied);
   check('the turn is applied to the open document', applied.title === 'Agent made this', applied);
   check('the change bar names the tool', /1 change: project_set_title/.test(applied.bar || ''), applied.bar);
+  const cost = await text('.agent-cost');
+  check('the turn reports what it really cost', /1 request · 9\.3k prompt \(9\.0k cached\) · 42 completion · context 610 chars/.test(cost || ''), cost);
   check('the composer is usable again', applied.state === 'idle', applied);
 
   await page.evaluate(`document.querySelector('.agent-window .agent-undo').click()`);

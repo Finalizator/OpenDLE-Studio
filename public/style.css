@@ -1056,3 +1056,4 @@ dialog.shader-look .shader-look-close { background: var(--raised); border-color:
 .agent-settings-status { margin: 0; font-size: 9.5px; color: var(--muted); }
 .agent-settings-status.error { color: #ffc9c9; }
 .agent-settings-note { margin: 0; font-size: 9px; color: var(--muted); }
+.agent-cost { font-size: 9px; color: var(--muted); font-variant-numeric: tabular-nums; }

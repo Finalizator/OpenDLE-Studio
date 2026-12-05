@@ -6368,6 +6368,39 @@ describe the engine differently. `server/agent.js` holds the loop: one provider
 deadline, a ten-round tool limit, and a tool failure returned to the model instead
 of ending the turn.
 
+### What a chat turn costs
+
+A turn does **not** send the project. `agentContext` reduces it to counts, sheet and
+level names — under 1,000 characters for the imported Doom II campaign on this
+machine, whose document is 1.7 MB (about 470k tokens if sent whole; it also used to
+trip the old 500k-character guard, so the chat refused to start).
+
+| Part of a request | Size | Notes |
+| --- | --- | --- |
+| System prompt + chat directive | ~17,000 chars (~4.7k tokens) | Identical every turn; DeepSeek caches the prefix. |
+| Tool schemas (52 tools) | ~32,000 chars (~9k tokens) | Also a cached prefix. |
+| Project context | < 1,000 chars | Counts and names, never geometry or asset bytes. |
+| Earlier exchanges | capped at 24 messages | Text only. |
+
+The chat is also not offered `project_get` or `project_replace`
+(`AGENT_EXCLUDED_TOOLS`): the point is to change records, not to ferry the document
+through the model. Instead it reads with paged tools, which MCP clients get too:
+
+| Tool | Returns |
+| --- | --- |
+| `project_overview` | Counts by type, sheets, layers, HUD and campaign summary |
+| `map_query` | One page (≤50) of entity/wall/sector/brush/path records, compact fields |
+| `events_query` | One page of rules as condition/action *types* |
+| `events_get` | One rule in full, ready to edit |
+| `assets_query` | One page of asset metadata without the embedded bytes |
+| `hud_query` | HUD canvas, fonts, animations and element list |
+| `events_catalogue` | Condition/action types with field names and kinds |
+
+`events_add_rule`'s description used to carry the whole command catalogue (13,700
+characters on every request); it now points at `events_catalogue`. Every turn reports
+`usage` (provider `prompt_tokens`, `completion_tokens`, cache hits, characters sent)
+and `budget`, which the Agent window prints under the answer.
+
 The **⚙ Settings** button in the window's header — and the *Set up DeepSeek* action on the
 first-run notice — sets the provider for every AI path, without editing `.env` or restarting:
 

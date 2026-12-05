@@ -65,6 +65,27 @@ export const toolDefinitions = [
   { name: 'ramp_set_profile', description: 'Edit an existing standalone or path ramp cross-section without moving/rebinding it. single/ridge presets support topWidth, footWidth, baseThickness (below spine; defaults to 8 with a foot), edgeStyle/edgeSize for the top, toeStyle/toeSize for slope-to-flat transitions and roundSegments 1..16. profile custom uses 3..32 vertices [{x,z,style?,size?}] in map units, either winding, implicit closure. Vertex styles sharp/bevel/round; size is distance trimmed along adjacent edges. Concave outlines allowed, crossings/collapsed edges/overlapping corner trims rejected transactionally. This changes real mesh faces and collision.', shape: {
     id: z.string().min(1).max(80), ...rampProfileShape,
   } },
+  // Reading is paged and compact: a campaign is megabytes, and an assistant that asks for one
+  // record should not be handed the whole map. `project_get` stays for a deliberate full read.
+  { name: 'project_overview', description: 'Structure and sizes of the active project: title, format, per-type object and event counts, assets by kind, event sheets, world layers, HUD and campaign levels. Start here, then map_query / events_query / assets_query for the records you need.', shape: {} },
+  { name: 'map_query', description: 'Page through map records with compact fields and no geometry. kind entity|wall|sector|brush|path; optional type, id, search (case-insensitive name/id text), sectorId, tag, limit (1-50, default 25) and offset. Returns {records, total, offset}, so a large map is read in pages instead of whole.', shape: {
+    kind: z.enum(['entity', 'wall', 'sector', 'brush', 'path']),
+    type: z.string().max(40).optional(), id: z.string().max(80).optional(), search: z.string().max(80).optional(),
+    sectorId: z.string().max(80).optional(), tag: z.number().int().min(0).max(65535).optional(),
+    limit: z.number().int().min(1).max(50).default(25), offset: z.number().int().min(0).default(0) } },
+  { name: 'events_query', description: 'Page through visual rules with their condition and action types only (no parameter detail beyond the type list). Filter by ownerId, sheetId, groupId or text, then read one rule with events_get before editing it. Returns {records, total, offset}.', shape: {
+    ownerId: z.string().max(80).optional(), sheetId: z.string().max(80).optional(), groupId: z.string().max(80).optional(),
+    search: z.string().max(80).optional(),
+    limit: z.number().int().min(1).max(50).default(25), offset: z.number().int().min(0).default(0) } },
+  { name: 'events_get', description: 'Read one visual rule in full by id, including its parameter records, so an edit can be made precisely.', shape: { id: z.string().max(80) } },
+  { name: 'events_catalogue', description: 'Search the engine condition/action catalogue: type, label, whether it targets an object, and field names with their kinds. Use it before writing a rule instead of guessing command shapes.', shape: {
+    search: z.string().max(60).optional(), kind: z.enum(['condition', 'action']).optional(),
+    limit: z.number().int().min(1).max(60).default(20) } },
+  { name: 'assets_query', description: 'Page through asset metadata (kind, name, format, dimensions, ids) without the embedded bytes. Filter by kind or text; used to find the ids a visual edit needs.', shape: {
+    kind: z.enum(['image', 'sound', 'music', 'video', 'font', 'model', 'scene', 'all']).default('all'),
+    search: z.string().max(80).optional(),
+    limit: z.number().int().min(1).max(60).default(30), offset: z.number().int().min(0).default(0) } },
+  { name: 'hud_query', description: 'Read the HUD structure: canvas size, scale mode, fonts, animations and elements (id, type, name, binding, parent, anchors) without style or sprite detail.', shape: {} },
   { name: 'project_get', description: 'Read the complete active OpenDLE project.', shape: {} },
   { name: 'game_level_select', description: 'Select an imported game level for editing by its ID. Preserves the current level edits, shared assets and every other level. Read project_get.game.levels first. Does not run or reset gameplay.', shape: { levelId: z.string().min(1).max(80) } },
   { name: 'game_level_set_routes', description: 'Edit campaign entry or a level normal/secret exit destination. null ends the campaign. References must exist. Does not alter maps or visual scripts.', shape: {
@@ -176,37 +197,137 @@ export const toolDefinitions = [
     + 'An addon command is used in events_add_rule exactly like an engine command, with its declared fields. '
     + 'A switched-off addon keeps its commands in the catalogue of the project but its actions do nothing at runtime.', shape: {} },
 ];
+// The full condition/action catalogue is a query, not a description: repeating it in every tool
+// payload cost about 14,000 characters per request, while a chat that authors one rule only needs
+// the handful of commands it is about to use.
+export const COMMAND_TYPES = [...ENGINE_CONDITIONS.map(command => ({ ...command, kind: 'condition' })),
+  ...ENGINE_ACTIONS.map(command => ({ ...command, kind: 'action' }))];
+
 toolDefinitions.find(tool => tool.name === 'events_add_rule').description +=
-  ' Values in numeric/free-text event fields can be expressions: {expr:"clamp(local(\\"speed\\") * dt, 0, 20)"}. No JavaScript. Functions global("name"), local("name") (owner/$self), object("id","name"), property("id","x|y|z|angle|health|name|type|animation|..."), count("type"), player("health"), time,dt,pi. An id may be an instance id or an object type: a type reads the instances the current rule picked (shared/instance-properties.js lists every property). Math abs/min/max/clamp/lerp/floor/ceil/round/sqrt/pow/sin/cos/tan/atan2/random; text str/number/concat/upper/lower/trim/len/left/right/mid/replace/contains/find. Operators +,-,*,/,%,^,& (text concatenate),==,!=,<,<=,>,>=,&&,||,!,?:. Radians, zero-based text indexes. Resource IDs, variable names and enum choices remain literal. setObjectVariable/addObjectVariable/objectVariableCompare target entity.variables. expressionCompare compares scalar left/right. ' +
-  ' Additional commands (fields in parentheses): ' +
-  [...ENGINE_CONDITIONS, ...ENGINE_ACTIONS].map(command =>
-    `${command.type}(${[...command.fields.map(field => field.name), ...(command.target ? ['entityId'] : []), ...(command.wall ? ['wallId'] : []), ...(command.sector ? ['sectorId'] : []), ...(command.spriteClip ? ['clipId'] : []), ...(command.variable ? ['variable'] : []), ...(command.group ? ['groupId'] : []), ...(command.hudElement ? ['elementId'] : []), ...(command.hudAnimation ? ['animationId'] : [])].join(',')})`).join('; ') +
-  '. keyHeld accepts keyboard codes and Mouse0/Mouse2. Comparisons use <,<=,=,!=,>=,>. Player stats: health,armor,armorDivisor,bullets. ' +
-  'Input actions need playerControl:"events" and a beforePhysics sheet. forEachType runs per matching live object; $self is each object. ' +
-  'Timers are owner-scoped; seconds are simulation time. Hitscan is a prototype ray primitive, not a complete Doom weapon implementation.';
-toolDefinitions.find(tool => tool.name === 'events_add_rule').description +=
-  ' World: wallActivated uses player use (Space/E within64 units), line crossing or hitscan impact; moveSector changes floorHeight/ceilingHeight with height/speed/wait/returnMode:stay|return|cycle, synchronized to live render and collision. ' +
-  'Sprites: project.spriteClips contains {id,name,frames:[existing image IDs],seconds,loop}. entity.spriteStates maps stand/walk/attack/pain/death to clip IDs. setSpriteState and playWeaponClip are editable actions. ' +
-  'Enemy defaults separate decision/wind-up/fire with owner-scoped attack, attackPose and attackWindup timers. timerExists checks presence even after expiry; clearTimer consumes pending attacks. enemyAttackChance uses a Doom distance-based random decision and should be gated by a decision timer, not evaluated every frame. enemySeesPlayer optional fov applies only while unalerted. enemyHitscan optional spread/pellets traces triangular horizontal scatter and independent damage; omitted fields preserve zero spread/one pellet. ' +
-  'playerReachesEntity uses horizontal axis overlap (distance, default36), vertical item origin limits (height above feet, default56; below feet, default8) and rejects blocking geometry; imported pickup rules use this rather than nearEntity. ' +
-  'launchProjectile/enemyProjectile optionally reference clipId and impactClipId. Missing sprite clips use primitive projectile visuals. enemyAlert tests the owner-scoped alert timer; entityDamaged observes health loss. ' +
-  ' Sub-events use parentId and must share the parent sheet/group/owner, and a for-each rule may nest under a plain rule (it iterates what that rule picked). Picking follows GDevelop: a pick condition narrows the rule and sub-events inherit it; an empty pick stops the rule instead of meaning every instance; a spawned instance becomes the pick. The tool inserts children after the parent branch. ' +
-  'Parent actions execute before children, which only run after a match, inheriting that owner. conditionMode defaults and; or accepts any condition. ' +
-  'Non-trigger conditions support inverted:true. Empty actions are allowed for filtering parents. Collapse has no runtime effect.';
-toolDefinitions.find(tool => tool.name === 'events_add_rule').description +=
-  ` Inventory: weapons=${WEAPONS.join('|')}; keys=${KEYS.join('|')}; ammo=${AMMO_TYPES.join('|')}; player stats=${PLAYER_STATS.join('|')}. ` +
-  'setWeaponOwned/selectWeapon/setKeyOwned/addAmmo/giveBackpack are low-level inventory actions. selectWeapon requires ownership; remove an owned current weapon only after selecting another. ' +
-  'damagePlayer accepts optional direction:front|left|right|self. playerFeedback signals: damage (last health loss for one second), damageDirection (-1 left,0 front/self/none,1 right), attackTime (continuous primary-fire hold), weaponPickup (new weapon within two seconds). ' +
-  'setPlayerFace chooses idle|hurt|left|right|ouch|grin|rampage|god|dead; playerFace tests it. WAD HUD rules choose expression priority and pain bands explicitly. entityDoomType compares a non-player object doomType; inherited $self works in per-instance pickup sub-events.';
-toolDefinitions.find(tool => tool.name === 'hud_set_layout').description +=
-  ' Optional layout reserveBottom (design pixels) reserves game/weapon viewport space while visible; pixelated:true uses nearest-neighbor images. ' +
-  'Elements may have maxLength (1..32, keep last characters), visibilityBinding and visibilityInverted. Bars support fillDirection:right|left|up|down; fillAssetId supplies a clipped foreground image instead of a solid color, while assetId retains its background-image role. Bindings also accept all player stat names, ammo (selected weapon ammo, empty for melee), backpack, weapon:NAME, key:NAME, slot:2..7 (numeric ownership). WAD imports install editable classic status-bar images/fonts/face rules, or partially translate a selected custom SBARINFO into elements and visual rules with original hud.sources. Preserve sources and generated rule references when editing. SBARINFO and MENUDEF include resources are retained; unsupported commands are diagnosed, not executed. No commercial art is bundled.';
-toolDefinitions.find(tool => tool.name === 'hud_set_layout').description +=
-  ' Bitmap fonts optionally have widths (one source-pixel advance per character) and spaceWidth. imageRepeat:repeat-x tiles artwork at its source dimensions. Menu elements use a centered parent canvas; preserve parentId and the separate letterbox. Do not add engine-only resolution/FOV/brightness/fullscreen/reset controls to imported game screens: these belong in editor Engine tweaks or the preview toolbar.';
-toolDefinitions.find(tool => tool.name === 'hud_set_layout').description +=
-  ' FON2 imports preserve proportional glyph advances, kerning, transparency and source palette; named color-range translations and scripted fonts remain unsupported. Optional element booleans: statusbar (hide at viewSize 11), menuSelectable (false excludes auxiliary hit targets from Up/Down), menuSelector (native cursor artwork). hudFocused(elementId) observes current mouse/keyboard menu selection. Animations optionally use phase:game|interface; game is the default, interface continues on paused/title screens. Classic menu lowDetail halves horizontal world resolution; viewSize is an integer 3..11. Imported selectors and their visual rules remain editable.';
-toolDefinitions.find(tool => tool.name === 'events_add_rule').description +=
-  ' setting("volume") and other typed setting expressions read live user settings. setGameScreen("return") follows the actual menu navigation history; use it instead of hard-coded back destinations for imported submenus.';
+  ' Call events_catalogue with a keyword ("sector", "hud", "player"…) to read the exact condition/action '
+  + 'types and their fields before writing a rule. Expression values work in numeric and free-text fields. '
+  + 'conditionMode is and|or; non-trigger conditions accept inverted:true; empty actions filter a parent. '
+  + `Sub-events use parentId and must share the parent sheet, group and owner; a for-each rule may nest under a plain rule. Picking follows GDevelop: a pick condition narrows the rule, sub-events inherit it, an empty pick stops the rule, a spawned instance joins the pick. Inventory: weapons=${WEAPONS.join('|')}; keys=${KEYS.join('|')}; ammo=${AMMO_TYPES.join('|')}; player stats=${PLAYER_STATS.join('|')}.`;
+
+
+/** Sizes and structure, so a caller knows what exists before asking for records. */
+function projectOverview(project) {
+  const entities = project.map?.entities || [];
+  const byType = {};
+  for (const entity of entities) byType[entity.type] = (byType[entity.type] || 0) + 1;
+  const assetsByKind = {};
+  for (const asset of project.assets || []) assetsByKind[asset.kind] = (assetsByKind[asset.kind] || 0) + 1;
+  return {
+    title: project.title, format: project.format, version: project.version,
+    counts: {
+      entities: entities.length, entitiesByType: byType,
+      walls: (project.map?.walls || []).length, sectors: (project.map?.sectors || []).length,
+      vertices: (project.map?.vertices || []).length, brushes: (project.map?.brushes || []).length,
+      paths: (project.paths || []).length, events: (project.events || []).length,
+      assets: (project.assets || []).length, assetsByKind,
+      spriteClips: (project.spriteClips || []).length, actors: (project.actors || []).length,
+      hudElements: (project.hud?.elements || []).length, scenes: (project.scenes || []).length,
+    },
+    eventSheets: (project.eventSheets || []).map(sheet => ({ id: sheet.id, name: sheet.name, section: sheet.section,
+      phase: sheet.phase, enabled: sheet.enabled !== false,
+      rules: (project.events || []).filter(event => event.sheetId === sheet.id).length })),
+    worldLayers: (project.worldLayers || []).map(layer => ({ id: layer.id, name: layer.name })),
+    hud: project.hud ? { width: project.hud.width, height: project.hud.height, scaleMode: project.hud.scaleMode,
+      screens: (project.hud.screens || []).map(screen => screen.id), elements: (project.hud.elements || []).length } : null,
+    campaign: project.game ? { entry: project.game.entry, active: project.game.active,
+      levels: (project.game.levels || []).map(level => ({ id: level.id, name: level.name, next: level.next ?? null })) } : null,
+    note: 'Use map_query, events_query, assets_query or hud_query for records; project_get reads everything and is rarely needed.',
+  };
+}
+
+const entityRecord = entity => ({ id: entity.id, name: entity.name, type: entity.type, x: entity.x, y: entity.y,
+  z: entity.z ?? entity.elevation ?? null, angle: entity.angle,
+  ...(entity.worldLayerId ? { worldLayerId: entity.worldLayerId } : {}),
+  ...(entity.doomType ? { doomType: entity.doomType } : {}),
+  ...(entity.spriteAsset ? { spriteAsset: entity.spriteAsset } : {}),
+  ...(entity.modelAsset ? { modelAsset: entity.modelAsset } : {}),
+  ...(entity.groupId ? { groupId: entity.groupId } : {}) });
+const wallRecord = wall => ({ id: wall.id, a: wall.a, b: wall.b, color: wall.color, height: wall.height,
+  solid: wall.solid !== false, oneSided: !wall.left?.sectorId || !wall.right?.sectorId,
+  sectors: [wall.right?.sectorId, wall.left?.sectorId].filter(Boolean),
+  ...(wall.special ? { special: wall.special, tag: wall.tag || 0 } : {}),
+  openings: (wall.openings || []).length });
+const sectorRecord = sector => ({ id: sector.id, floorHeight: sector.floorHeight, ceilingHeight: sector.ceilingHeight,
+  light: sector.light, sky: Boolean(sector.sky),
+  ...(sector.tag ? { tag: sector.tag } : {}), ...(sector.surfaceMaterial ? { material: sector.surfaceMaterial } : {}) });
+const brushRecord = brush => ({ id: brush.id, faces: (brush.faces || []).length,
+  vertices: (brush.vertices || []).length, ...(brush.layerId ? { layerId: brush.layerId } : {}),
+  ...(brush.solid === false ? { solid: false } : {}), ...(brush.mesh ? { editableMesh: true } : {}) });
+const pathRecord = path => ({ id: path.id, name: path.name, closed: Boolean(path.closed),
+  points: (path.points || []).map(point => ({ id: point.id, x: point.x, y: point.y, z: point.z })) });
+const compactAsset = asset => ({ id: asset.id, name: asset.name, kind: asset.kind, format: asset.format,
+  ...(asset.width ? { width: asset.width, height: asset.height } : {}),
+  ...(asset.meshes !== undefined ? { meshes: asset.meshes, skins: asset.skins, animations: (asset.animations || []).length } : {}) });
+const matchText = (search, ...values) => !search || values.some(value =>
+  typeof value === 'string' && value.toLowerCase().includes(search.toLowerCase()));
+
+/** One page of map records: compact fields only, never the geometry. */
+function queryMap(project, input) {
+  const search = input.search || '';
+  const match = (item, type, record) => (!input.id || item.id === input.id)
+    && (!input.type || type === input.type)
+    && matchText(search, item.name, item.id, record.id)
+    && (!input.sectorId || (item.right?.sectorId === input.sectorId || item.left?.sectorId === input.sectorId))
+    && (input.tag === undefined || item.tag === input.tag);
+  let records = [];
+  switch (input.kind) {
+    case 'entity':
+      records = (project.map?.entities || []).filter(item => match(item, item.type, entityRecord(item)))
+        .map(entityRecord);
+      break;
+    case 'wall':
+      records = (project.map?.walls || []).filter(item => match(item, 'wall', wallRecord(item))).map(wallRecord);
+      break;
+    case 'sector':
+      records = (project.map?.sectors || []).filter(item => match(item, 'sector', sectorRecord(item))
+        && (!input.id || item.id === input.id)).map(sectorRecord);
+      break;
+    case 'brush':
+      records = (project.map?.brushes || []).filter(item => match(item, 'brush', brushRecord(item))).map(brushRecord);
+      break;
+    case 'path':
+      records = (project.paths || []).filter(item => match(item, 'path', pathRecord(item))).map(pathRecord);
+      break;
+  }
+  return { records: records.slice(input.offset, input.offset + input.limit), total: records.length, offset: input.offset };
+}
+
+const commandTypes = event => {
+  const commands = [event.condition, ...(event.conditions || []), ...(event.actions || [])].filter(Boolean);
+  return commands.map(command => command.type).filter(Boolean);
+};
+
+/** One page of rules, as types rather than parameters: the detail is one events_get away. */
+function queryEvents(project, input) {
+  const records = (project.events || []).filter(event =>
+    (!input.ownerId || event.ownerId === input.ownerId)
+    && (!input.sheetId || event.sheetId === input.sheetId)
+    && (!input.groupId || event.groupId === input.groupId)
+    && matchText(input.search || '', event.name, event.id, ...commandTypes(event)))
+    .map(event => ({ id: event.id, name: event.name, ownerId: event.ownerId ?? null,
+      sheetId: event.sheetId ?? null, groupId: event.groupId ?? null,
+      enabled: event.enabled !== false, once: Boolean(event.once),
+      conditionMode: event.conditionMode || 'and', forEachType: event.forEachType ?? null,
+      commands: commandTypes(event) }));
+  return { records: records.slice(input.offset, input.offset + input.limit), total: records.length, offset: input.offset };
+}
+
+function hudSummary(hud) {
+  if (!hud) return { installed: false };
+  return { installed: true, width: hud.width, height: hud.height, scaleMode: hud.scaleMode,
+    screens: (hud.screens || []).map(screen => ({ id: screen.id, name: screen.name })),
+    fonts: (hud.fonts || []).map(font => ({ id: font.id, name: font.name, type: font.type })),
+    animations: (hud.animations || []).map(animation => ({ id: animation.id, name: animation.name,
+      tracks: (animation.tracks || []).length })),
+    elements: (hud.elements || []).map(element => ({ id: element.id, type: element.type, name: element.name,
+      ...(element.parentId ? { parentId: element.parentId } : {}), ...(element.binding ? { binding: element.binding } : {}),
+      ...(element.text ? { text: element.text } : {}), ...(element.screenId ? { screenId: element.screenId } : {}) })) };
+}
 
 export function applyTool(project, name, args, context = {}) {
   const definition = toolDefinitions.find(tool => tool.name === name);
@@ -214,6 +335,34 @@ export function applyTool(project, name, args, context = {}) {
   const input = z.object(definition.shape).strict().parse(args);
   let next = structuredClone(project), report = null;
   switch (name) {
+    case 'project_overview': return { report: projectOverview(next), changed: false };
+    case 'map_query': return { report: queryMap(next, input), changed: false };
+    case 'events_query': return { report: queryEvents(next, input), changed: false };
+    case 'events_get': {
+      const event = (next.events || []).find(candidate => candidate.id === input.id);
+      if (!event) throw new Error(`Unknown event: ${input.id}`);
+      return { report: { event }, changed: false };
+    }
+    case 'events_catalogue': {
+      const search = (input.search || '').toLowerCase();
+      const matches = COMMAND_TYPES
+        .filter(command => !input.kind || command.kind === input.kind)
+        .filter(command => !search || command.type.toLowerCase().includes(search) || command.label.toLowerCase().includes(search)
+          || command.fields.some(field => field.name.toLowerCase().includes(search)))
+        .slice(0, input.limit)
+        .map(command => ({ type: command.type, kind: command.kind, label: command.label,
+          target: Boolean(command.target), fields: command.fields.map(field => ({ name: field.name, kind: field.kind,
+            ...(field.min !== undefined ? { min: field.min } : {}), ...(field.max !== undefined ? { max: field.max } : {}),
+            ...(field.hint ? { hint: field.hint } : {}) })) }));
+      return { report: { commands: matches, total: COMMAND_TYPES.length }, changed: false };
+    }
+    case 'assets_query': {
+      const assets = (next.assets || []).filter(asset => input.kind === 'all' || asset.kind === input.kind)
+        .filter(asset => !input.search || asset.name.toLowerCase().includes(input.search.toLowerCase()));
+      return { report: { records: assets.slice(input.offset, input.offset + input.limit).map(compactAsset),
+        total: assets.length, offset: input.offset }, changed: false };
+    }
+    case 'hud_query': return { report: hudSummary(next.hud), changed: false };
     case 'project_get': return { project: next, changed: false };
     case 'addons_list': return { changed: false, addons: (next.addons || []).map(addon => ({
       id: addon.id, name: addon.name, version: addon.version, enabled: addon.enabled !== false,

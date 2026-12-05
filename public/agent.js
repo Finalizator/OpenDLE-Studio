@@ -11,8 +11,9 @@ const CSS_CLASS = 'agent-window';
 const MAX_MESSAGE = 8000;
 /**
  * A document up to this size travels with the message, so the chat works on unsaved edits instead
- * of demanding a save first. A big campaign is not stringified at all: its asset bytes decide that
- * up front, and the studio's own save/revision rule takes over.
+ * of demanding a save first. It is not what the model sees — the server turns it into a few
+ * kilobytes of counts and names, and the chat reads records with paged tools — but it is the
+ * document every tool runs against. A campaign too large to send falls back to the saved project.
  */
 const MAX_UPLOAD = 8000000;
 
@@ -60,6 +61,23 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
     return append(row);
   };
 
+  /** What the turn cost, from the provider's own counts rather than an estimate. */
+  const costLine = (usage, budget) => {
+    if (!usage) return null;
+    const round = value => value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value);
+    const cached = usage.cachedPromptTokens ? ` (${round(usage.cachedPromptTokens)} cached)` : '';
+    const parts = [
+      `${usage.requests} request${usage.requests === 1 ? '' : 's'}`,
+      `${round(usage.promptTokens)} prompt${cached}`,
+      `${round(usage.completionTokens)} completion`,
+      `context ${round(budget?.contextChars ?? 0)} chars`,
+    ];
+    const row = node('div', 'agent-cost', parts.join(' · '));
+    row.title = `Sent ${usage.sentChars.toLocaleString()} characters including ${budget?.tools ?? 0} tool schemas; `
+      + 'the project itself is never sent — the engine tools read it.';
+    return append(row);
+  };
+
   /** The changes a turn made are already in the document; this is the way back out of them. */
   const changeBar = (changed, label) => {
     const row = node('div', 'agent-changes');
@@ -89,11 +107,9 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
   const describeError = error => error?.message || String(error);
 
   /**
-   * What to send for this message.
-   *
-   * The open document is the subject of the conversation, so it travels with the message whenever
-   * it can; otherwise the saved project is used and must be up to date. Asset sources are most of a
-   * campaign's bytes, so they decide before anything is serialized.
+   * What to send for this message: the document the tools should run against, or nothing when it is
+   * too large to send and the saved project must be used instead. The model never receives it — the
+   * server reduces it to a compact context — so upload size is a transport question, not a token one.
    */
   const turnBody = async prompt => {
     const doc = currentDocument();
@@ -123,6 +139,7 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
       });
       bubble('assistant', result.reply || '(no reply)');
       chipRow(result.tools);
+      costLine(result.usage, result.budget);
       if (result.changed && result.project) {
         if (editVersion() !== before) {
           notice('You edited the project while the Agent was working, so its changes were not applied. Ask again to build on the current document.', 'error');
@@ -357,7 +374,8 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
     const line = info.configured
       ? `DeepSeek is configured (${info.model}). Ask for a change and it is applied as one undoable step.`
       : 'No DeepSeek key yet. Set one up in this window — no .env edit or restart.';
-    const row = notice(`${line} The same ${info.tools.length} tools are published over MCP, so Copilot can drive this studio too.`, 'info');
+    const reading = 'It reads the project in pages with the engine tools instead of sending the document.';
+    const row = notice(`${line} ${reading} All ${info.tools.length} tools are also published over MCP, so Copilot can drive this studio.`, 'info');
     if (!info.configured) {
       const setup = node('button', 'primary agent-setup', 'Set up DeepSeek');
       setup.type = 'button';

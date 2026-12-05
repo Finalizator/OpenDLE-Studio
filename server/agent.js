@@ -1,10 +1,16 @@
 /**
  * The Agent chat: one conversation that can use every engine tool.
  *
- * It runs the same `applyTool` operations the MCP endpoint publishes and DeepSeek proposes, against
- * a copy of the project, so anything the editor can do to a document the chat can do too — and the
- * document stays untouched until a turn finishes. A turn returns the edited copy; the studio applies
- * it as one undoable change, so the conversation can be rewound without losing the work around it.
+ * It runs the same `applyTool` operations the MCP endpoint publishes against a copy of the
+ * project, so anything the editor can do to a document the chat can do too — and the document
+ * stays untouched until a turn finishes. A turn returns the edited copy; the studio applies it as
+ * one undoable change, so the conversation can be rewound without losing the work around it.
+ *
+ * Only a compact description of the project travels with a message. A campaign is megabytes of
+ * geometry and rules, and sending it would cost a context window per turn for facts the model
+ * usually does not need: it asks for the records it wants with `project_overview`, `map_query`,
+ * `events_query` and their neighbours, and edits with the targeted tools. Reading and rewriting
+ * the whole document is what the paged tools exist to avoid.
  */
 
 import { assistantSystemPrompt } from './deepseek.js';
@@ -14,34 +20,75 @@ import { applyTool, jsonSchemaForTool, toolDefinitions } from './tools.js';
 export const AGENT_ROUND_LIMIT = 10;
 /** A whole turn shares one deadline, like the reviewed proposal flow. */
 export const AGENT_TURN_TIMEOUT_MS = 120000;
-/** Earlier exchanges are carried as text, so a long chat cannot crowd out the project. */
+/** Earlier exchanges are carried as text, so a long chat cannot crowd out the context. */
 export const AGENT_HISTORY_MESSAGES = 24;
 export const MAX_AGENT_PROMPT = 8000;
+/** The whole document is these tools' job; a chat edits records, it does not ferry projects. */
+export const AGENT_EXCLUDED_TOOLS = ['project_get', 'project_replace'];
 
 const CHAT_DIRECTIVE = ' You are answering in the editor\'s Agent window, as a conversation rather '
-  + 'than a single draft. Changes you make with tools are applied to the open document at the end of '
-  + 'the turn, as one undoable step, so do not ask for approval and do not describe a draft as still '
-  + 'pending; say what you changed. When you are only answering a question, call no tool. Use '
-  + 'project_get when you need to see the current document, and read playtest_logs before guessing '
-  + 'why a level misbehaves. Keep replies short enough to read in a chat.';
+  + 'than a single draft. Work the way a mapper does: ask for what you need, then change that. Start '
+  + 'with project_overview, read the exact records with map_query, events_query, assets_query or '
+  + 'hud_query, check command shapes with events_catalogue, then edit with the targeted tools '
+  + '(map_*, sector_update, entity_set_*, events_add_rule, hud_element_*, actor_update, ...). Never '
+  + 'rewrite the whole document: there is no project_replace here, and project_get is not needed '
+  + 'either. Read playtest logs before guessing why a level misbehaves. Changes are applied at the '
+  + 'end of the turn as one undoable step, so do not ask for approval and do not describe a draft as '
+  + 'pending; say what you changed. When you are only answering a question, call no tool. Keep '
+  + 'replies short enough to read in a chat.';
 
-/** Trimmed project for the model: asset sources are the bulk of a campaign and add no meaning. */
-export function agentProjectSummary(project) {
-  return { ...project, assets: (project.assets || []).map(({ src, ...metadata }) => metadata) };
+/**
+ * What travels with a message instead of the project.
+ *
+ * Counts and names are enough to choose a tool; anything more is a query away. Kept to a few
+ * kilobytes so a turn costs tokens for the work, not for the map.
+ */
+export function agentContext(project) {
+  const byType = {};
+  for (const entity of project.map?.entities || []) byType[entity.type] = (byType[entity.type] || 0) + 1;
+  const byAssetKind = {};
+  for (const asset of project.assets || []) byAssetKind[asset.kind] = (byAssetKind[asset.kind] || 0) + 1;
+  return {
+    title: project.title,
+    counts: {
+      entities: (project.map?.entities || []).length, entityTypes: byType,
+      walls: (project.map?.walls || []).length, sectors: (project.map?.sectors || []).length,
+      brushes: (project.map?.brushes || []).length, paths: (project.paths || []).length,
+      events: (project.events || []).length, assets: byAssetKind,
+      hudElements: (project.hud?.elements || []).length, actors: (project.actors || []).length,
+    },
+    sheets: (project.eventSheets || []).map(sheet => `${sheet.id}:${sheet.name}${sheet.section ? ` (${sheet.section}/${sheet.phase})` : ''}`),
+    levels: project.game ? (project.game.levels || []).map(level => `${level.id}:${level.name}`) : null,
+    hud: project.hud ? `${project.hud.width}x${project.hud.height}, ${(project.hud.elements || []).length} elements` : null,
+    variables: Object.keys(project.variables || {}).length,
+    how: 'Call project_overview for detail, then map_query/events_query/assets_query/hud_query for records.',
+  };
 }
 
+/** The tool list the chat is offered: every engine tool except the ones that move whole projects. */
 export function agentTools() {
-  return toolDefinitions.map(tool => ({
+  return toolDefinitions.filter(tool => !AGENT_EXCLUDED_TOOLS.includes(tool.name)).map(tool => ({
     type: 'function',
     function: { name: tool.name, description: tool.description, parameters: jsonSchemaForTool(tool) },
   }));
 }
 
+/** Bytes of the request that is not conversation: system prompt, tool schemas, project context. */
+export function agentRequestBudget({ tools = agentTools(), context = {} } = {}) {
+  return {
+    systemChars: assistantSystemPrompt().length + CHAT_DIRECTIVE.length,
+    toolSchemaChars: JSON.stringify(tools).length,
+    contextChars: JSON.stringify(context).length,
+    tools: tools.length,
+  };
+}
+
 /**
  * Runs one turn of the conversation.
  *
- * `history` is the finished exchanges (`{role, content}`) the caller kept; the project is described
- * on every turn, so the model can never answer from a document two edits out of date.
+ * `history` is the finished exchanges (`{role, content}`) the caller kept; a compact description of
+ * the project accompanies every turn, so the model can never answer from a document two edits out of
+ * date without paying for the document itself.
  */
 export async function runAgentTurn({
   history = [], project, prompt, apiKey, model = 'deepseek-chat', fetchImpl = fetch,
@@ -58,16 +105,17 @@ export async function runAgentTurn({
     throw error;
   }
   let draft = structuredClone(project);
-  const summary = agentProjectSummary(project);
-  if (JSON.stringify(summary).length > 500000) {
-    throw new Error('This project exceeds the chat context budget. Use the MCP tools or a smaller map for AI editing.');
-  }
+  const context = agentContext(project);
   const messages = [
     { role: 'system', content: assistantSystemPrompt() + CHAT_DIRECTIVE },
     ...history.slice(-AGENT_HISTORY_MESSAGES).map(entry => ({ role: entry.role, content: entry.content })),
-    { role: 'user', content: JSON.stringify({ request: prompt, project: summary }) },
+    { role: 'user', content: JSON.stringify({ request: prompt, project: context }) },
   ];
   const tools = agentTools();
+  // Provider-reported counts, plus the size of what the studio actually sent, so the window can
+  // show the real cost of a turn instead of an estimate.
+  const usage = { requests: 0, promptTokens: 0, completionTokens: 0, cachedPromptTokens: 0,
+    sentChars: messages.reduce((total, message) => total + String(message.content).length, 0) + JSON.stringify(tools).length };
   const runs = [];
   // Closing the Agent window closes the request too, so a discarded conversation stops costing
   // provider time; the deadline still bounds a turn whose window stays open.
@@ -81,13 +129,18 @@ export async function runAgentTurn({
     });
     if (!response.ok) throw new Error(`DeepSeek request failed (HTTP ${response.status}). Check provider credentials, quota and availability.`);
     const body = await response.json();
+    usage.requests += 1;
+    usage.promptTokens += Number(body.usage?.prompt_tokens) || 0;
+    usage.completionTokens += Number(body.usage?.completion_tokens) || 0;
+    usage.cachedPromptTokens += Number(body.usage?.prompt_cache_hit_tokens) || 0;
     const message = body.choices?.[0]?.message;
     if (!message || message.role !== 'assistant') throw new Error('DeepSeek returned an invalid assistant response');
     if (!message.tool_calls?.length) {
       const reply = typeof message.content === 'string' ? message.content.trim() : '';
       if (!reply) throw new Error('DeepSeek returned an empty response');
       return { reply, project: runs.some(run => run.changed) ? draft : null,
-        changed: runs.some(run => run.changed), tools: runs };
+        changed: runs.some(run => run.changed), tools: runs, usage,
+        budget: agentRequestBudget({ tools, context }) };
     }
     if (!Array.isArray(message.tool_calls) || message.tool_calls.length > 20) throw new Error('DeepSeek returned too many tool calls');
     messages.push(message);
@@ -100,7 +153,7 @@ export async function runAgentTurn({
         const applied = applyTool(draft, call.function.name, args);
         if (applied.project) draft = applied.project;
         changed = Boolean(applied.changed);
-        result = applied.report ?? (call.function.name === 'project_get' ? agentProjectSummary(draft) : { ok: true });
+        result = applied.report ?? { ok: true };
       } catch (error) {
         result = { error: error.message };
       }

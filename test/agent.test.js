@@ -4,7 +4,8 @@ import { createServer } from 'node:http';
 import { createApp } from '../server/index.js';
 import { ProjectStore } from '../server/store.js';
 import { createProject } from '../shared/project.js';
-import { agentProjectSummary, runAgentTurn, AGENT_HISTORY_MESSAGES } from '../server/agent.js';
+import { agentContext, agentRequestBudget, agentTools, runAgentTurn, AGENT_HISTORY_MESSAGES,
+  AGENT_EXCLUDED_TOOLS } from '../server/agent.js';
 
 /** A provider that answers with the queued assistant messages and records what it was sent. */
 function provider(answers) {
@@ -80,13 +81,56 @@ test('earlier exchanges travel with the next message, capped so the project keep
   assert.match(messages.at(-1).content, /"request":"and now\?"/);
 });
 
-test('the project sent to the provider carries metadata but no asset bytes', () => {
+test('a message carries a compact description, never the project', () => {
+  // A shape like the imported campaign that motivated this: megabytes of geometry and rules.
   const project = createProject();
-  project.assets = [{ id: 'asset_sound', name: 'Boom', kind: 'sound', src: 'data:audio/wav;base64,AAAA' }];
-  const summary = agentProjectSummary(project);
-  assert.equal(summary.assets[0].name, 'Boom');
-  assert.equal(summary.assets[0].src, undefined);
-  assert.equal(project.assets[0].src, 'data:audio/wav;base64,AAAA', 'the real project keeps its bytes');
+  project.map.entities = Array.from({ length: 400 }, (_, index) => ({ id: `entity_${index}`, type: 'enemy',
+    name: `Imp ${index}`, x: index, y: index, angle: 0, spriteAsset: 'asset_sprite_with_a_long_name' }));
+  project.map.walls = Array.from({ length: 1200 }, (_, index) => ({ id: `wall_${index}`, a: `v${index}`, b: `v${index + 1}`,
+    color: '#808080', height: 128, right: { sectorId: 'room' } }));
+  project.events = Array.from({ length: 900 }, (_, index) => ({ id: `event_${index}`, name: `Rule ${index}`,
+    condition: { type: 'always' }, actions: [{ type: 'showMessage', message: `message number ${index}` }] }));
+  project.assets = Array.from({ length: 300 }, (_, index) => ({ id: `asset_${index}`, name: `Picture ${index}`,
+    kind: 'image', src: `data:image/png;base64,${'A'.repeat(2000)}` }));
+
+  const context = agentContext(project);
+  const size = JSON.stringify({ request: 'x', project: context }).length;
+  assert.ok(size < 4000, `the context is ${size} characters, which is the point of not sending the project`);
+  assert.equal(context.counts.entities, 400);
+  assert.equal(context.counts.walls, 1200);
+  assert.equal(context.counts.events, 900);
+  assert.deepEqual(context.counts.assets, { image: 300 }, 'sizes by kind, not the assets themselves');
+  assert.equal(JSON.stringify(context).includes('base64'), false, 'no asset bytes and no asset records');
+  assert.equal(context.title, project.title, 'but the document is still identified');
+
+  // And the turn's request is bounded the same way, whatever the project size.
+  const budget = agentRequestBudget({ tools: agentTools(), context });
+  assert.ok(budget.contextChars < 4000);
+  // The fixed part is the system prompt plus the tool schemas: about 12k tokens, and DeepSeek
+  // caches that prefix, so the per-turn cost is the conversation rather than the engine manual.
+  assert.ok(budget.systemChars + budget.toolSchemaChars < 52000,
+    `fixed overhead is ${budget.systemChars + budget.toolSchemaChars} characters`);
+});
+
+test('the chat is not offered the tools that ferry whole projects', () => {
+  const names = agentTools().map(tool => tool.function.name);
+  for (const excluded of AGENT_EXCLUDED_TOOLS) assert.equal(names.includes(excluded), false, `${excluded} must not be offered`);
+  for (const paged of ['project_overview', 'map_query', 'events_query', 'assets_query', 'hud_query', 'events_catalogue'])
+    assert.ok(names.includes(paged), `${paged} must be offered instead`);
+  assert.ok(names.includes('events_add_rule') && names.includes('map_add_entity'), 'the editing tools stay');
+});
+
+test('a turn reports what it really cost', async () => {
+  const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({
+    choices: [{ message: { role: 'assistant', content: 'Done.' } }],
+    usage: { prompt_tokens: 9000, completion_tokens: 40, prompt_cache_hit_tokens: 8000 } }) });
+  const result = await runAgentTurn({ project: createProject(), prompt: 'Hi', apiKey: 'key', fetchImpl });
+  assert.equal(result.usage.requests, 1);
+  assert.equal(result.usage.promptTokens, 9000);
+  assert.equal(result.usage.completionTokens, 40);
+  assert.equal(result.usage.cachedPromptTokens, 8000);
+  assert.ok(result.usage.sentChars > 0 && result.usage.sentChars < 100000, `sent ${result.usage.sentChars} characters`);
+  assert.ok(result.budget.contextChars < 4000);
 });
 
 test('a closed window aborts the provider request instead of finishing the turn', async () => {
@@ -173,6 +217,7 @@ test('a message may carry the open document, so unsaved edits are what the chat 
   assert.equal(result.project.map.entities.filter(entity => entity.type === 'light').length, 1);
   const seen = JSON.parse(fake.requests[0].messages.at(-1).content);
   assert.equal(seen.project.title, 'Unsaved title', 'the chat answered about the document that was sent');
+  assert.equal(seen.project.map, undefined, 'the sent description holds counts, not the map');
   assert.notEqual(store.snapshot().project.title, 'Unsaved title', 'and nothing was stored by asking');
 
   const malformed = await fetch(`${url}/api/agent/${opened.sessionId}`, { method: 'POST', headers,
