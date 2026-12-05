@@ -303,10 +303,10 @@ export async function createPreview(canvas, project, state, { editor = false, on
       caster: null,
     };
   });
-  const shadowBias = uniform(.0025);
+  const shadowBias = uniform(.0018);
   // World units the shadow test moves along the surface normal, so a wall with no thickness blocks
   // the lamp behind it without shadowing its own front face.
-  const shadowOffset = uniform(1.5);
+  const shadowOffset = uniform(1);
   // One flag per slot *and* map: the map itself is shared, but only the lamp it was drawn for may
   // be shadowed by it, or a second lamp in the same room would multiply by a stranger's shadow.
   const lightShadowEnable = Array.from({ length: MAX_DRAWN_LIGHTS }, () => shadowMaps.map(() => uniform(0)));
@@ -3614,11 +3614,11 @@ export async function createPreview(canvas, project, state, { editor = false, on
             drew = true;
             // The cone, with a margin, is the light's whole influence: a tighter frustum is a
             // sharper depth map for the same texture.
-            const fov = Math.min(170, Math.max(4, settings.cone * 2 * 1.15));
+            const fov = Math.min(178, Math.max(4, settings.cone * 2 * 1.6));
             map.camera.fov = fov;
             map.camera.aspect = 1;
             map.camera.near = 8;
-            map.camera.far = Math.max(64, settings.radius * 1.5);
+            map.camera.far = Math.max(64, settings.radius * 1.4);
             map.camera.updateProjectionMatrix();
             map.camera.position.set(position.x, position.y, position.z);
             // Straight up or down leaves `lookAt` without an up vector to work from.

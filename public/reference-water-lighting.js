@@ -38,10 +38,10 @@ export function lightAttenuationNode(light, position) {
  * behind it. The same test here, for every map a light owns (`light.shadows` says which maps are
  * this light's, so one shared texture per lamp serves all sixteen slots).
  *
- * A fragment outside a map's frustum is treated as shadowed. The map always covers the lamp's whole
- * cone (a cone wider than 85 degrees — never a spot worth shadowing — gets no map at all), so
- * anything outside it was not covered by the map and shadowed is the answer that cannot leak light
- * through a wall. Treating it as lit left a bright rim where the map's frustum ended.
+ * A fragment the map does not cover — outside its frustum, or nearer than its near plane — is lit.
+ * The map is drawn with a frustum wider than the lamp's cone and twice its radius, so anything the
+ * lamp can actually reach is covered; the uncovered band is where the cone's own falloff has
+ * already taken the light to nothing.
  */
 export function lightShadowNode(light, position, normal = null) {
   if (!light.shadows?.length) return float(1);
@@ -60,12 +60,17 @@ export function lightShadowNode(light, position, normal = null) {
     const ndc = clip.xy.mul(inverseW);
     const screen = vec2(ndc.x.mul(.5).add(.5), ndc.y.mul(.5).add(.5));
     const depth = clip.z.mul(inverseW).mul(.5).add(.5);
-    const inside = clip.w.greaterThan(0)
+    // `covered` is "the map has an answer here": laterally inside it and between its near and far
+    // planes. Everything else is lit, because the map cannot claim to have seen an occluder it did
+    // not cover — and treating it as shadowed painted hard rectangles where the frustum ended,
+    // which is the one artefact a person notices immediately.
+    const covered = clip.w.greaterThan(0)
       .and(screen.x.greaterThan(0)).and(screen.x.lessThan(1))
-      .and(screen.y.greaterThan(0)).and(screen.y.lessThan(1));
+      .and(screen.y.greaterThan(0)).and(screen.y.lessThan(1))
+      .and(depth.greaterThan(0)).and(depth.lessThan(1));
     const stored = texture(light.shadowMaps[index], screen).x;
     const lit = stored.add(light.shadowBias).greaterThan(depth);
-    factor = factor.mul(mix(float(1), select(lit.and(inside), float(1), float(0)), enabled));
+    factor = factor.mul(mix(float(1), select(lit.or(covered.not()), float(1), float(0)), enabled));
   }
   return factor;
 }
