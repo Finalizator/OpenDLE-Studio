@@ -16,7 +16,10 @@
  * - `sky` — a hemisphere: up-facing surfaces take the sky colour, down-facing ones the ground,
  * - `indirect` — a fraction of each sector's own light added back into the ambient term, which is
  *   what makes a bright room light its own ceiling instead of only its floor,
- * - `sun` — one directional light with a real shadow map for the shadow option.
+ * - `sun` — one directional light with a real shadow map for the shadow option,
+ * - `brush` — the level a hand-drawn brush surface starts from. A brush belongs to no sector, so
+ *   there is no Doom light to multiply it by; `1` draws its texture exactly as bright as it has
+ *   always been, and a lower value builds the dark room a lamp or a flashlight can light.
  *
  * Every term defaults to zero, so a project that never touches these settings renders exactly as
  * it did before they existed.
@@ -34,10 +37,14 @@ export const LIGHTING_DEFAULTS = Object.freeze({
   indirect: 0,
   sun: { enabled: false, azimuth: 135, elevation: 40, color: '#fff2d5', intensity: 1, shadows: false },
   exposure: 1,
+  // A hand-drawn brush belongs to no sector, so there is no sector light to multiply it by. This
+  // is the level its surfaces are drawn at instead: 1 keeps a brush exactly as bright as its
+  // texture (what it has always been), and lowering it builds a dark room for a lamp to cut into.
+  brush: 1,
 });
 
 export const LIGHTING_LIMITS = Object.freeze({
-  intensity: [0, 8], indirect: [0, 2], exposure: [.1, 8],
+  intensity: [0, 8], indirect: [0, 2], exposure: [.1, 8], brush: [0, 1],
 });
 
 const DEG = Math.PI / 180;
@@ -81,6 +88,7 @@ export function normalizeLighting(value = {}) {
       shadows: Boolean(sun.shadows),
     },
     exposure: clamp(source.exposure, LIGHTING_LIMITS.exposure, 1),
+    brush: clamp(source.brush, LIGHTING_LIMITS.brush, LIGHTING_DEFAULTS.brush),
   };
 }
 
@@ -162,8 +170,10 @@ const clamp01 = value => Math.min(1, Math.max(0, value));
  */
 export function lightingSummary(lighting) {
   const settings = normalizeLighting(lighting);
-  if (settings.mode === 'none') return 'Sector light only';
+  const brush = settings.brush === 1 ? '' : `brush lit at ${settings.brush}`;
+  if (settings.mode === 'none') return brush ? `Sector light only · ${brush}` : 'Sector light only';
   const parts = [settings.mode === 'bounce' ? 'Global illumination: bounce' : 'Global illumination: ambient'];
+  if (brush) parts.push(brush);
   if (settings.ambient.intensity) parts.push(`fill ${settings.ambient.intensity}`);
   if (settings.sky.intensity) parts.push(`sky ${settings.sky.intensity}`);
   if (settings.mode === 'bounce' && settings.indirect) parts.push(`bounce ${settings.indirect}`);

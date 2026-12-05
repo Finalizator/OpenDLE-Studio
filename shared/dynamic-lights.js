@@ -13,7 +13,11 @@
  * - **Fading** is temporal, not geometric: `LightTrack.cpp` moves a `test` value by `lt_inc` or
  *   `lt_dec` per second, clamps it, and smooths `energy = 0.9·energy + 0.1·test`. A light that
  *   climbs into or falls out of the list therefore fades instead of popping.
- * - **Spot lights** narrow to a cone, and the cone is a smooth edge rather than a hard cut.
+ * - **Spot lights** narrow to a cone, and the cone is a smooth edge rather than a hard cut. The
+ *   cosine is taken between the lamp's own axis and the direction *to* the shaded point, so the
+ *   cone is in front of the lamp; `lightIllumination` below is the same rule the shader evaluates,
+ *   for things drawn on the CPU (picture cards), so a lamp cannot light a wall by one rule and a
+ *   sprite by another.
  *
  * What is *not* copied is X-Ray's deferred accumulation: it shades light volumes into an `accum`
  * target, so its cost is per covered pixel. This engine's world is a forward pass over a small,
@@ -90,12 +94,23 @@ export function attenuationCoefficients(settings) {
   return { constant, linear, quadratic, falloff: 1 / (metres * atRange) };
 }
 
-/** X-Ray's attenuation at a distance, including the light's intensity. */
-export function attenuationAt(settings, distance) {
+/**
+ * X-Ray's attenuation curve at a distance, without the light's intensity.
+ *
+ * The shader multiplies the curve by a colour that already carries the intensity, so the curve has
+ * to be available on its own; `attenuationAt` is the same number with the intensity folded in, for
+ * callers that hold only the settings.
+ */
+export function attenuationCurve(settings, distance) {
   const { constant, linear, quadratic, falloff } = attenuationCoefficients(settings);
   const d = Math.max(0, Number(distance) || 0) / UNITS_PER_METRE;
   const value = 1 / (constant + linear * d + quadratic * d * d) - d * falloff;
-  return Math.max(0, value) * settings.intensity;
+  return Math.max(0, value);
+}
+
+/** X-Ray's attenuation at a distance, including the light's intensity. */
+export function attenuationAt(settings, distance) {
+  return attenuationCurve(settings, distance) * settings.intensity;
 }
 
 /**
@@ -124,6 +139,39 @@ export function lightDirection(entity = {}) {
 export function lightPosition(entity = {}, floorHeight = 0) {
   const z = Number.isFinite(entity.z) ? entity.z : floorHeight + (Number(entity.elevation) || 0);
   return { x: Number(entity.x) || 0, y: z + 48, z: Number(entity.y) || 0 };
+}
+
+/**
+ * How much of one light reaches a point, as the RGB a caller adds to a colour.
+ *
+ * This is the rule the world shader evaluates (`lightAttenuationNode`): the attenuation at the
+ * distance, the smooth spot falloff, the light's own colour with its intensity and its temporal
+ * fade baked in. A picture drawn on the CPU and a wall drawn by the shader therefore agree.
+ *
+ * The cone is the part that matters most: without it a narrowed lamp lit every object inside its
+ * radius whichever way it pointed, which is what made a flashlight tint the whole screen instead
+ * of lighting what it was aimed at.
+ */
+export function lightIllumination(light, point) {
+  const settings = light?.settings;
+  if (!settings) return null;
+  const position = light.position || { x: 0, y: 0, z: 0 };
+  const direction = light.direction || { x: 0, y: 0, z: 1 };
+  const dx = (Number(point?.x) || 0) - position.x;
+  const dy = (Number(point?.y) || 0) - position.y;
+  const dz = (Number(point?.z) || 0) - position.z;
+  const distance = Math.hypot(dx, dy, dz);
+  const curve = attenuationCurve(settings, distance) * (light.factor ?? 1);
+  if (!(curve > 0)) return null;
+  // A point sitting on the lamp has no direction to test, so it counts as being in the beam.
+  const cosAngle = distance > 1e-6 ? (dx * direction.x + dy * direction.y + dz * direction.z) / distance : 1;
+  const spot = coneFactor(settings, cosAngle);
+  if (!(spot > 0)) return null;
+  const strength = settings.intensity * curve * spot;
+  const colour = light.colour || { r: 1, g: 1, b: 1 };
+  const scale = curve * spot;
+  return { red: colour.r * scale, green: colour.g * scale, blue: colour.b * scale,
+    amount: strength, distance };
 }
 
 /** Mean colour channel, which is what X-Ray uses to compare lights of different colours. */

@@ -19,7 +19,10 @@ export function lightAttenuationNode(light, position) {
   const metres = delta.length().div(64).max(1e-4);
   const curve = float(1).div(light.shape.x.add(light.shape.y.mul(metres)).add(light.shape.z.mul(metres).mul(metres)))
     .sub(metres.mul(light.shape.w)).max(0);
-  const towardPoint = delta.mul(-1).normalize();
+  // The cosine between the lamp's own axis and the direction *to* the shaded point. It used to be
+  // the negated direction, which put every spot light's cone behind its own lamp: a flashlight lit
+  // the room it was turned away from and left the wall in front of it black.
+  const towardPoint = delta.normalize();
   const cosAngle = towardPoint.dot(light.cone.xyz);
   const inner = light.edge.x, outer = light.cone.w, isSpot = light.edge.y;
   const t = cosAngle.sub(outer).div(inner.sub(outer).max(1e-4)).clamp(0, 1);

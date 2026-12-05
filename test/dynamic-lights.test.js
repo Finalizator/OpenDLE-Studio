@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createProject, validateProject } from '../shared/project.js';
 import { LIGHT_DEFAULTS, MAX_AUTHORED_LIGHTS, MAX_DRAWN_LIGHTS, attenuationAt, attenuationCoefficients,
   lightDirection, lightEmittance, lightPosition, lightSettings, coneFactor, fadeLight, fadeFactor, selectLights,
+  lightIllumination,
   UNITS_PER_METRE } from '../shared/dynamic-lights.js';
 
 const near = (a, b, tolerance = 1e-4) => Math.abs(a - b) <= tolerance;
@@ -142,4 +143,24 @@ test('light records are validated: cone, shadows and attenuation terms', () => {
       light: { color: '#ffddaa', intensity: 1, radius: 200, ...bad } });
     assert.throws(() => validateProject(next), /Light|light/, JSON.stringify(bad));
   }
+});
+
+test('a picture inside the beam is lit and a picture outside it is not', () => {
+  const settings = lightSettings({ color: '#ffffff', intensity: 2, radius: 640, cone: 30 });
+  const lamp = { settings, position: { x: 0, y: 0, z: 0 }, direction: { x: 1, y: 0, z: 0 },
+    colour: { r: 2, g: 2, b: 2 }, factor: 1 };
+  // Straight down the beam, and behind the lamp: the cone is what a point light would not have.
+  const ahead = lightIllumination(lamp, { x: 100, y: 0, z: 0 });
+  assert.ok(ahead && ahead.red > 0, 'a point 100 units down the beam is lit');
+  assert.equal(lightIllumination(lamp, { x: -100, y: 0, z: 0 }), null, 'and one behind the lamp is not');
+  assert.equal(lightIllumination(lamp, { x: 0, y: 0, z: 100 }), null, 'nor one to its side');
+  // A cone reaches less far than a bare attenuation curve of the same lamp.
+  const point = { ...lamp, settings: lightSettings({ color: '#ffffff', intensity: 2, radius: 640 }) };
+  assert.ok(lightIllumination(point, { x: 0, y: 0, z: 100 }).red > 0, 'a point light lights its side');
+  // Fading a lamp out fades what it contributes, and the brightness falls with distance.
+  const near = lightIllumination(lamp, { x: 64, y: 0, z: 0 }).red;
+  const far = lightIllumination(lamp, { x: 384, y: 0, z: 0 }).red;
+  assert.ok(near > far && far > 0, `${near} > ${far}`);
+  assert.ok(near <= 1 + 1e-9, 'and the contribution is the colour scaled by the curve');
+  assert.ok(lightIllumination({ ...lamp, factor: 0 }, { x: 64, y: 0, z: 0 }) === null, 'a faded-out lamp contributes nothing');
 });

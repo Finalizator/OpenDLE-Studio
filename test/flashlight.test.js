@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createProject, validateProject } from '../shared/project.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
-import { installFlashlight, removeFlashlight, FLASHLIGHT_SHEET, FLASHLIGHT_LIGHT, FLASHLIGHT_VARIABLE } from '../scriptlets/flashlight.js';
+import { installFlashlight, removeFlashlight, FLASHLIGHT_SHEET, FLASHLIGHT_LIGHT, FLASHLIGHT_PROFILE, FLASHLIGHT_VARIABLE } from '../scriptlets/flashlight.js';
 import { selectLights, lightSettings, lightPosition, lightDirection } from '../shared/dynamic-lights.js';
 
 /** The starter project with the scriptlet installed, stepped like the game steps it. */
@@ -51,7 +51,7 @@ test('F switches the beam on, and the lamp follows the player', t => {
   tick(2);
   const light = lamp(state);
   assert.equal(state.variables[FLASHLIGHT_VARIABLE], 1, 'the variable records the toggle');
-  assert.equal(light.light.intensity, 7, 'the beam is on');
+  assert.equal(light.light.intensity, FLASHLIGHT_PROFILE.intensity, 'the beam is on');
   assert.equal(light.x, 40, 'the lamp is carried, not left where it was authored');
   assert.equal(light.y, -20);
   assert.equal(light.angle, 90, 'and it points where the player faces');

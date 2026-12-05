@@ -196,6 +196,7 @@ export function installAutomationHooks({
   getProject, getSelection, getErrorLog, getViewState, worldToScreen, screenToWorld,
   setTool, setBrushMode, setProjection, newDocument, setProject, isReady, getBrushes, getProjection, getBrushMode,
   getView, setView, focus, getLastDrag, importMap, getLayouts, getTextures, getSceneStats,
+  getPlayInfo, playProbe, playStats,
 }) {
   const hooks = {
     ready: () => Boolean(isReady()),
@@ -237,6 +238,8 @@ export function installAutomationHooks({
       id, name, language, water: water ?? null, library: library ?? null, uniforms: { ...(uniforms || {}) } })),
     /** What the 3D view is drawing, and where its camera is. */
     sceneStats: () => getSceneStats(),
+    /** The playtest's own renderer: a probe of the *game* frame, not the editor's 3D view. */
+    play: { info: () => getPlayInfo(), probe: (x, y) => playProbe(x, y), stats: () => playStats() },
     /** The textures a compiled map brought with it, and how many brush faces point at one. */
     textures: () => getTextures(),
     selection: () => getSelection(),

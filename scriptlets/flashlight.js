@@ -5,8 +5,15 @@ const ID = 'flashlight';
 /** The lamp the scriptlet owns. Named so a releaser can find it without a second record. */
 export const FLASHLIGHT_LIGHT = 'engine_flashlight';
 export const FLASHLIGHT_VARIABLE = 'flashlight';
-/** What the beam looks like: a narrow, warm cone that reaches across a Doom room. */
-export const FLASHLIGHT_PROFILE = Object.freeze({ color: '#fff2cf', intensity: 7, radius: 1100, cone: 34 });
+/**
+ * What the beam looks like: a narrow, warm cone that reaches across a Doom room.
+ *
+ * The numbers are X-Ray's, in map units: attenuation is a quadratic falloff, so the beam is bright
+ * at arm's length (about 1.2 at 64 units), half strength at 128 and nearly gone by 512. Intensity
+ * 7 was the first guess and it blew every surface it touched to white; 2.5 keeps a wall readable
+ * inside the beam and still lights a room-corner clearly.
+ */
+export const FLASHLIGHT_PROFILE = Object.freeze({ color: '#fff3d6', intensity: 2.5, radius: 640, cone: 34 });
 
 /**
  * A flashlight on F: a real dynamic light carried by the player.
@@ -76,7 +83,7 @@ export default {
   id: ID,
   name: 'Flashlight',
   summary: 'Carry a dynamic light: press F to switch a focused beam on and off.',
-  detail: 'Adds a "Flashlight" engine sheet and the light object it drives. Press F to toggle a warm cone that follows the player\'s position and facing; the lamp is an ordinary light object, so its colour, radius and cone are editable, and an off beam costs the renderer nothing. Uses the setLight action, so it works in any project with the standard engine actions.',
+  detail: 'Adds a "Flashlight" engine sheet and the light object it drives. Press F to toggle a warm cone that follows the player\'s position and facing; the lamp is an ordinary light object, so its colour, radius and cone are editable, and lowering the room\'s light level or the Environment tab\'s Brush light makes the beam easy to see, and an off beam costs the renderer nothing. Uses the setLight action, so it works in any project with the standard engine actions.',
   rules: 3,
   install: installFlashlight,
   remove: removeFlashlight,

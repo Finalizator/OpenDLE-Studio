@@ -187,11 +187,12 @@ export const toolDefinitions = [
   { name: 'environment_set_visuals', description: 'Choose existing sky/weapon image IDs and sky projection. Optional weaponAssets maps weapon names to image IDs/null, so selected owned weapons use their own overlay (null/missing hides that weapon). weaponAsset is the fixed overlay when no mapping is present. Visuals do not supply firing rules; new Engine starters/imports install nine editable weapon rules separately. Use project_replace for six-face skybox configuration.',
     shape: { skyAsset: z.string().nullable().optional(), skyMode: z.enum(['doom', 'panorama']).optional(), weaponAsset: z.string().nullable().optional(),
       weaponAssets: z.record(z.string().nullable()).optional() } },
-  { name: 'environment_set_lighting', description: 'Set the lighting a level draws with: global illumination mode (none/ambient/bounce), ambient fill, sky/ground hemisphere, the indirect bounce strength, tone-mapping exposure, and one sun (azimuth, elevation, colour, intensity, shadows). Every term defaults to off. Read the current values from project_overview or the Environment tab; unspecified fields are left alone and the result is validated and reported.', shape: {
+  { name: 'environment_set_lighting', description: 'Set the lighting a level draws with: global illumination mode (none/ambient/bounce), ambient fill, sky/ground hemisphere, the indirect bounce strength, tone-mapping exposure, and one sun (azimuth, elevation, colour, intensity, shadows). Every term defaults to off. `brush` is the light level a hand-drawn brush surface starts from (1 = its texture unchanged), because a brush belongs to no sector; lower it to build a dark room for lamps to light. Read the current values from project_overview or the Environment tab; unspecified fields are left alone and the result is validated and reported.', shape: {
     mode: z.enum(LIGHTING_MODES).optional(),
     ambient: z.object({ color: z.string().optional(), intensity: z.number().min(0).max(8).optional() }).optional(),
     sky: z.object({ color: z.string().optional(), ground: z.string().optional(), intensity: z.number().min(0).max(8).optional() }).optional(),
     indirect: z.number().min(0).max(2).optional(), exposure: z.number().min(.1).max(8).optional(),
+    brush: z.number().min(0).max(1).optional(),
     sun: z.object({ enabled: z.boolean().optional(), azimuth: z.number().min(-360).max(360).optional(),
       elevation: z.number().min(-90).max(90).optional(), color: z.string().optional(),
       intensity: z.number().min(0).max(8).optional(), shadows: z.boolean().optional() }).optional() } },

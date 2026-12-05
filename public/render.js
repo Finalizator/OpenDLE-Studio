@@ -17,7 +17,7 @@ import { surfaceBrightness } from '/shared/light-levels.js';
 import { verticalFov } from '/shared/game-settings.js';
 import { normalizeLighting, sunDirection, rgbOf, lightingSummary } from '/shared/lighting.js';
 import { MAX_DRAWN_LIGHTS, selectLights, lightSettings, lightPosition, lightDirection, attenuationCoefficients,
-  attenuationAt, fadeLight, fadeFactor } from '/shared/dynamic-lights.js';
+  lightIllumination, fadeLight, fadeFactor } from '/shared/dynamic-lights.js';
 import { lightAttenuationNode } from './reference-water-lighting.js';
 import { cameraSettings, cameraVerticalFov, clipPlanes, orthogonalExtent, cameraSeesLayer } from '/shared/camera-settings.js';
 import { wallSegments } from '/shared/runtime.js';
@@ -313,6 +313,9 @@ export async function createPreview(canvas, project, state, { editor = false, on
   const groundFill = uniform(new THREE.Color().setRGB(groundColour[0] * lighting.sky.intensity,
     groundColour[1] * lighting.sky.intensity, groundColour[2] * lighting.sky.intensity));
   const bounceFill = uniform(lighting.mode === 'bounce' ? lighting.indirect : 0);
+  // A brush has no sector, so this is the level its surfaces start from before lamps and the sun
+  // are added. One keeps the texture exactly as bright as it has always been drawn.
+  const brushFill = uniform(lighting.brush);
   // The pictures a map's scrollers slide, each with the speed its line gives it. A scrolled
   // surface gets its own copy of the texture so its offset can move without dragging every
   // other surface that samples the same artwork along with it.
@@ -1474,13 +1477,33 @@ export async function createPreview(canvas, project, state, { editor = false, on
         baseOnly: build({ normal: false, detail: false }) };
       return full;
     }
+    /**
+     * A brush face's shading, which is a wall's shading without a sector light.
+     *
+     * A sector surface starts from Doom's per-sector light and adds the lamps and the sun on top.
+     * A brush belongs to no sector, so it starts from the project's brush level instead — `1` at
+     * the default, which draws the texture exactly as bright as it always was — and then adds the
+     * same sixteen lamps by the same attenuation and cone, plus the sky/ground fill, the ambient
+     * fill and the sun. Without this a lamp pointed at a hand-drawn wall did nothing at all: the
+     * brush material was unlit, so the room could not be dark and a flashlight had nothing to cut.
+     */
+    function brushShading() {
+      const surfaceNormal = attribute('normal', 'vec3');
+      let shade = brushFill;
+      for (const light of lightNodes) shade = shade.add(light.color.mul(lightAttenuationNode(light, positionWorld)));
+      const hemisphere = surfaceNormal.y.mul(.5).add(.5);
+      const extraLight = mix(groundFill, skyFill, hemisphere).add(ambientFill)
+        .add(sunTint.mul(surfaceNormal.dot(sunUniform).max(0)));
+      const colour = materialColor;
+      return vec4(colour.rgb.mul(shade.min(vec3(2))).add(colour.rgb.mul(extraLight)), colour.a);
+    }
     function brushMaterialFor(assetId) {
-      if (!assetId) return new THREE.MeshBasicNodeMaterial({ map: brushPlainTexture, color: '#ffffff', side: THREE.DoubleSide });
       if (brushTextureCache.has(assetId)) return brushTextureCache.get(assetId);
       let map = null;
-      try { map = imageTexture(assetId); } catch { map = null; }
+      if (assetId) { try { map = imageTexture(assetId); } catch { map = null; } }
       const next = new THREE.MeshBasicNodeMaterial({ map: map || brushPlainTexture, color: '#ffffff', side: THREE.DoubleSide });
-      brushTextureCache.set(assetId, next);
+      next.colorNode = brushShading();
+      if (assetId) brushTextureCache.set(assetId, next);
       return next;
     }
     /**
@@ -3147,7 +3170,8 @@ export async function createPreview(canvas, project, state, { editor = false, on
         lightEdges[index].set(isSpot ? Math.cos(light.settings.cone * Math.PI / 180 * .66) : 1, isSpot ? 1 : 0);
         // Sprites are shaded on the CPU from the same numbers, so a lamp lights a picture and the
         // wall behind it by one rule rather than two.
-        activeLights.push({ settings: light.settings, position: lightPositions[index], factor, colour: lightColors[index] });
+        activeLights.push({ settings: light.settings, position: lightPositions[index], factor,
+          colour: lightColors[index], direction: light.direction });
         const pointLight = pointLights[index];
         if (pointLight) {
           pointLight.position.copy(lightPositions[index]);
@@ -3343,15 +3367,12 @@ export async function createPreview(canvas, project, state, { editor = false, on
           elevation: entity.elevation, drawnBottom: Math.round((sprite.position.y - height / 2) * 100) / 100,
         });
         let red = surfaceBrightness(sector?.light ?? 255, lightMode), green = red, blue = red;
+        // The same attenuation *and cone* the world shader evaluates: a picture outside the beam
+        // is not lit by it, which is the difference between a flashlight and a screen-wide tint.
         for (const light of activeLights) {
-          const dx = sprite.position.x - light.position.x;
-          const dy = sprite.position.y - light.position.y;
-          const dz = sprite.position.z - light.position.z;
-          const amount = attenuationAt(light.settings, Math.hypot(dx, dy, dz)) * light.factor;
-          if (!(amount > 0)) continue;
-          red += (light.colour?.r ?? 0) * amount;
-          green += (light.colour?.g ?? 0) * amount;
-          blue += (light.colour?.b ?? 0) * amount;
+          const lit = lightIllumination(light, sprite.position);
+          if (!lit) continue;
+          red += lit.red; green += lit.green; blue += lit.blue;
         }
         if (record.red !== red || record.green !== green || record.blue !== blue) {
           record.red = red; record.green = green; record.blue = blue;
@@ -3664,6 +3685,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
       skyFill.value.setRGB(...rgbOf(next.sky.color).map(channel => channel * next.sky.intensity));
       groundFill.value.setRGB(...rgbOf(next.sky.ground).map(channel => channel * next.sky.intensity));
       bounceFill.value = next.mode === 'bounce' ? next.indirect : 0;
+      brushFill.value = next.brush;
       renderer.toneMappingExposure = next.exposure;
       for (const sun of sunLights) {
         sun.color.set(next.sun.color);
@@ -3713,14 +3735,15 @@ export async function createPreview(canvas, project, state, { editor = false, on
         ambient: { intensity: lighting.ambient.intensity, colour: ambientFill.value.toArray() },
         sky: { intensity: lighting.sky.intensity, colour: skyFill.value.toArray() },
         indirect: bounceFill.value,
+        brush: brushFill.value,
         shadowLights: sunLights.length,
         // The dynamic-light budget as the frame actually spent it, so "only the nearest lamps are
         // drawn" is a number a test can read instead of a claim.
         lights: { authored: lightAuthored, drawn: activeLights.length, fading: lightFades.size,
           // The first slot exactly as the shader reads it, which is what a "the light is on"
           // claim stands on.
-          slot0: { colour: lightColors[0].toArray(), shape: lightShapes[0].toArray(),
-            cone: lightCones[0].toArray(), edge: lightEdges[0].toArray() } },
+          slot0: { position: lightPositions[0].toArray(), colour: lightColors[0].toArray(),
+            shape: lightShapes[0].toArray(), cone: lightCones[0].toArray(), edge: lightEdges[0].toArray() } },
       };
     }
     return { render, dispose, scene, camera, renderer, rendererStatus, setProject, setLighting, lightingReport, probePixel, boundsOfEntity, handlePointerDown, updateScreenInteraction, closeWorldTerminal,

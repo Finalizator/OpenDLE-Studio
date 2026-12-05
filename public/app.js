@@ -4569,7 +4569,11 @@ function renderEnvironment() {
     assign(next.environment.lighting, path.split('.'));
   }, 'Lighting updated');
   parent.append(make('h2', 'Global illumination'),
-    make('p', 'Doom lights each sector with one number, so every surface in a room is equally bright. These settings add what that model cannot express: a sky/ground fill, a bounce of each room\'s own light, and a sun with a real shadow. All of it is off until you turn it on, and the palette stays exact while it is off.', 'muted'));
+    make('p', 'Doom lights each sector with one number, so every surface in a room is equally bright. These settings add what that model cannot express: a sky/ground fill, a bounce of each room\'s own light, and a sun with a real shadow. All of it is off until you turn it on, and the palette stays exact while it is off.', 'muted'),
+    // A hand-drawn room has no sectors, so nothing in it has a light level until this one exists;
+    // and the editing view stays flat on purpose, which is worth saying here rather than leaving a
+    // mapper to wonder why a lamp seems to do nothing while they draw.
+    make('p', 'A hand-drawn brush belongs to no sector, so Brush light is the level its surfaces start from: 1 draws each texture exactly as bright as it has always been, and a lower value builds a dark room for a lamp or a flashlight to light. The 3D view draws brushes flat while you edit them; press Play level to see them lit.', 'muted'));
   field(parent, 'Mode', select(LIGHTING_MODES.map(value => [value, value === 'none' ? 'Sector light only'
     : value === 'ambient' ? 'Ambient + sky fill' : 'Ambient + sky fill + bounce']),
   lighting.mode, value => setLighting('mode', value)));
@@ -4584,6 +4588,11 @@ function renderEnvironment() {
     value => setLighting('indirect', Math.min(LIGHTING_LIMITS.indirect[1], Math.max(0, Number(value) || 0)))));
   field(parent, `Exposure (${LIGHTING_LIMITS.exposure[0]}-${LIGHTING_LIMITS.exposure[1]})`, input(lighting.exposure, 'number',
     value => setLighting('exposure', Math.min(LIGHTING_LIMITS.exposure[1], Math.max(LIGHTING_LIMITS.exposure[0], Number(value) || 1)))));
+  // A brush has no sector light to start from, so this is the level its faces are drawn at before
+  // lamps and the sun are added. One draws the texture exactly as bright as it has always been.
+  field(parent, `Brush light (${LIGHTING_LIMITS.brush[0]}-${LIGHTING_LIMITS.brush[1]})`, input(lighting.brush, 'number',
+    value => setLighting('brush', Math.min(LIGHTING_LIMITS.brush[1], Math.max(LIGHTING_LIMITS.brush[0], Number(value) || 0)))));
+
   parent.append(make('h2', 'Sun'));
   parent.append(checkbox('Sun light (one directional light, separate from the sky picture)', lighting.sun.enabled,
     value => setLighting('sun.enabled', value)));
@@ -10595,6 +10604,12 @@ function installAutomation() {
     getViewState: () => ({ view: sceneMode, zoom: camera.zoom, sceneReady: Boolean(sceneEditor) }),
     /** What the 3D view is drawing: an empty scene and a lost camera look the same on screen. */
     getSceneStats: () => sceneEditor?.stats?.() || null,
+    /** Whether a playtest is running, and the same pixel read from *its* canvas rather than the editor's. */
+    getPlayInfo: () => (previewRenderer
+      ? { playing: true, lighting: previewRenderer.lightingReport?.() || null }
+      : { playing: false }),
+    playProbe: (x = .5, y = .5) => (previewRenderer ? previewRenderer.probePixel(x, y) : null),
+    playStats: () => (previewRenderer?.spriteReport ? { sprites: previewRenderer.spriteReport() } : null),
     getView: () => sceneMode,
     setView: mode => setSceneMode(mode),
     focus: (point, options) => sceneEditor?.focus?.(point, options) || false,

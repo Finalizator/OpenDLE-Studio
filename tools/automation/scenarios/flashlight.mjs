@@ -50,6 +50,36 @@ export async function run({ page }) {
     installed.lamps.includes('Flashlight') && installed.intensity === 0 && installed.cone < 180, installed);
   check('and the variable the toggle writes', installed.variable === 0, installed.variable);
 
+  // ---- The beam in the game's own renderer: play the level and read the framebuffer.
+  //
+  // This is the part a person sees and a unit test cannot: the wall in front of the player has to
+  // get brighter when F is pressed, which needs the runtime rule, the light selection, the brush
+  // and sector shading and the WebGL readback all to agree.
+  await page.evaluate(`document.getElementById('play').click()`);
+  await page.waitFor(`window.__opendle.play.info().playing === true`, { timeout: 180000, label: 'the playtest renderer' });
+  await wait(3000);
+  const brightness = pixel => (Array.isArray(pixel) ? pixel[0] + pixel[1] + pixel[2] : -1);
+  // A 3x3 grid, because where the beam lands on screen depends on what the player is facing: the
+  // point of the check is that the beam brightens *something*, and nothing brightens if the
+  // shading is not reaching the surface.
+  const GRID = [[0.35, 0.6], [0.5, 0.6], [0.65, 0.6], [0.35, 0.5], [0.5, 0.5], [0.65, 0.5],
+    [0.35, 0.4], [0.5, 0.4], [0.65, 0.4]];
+  const readPlay = () => page.evaluate(`({ info: window.__opendle.play.info(),
+    pixels: ${JSON.stringify(GRID)}.map(([x, y]) => window.__opendle.play.probe(x, y)) })`);
+  const dark = await readPlay();
+  check('the playtest renderer is readable',
+    dark.pixels?.length === 9 && dark.pixels.every(pixel => Array.isArray(pixel) && pixel.length === 4), dark.pixels);
+  await page.evaluate(`document.getElementById('preview').focus()`);
+  await page.evaluate(`window.__opendle.ui.press('KeyF')`);
+  await wait(1200);
+  const lit = await readPlay();
+  check('pressing F in the running game puts the lamp into the light slot',
+    lit.info.lighting?.lights?.drawn >= 1, lit.info.lighting?.lights);
+  const deltas = (lit.pixels || []).map((pixel, at) => brightness(pixel) - brightness(dark.pixels?.[at]));
+  check('and the beam brightens what it is pointed at',
+    deltas.some(delta => delta > 8), { before: dark.pixels, after: lit.pixels, deltas,
+      slot: lit.info.lighting?.lights?.slot0 });
+
   // Removal is covered by `test/flashlight.test.js`: the editor asks for confirmation, and the
   // automation dialog policy answers a prompt that mentions undoing with "no".
   const errors = await page.evaluate('window.__opendle.errors()');
