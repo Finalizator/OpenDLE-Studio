@@ -26,6 +26,7 @@
     "automation:menus": "node tools/automation/run.mjs menus",
     "automation:agent": "node tools/automation/run.mjs agent",
     "automation:lighting": "node tools/automation/run.mjs lighting",
+    "automation:flashlight": "node tools/automation/run.mjs flashlight",
     "automation:invisible": "node tools/automation/run.mjs invisible",
     "automation:skybox": "node tools/automation/run.mjs skybox",
     "automation:water": "node tools/automation/run.mjs water",

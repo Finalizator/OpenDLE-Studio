@@ -351,6 +351,13 @@ export const ENGINE_ACTIONS = [
     { name: 'templateId', kind: 'text', value: '' }, numeric('x', 0, -65536, 65536), numeric('y', 0, -65536, 65536),
     { ...numeric('z', 0, -65536, 65536), optional: true }, { ...numeric('angle', 0, -3600, 3600), optional: true },
     { name: 'name', value: '', kind: 'string', optional: true }] },
+  // A lamp's own numbers, so a rule can switch one on, dim it or change its colour at run time:
+  // that is what makes a flashlight, a flickering bulb or a lamp that dies with its generator
+  // possible in an event sheet rather than in a special case of the renderer.
+  { type: 'setLight', label: 'Light: set intensity (and optionally colour or radius)', target: true, fields: [
+    numeric('intensity', 1, 0, 10),
+    { ...numeric('radius', undefined, 1, 8192), optional: true },
+    { name: 'color', value: '#ffbd72', kind: 'color', optional: true }] },
   { type: 'rotateEntityBy', label: 'Object: rotate by (degrees, relative)', target: true, fields: [numeric('angle', 15, -3600, 3600)] },
   { type: 'setEntityTilt', label: 'Object: set model tilt (pitch / roll)', target: true, fields: [
     numeric('pitch', 0, -3600, 3600), numeric('roll', 0, -3600, 3600)] },

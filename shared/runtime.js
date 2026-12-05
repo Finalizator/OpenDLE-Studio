@@ -2988,6 +2988,29 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
               }
               break;
             }
+            case 'setLight': {
+              const target = findTarget(action.entityId);
+              if (!target) break;
+              if (!target.light) throw new Error(`Event "${event.name || event.id}" sets a light on "${target.name}", which is not a light object`);
+              const intensity = Number(action.intensity);
+              if (!Number.isFinite(intensity) || intensity < 0 || intensity > 10)
+                throw new Error(`Event "${event.name || event.id}": light intensity must be between 0 and 10`);
+              target.light.intensity = intensity;
+              if (action.radius !== undefined) {
+                const radius = Number(action.radius);
+                if (!Number.isFinite(radius) || radius < 1 || radius > 8192)
+                  throw new Error(`Event "${event.name || event.id}": light radius must be between 1 and 8192`);
+                target.light.radius = radius;
+              }
+              // The colour is checked against the same pattern the project uses, so a rule cannot
+              // put a value into the renderer that the importer would have rejected.
+              if (action.color !== undefined) {
+                if (!/^#[0-9a-f]{6}$/i.test(String(action.color)))
+                  throw new Error(`Event "${event.name || event.id}": light colour must be #rrggbb`);
+                target.light.color = String(action.color).toLowerCase();
+              }
+              break;
+            }
             case 'rotateEntity': {
               const target = findTarget(action.entityId);
               if (target) {

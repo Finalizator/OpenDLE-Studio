@@ -1033,6 +1033,7 @@ keep their existing global-variable output.
 | apply mouse movement | `mouseLook` | — | sensitivity, vertical |
 | request jump | `jumpPlayer` | — | — |
 | rotate by (degrees, relative) | `rotateEntityBy` | yes | angle |
+| set a light's intensity (and colour or radius) | `setLight` | yes | intensity, radius, color |
 | set model tilt (pitch / roll) | `setEntityTilt` | yes | pitch, roll |
 | set view pitch (degrees) | `setPlayerPitch` | — | pitch |
 | spray an image on the wall | `sprayImage` | — | assetId (asset-library image), distance, size, duration |

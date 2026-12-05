@@ -101,7 +101,9 @@ assets, so there is no separate build between editing and testing.*
   it to a small pill that shows whether the Agent is working, or has finished while you
   were looking at the map.
 - **Extend your workflow:** install project addons or add drop-in scriptlet
-  generators, and edit any texture, flat, sprite or sky in
+  generators — the shipped ones include wall walking, Source movement, a spray
+  decal, a visual-novel overlay and a **flashlight on F** that carries a real
+  dynamic light — and edit any texture, flat, sprite or sky in
   [PixiEditor](Docs/pixieditor.md). See [extensions](Docs/extensions.md) and
   [scriptlets](Docs/scriptlets.md).
 

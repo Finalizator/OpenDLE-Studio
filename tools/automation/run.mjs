@@ -30,6 +30,7 @@ const scenarios = {
   menus: () => import('./scenarios/menus.mjs'),
   agent: () => import('./scenarios/agent.mjs'),
   lighting: () => import('./scenarios/lighting.mjs'),
+  flashlight: () => import('./scenarios/flashlight.mjs'),
   invisible: () => import('./scenarios/invisible.mjs'),
   skybox: () => import('./scenarios/skybox.mjs'),
   water: () => import('./scenarios/water.mjs'),
