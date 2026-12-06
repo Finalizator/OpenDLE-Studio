@@ -1799,11 +1799,19 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
         } else if (field.kind === 'instanceProperty') {
           assert(INSTANCE_PROPERTY_NAMES.includes(command[field.name]), `Unknown object property: ${command[field.name]}`);
         } else if (field.kind === 'objectReference') {
-          if (command[field.name] !== '$player') targetId(command[field.name]);
+          // `$none` is a value the catalogue offers where an empty target means something
+          // (`setEnemyTarget`'s "Nobody"), so it is not an entity id and must not be looked up.
+          if (command[field.name] !== '$player' && !(field.none && command[field.name] === '$none')) targetId(command[field.name]);
         } else if (field.allowEmpty && command[field.name] === '') {
           // A flat or texture name a script did not resolve stays empty rather than failing:
           // the action then leaves the surface as it is.
           continue;
+        } else if (field.kind === 'text') {
+          // Free text, not an identifier: a sky preset is called "Sunset Over Mars", a save file
+          // may be "checkpoint.1" (save-files.js owns that grammar), and a message is a sentence.
+          // Validating those as identifiers refused the normal way of naming them.
+          text(command[field.name], field.name, 500);
+          assert(!/[\u0000-\u001f\u007f]/.test(command[field.name]), `${field.name} contains control characters`);
         } else if (field.kind === 'color') {
           assert(colorPattern.test(String(command[field.name] || '')), `${field.name} must be #rrggbb`);
         } else if (field.kind === 'image') {
@@ -2031,6 +2039,17 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
         if (wanted === undefined || wanted === '' || wanted === '$player' || wanted === '$none') continue;
         if (typeof wanted === 'string' && wanted.startsWith('$')) continue;
         targetId(wanted);
+      }
+      if (command.type === 'setLight') {
+        // The runtime refuses to put a light on something that has none, and that throw stopped the
+        // whole level a frame after the rule first ran — while validation had accepted the rule.
+        assert(targetEntities(command.entityId).every(entity => entity.light),
+          `Event "${event.name || event.id}": a light command needs a light object`);
+      }
+      if (command.type === 'followCamera' && command.target !== undefined && command.target !== '' && command.target !== '$player') {
+        assert(typeof command.target === 'string' &&
+          (entityIds.has(command.target) || entities.some(entity => entity.name === command.target)),
+          `Event "${event.name || event.id}": there is no object called ${command.target} for a camera to follow`);
       }
       if (command.stat === 'armorDivisor' && command.type === 'setPlayerStat') numberOrExpression(command.value, 'Armor divisor', 1, 1000000);
       if (command.stat === 'armorDivisor' && command.type === 'addPlayerStat') throw new Error('Set the armor divisor instead of adding to it');

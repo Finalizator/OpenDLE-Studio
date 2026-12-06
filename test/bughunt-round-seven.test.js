@@ -19,6 +19,9 @@ import { canSeeTarget, floorAt, geometryDistance, moveEnemy } from '../shared/co
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
 import { GRAVITY_MS2, PHYSICS_SCALE } from '../shared/physics.js';
 import { upgradePickupReach } from '../shared/doom-hud.js';
+import { executeSpecial } from '../shared/line-specials.js';
+import { defaultSkybox } from '../shared/skybox.js';
+import { applyTool } from '../server/tools.js';
 
 const action = (name, args = []) => ({ name, args, named: {} });
 const frame = (actions, label) => ({ kind: 'frame', sprite: 'TROO', letter: 'A', duration: 1, bright: false, actions, label });
@@ -221,4 +224,126 @@ test('a pickup rule written before reachOverSteps existed can still be opened', 
   assert.equal(project.events[1].condition.height, 100, 'a height the author tuned is kept');
   assert.equal(project.events[1].condition.reachOverSteps, 'yes');
   assert.equal(project.events[2].condition.height, 112, 'the untouched generated box is widened');
+});
+
+test('a pick of a type the level has none of does not run the rule', () => {
+  // `pickAll` answered "yes, picked" even when it picked nothing, so a rule and its sub-events ran
+  // with an empty selection while everything they picked silently did nothing — the opposite of
+  // what the picking section of the docs promises and what every other pick does.
+  const project = createProject();
+  const rule = type => [
+    { id: 'r', name: 'r', enabled: true, once: false, conditions: [], condition: { type: 'onStart' }, actions: [] },
+    { id: 'sub', name: 'sub', enabled: true, once: false, parentId: 'r', conditions: [],
+      condition: { type: 'pickAll', objectType: type }, actions: [{ type: 'setVariable', variable: 'hits', value: 5 }] },
+  ];
+  project.variables = { hits: 0 };
+  project.events = rule('light');
+  const state = createRuntime(project);
+  stepRuntime(project, state, 1 / 35, new Set(), new Set());
+  assert.equal(state.variables.hits, 0, 'no light in the level, so no pick and no actions');
+  // The level's own pickup is a real instance, so the same rule does run.
+  project.events = rule('pickup');
+  project.variables.hits = 0;
+  const second = createRuntime(project);
+  stepRuntime(project, second, 1 / 35, new Set(), new Set());
+  assert.equal(second.variables.hits, 5);
+});
+
+test('"set who it hunts: Nobody" is a value the validator accepts', () => {
+  // The catalogue offers `$none` ("Nobody") and the runtime clears the target for it, but the
+  // generic object-reference field check looked the value up as an entity id and refused it with a
+  // message that named no field — so the action could not be written at all.
+  const project = createProject();
+  project.map.entities.push({ id: 'guard', type: 'enemy', name: 'Guard', x: 40, y: 40, angle: 0, health: 20, radius: 16, height: 56 });
+  project.events = [{ id: 'r', name: 'r', enabled: true, once: false, conditions: [], ownerId: 'guard',
+    condition: { type: 'onStart' }, actions: [{ type: 'setEnemyTarget', entityId: '$self', target: '$none' }] }];
+  validateProject(project);
+  const state = createRuntime(project);
+  const guard = state.entities.find(entity => entity.id === 'guard');
+  guard.targetId = 'player';
+  stepRuntime(project, state, 1 / 35, new Set(), new Set());
+  assert.equal(guard.targetId, undefined, 'and the runtime really forgets the target');
+});
+
+test('free-text command fields take the names the studio itself writes', () => {
+  // `text` fields fell through to the identifier rule, so a sky preset called "Sunset Over Mars"
+  // and a save file called "checkpoint.1" — both spellings the panels and `save-files.js` produce —
+  // were refused by the event validator.
+  const project = createProject();
+  project.skyPresets = [{ id: 'sunset_over_mars', name: 'Sunset Over Mars', skybox: { ...defaultSkybox() } }];
+  project.events = [{ id: 'r', name: 'r', enabled: true, once: false, conditions: [],
+    condition: { type: 'onStart' }, actions: [{ type: 'setSkyPreset', preset: 'Sunset Over Mars' },
+      { type: 'saveVariables', file: 'checkpoint.1' }] }];
+  validateProject(project);
+  // And what really cannot work is still refused: a control character in a name.
+  project.events[0].actions[0].preset = 'Sunset\u0007';
+  assert.throws(() => validateProject(project), /control characters/);
+});
+
+test('validation refuses a light command on an object that has no light', () => {
+  // The runtime throws for it, and a throw inside a rule stops the whole level a frame after the
+  // rule first ran; the picker offers every object, so a mis-click has to be refused up front.
+  const project = createProject();
+  project.map.entities.push({ id: 'rock', type: 'decoration', name: 'Rock', x: 40, y: 40, angle: 0 });
+  project.events = [{ id: 'r', name: 'r', enabled: true, once: false, conditions: [],
+    condition: { type: 'onStart' }, actions: [{ type: 'setLight', entityId: 'rock', intensity: 2 }] }];
+  assert.throws(() => validateProject(project), /needs a light object/);
+  project.map.entities.at(-1).light = { intensity: 1, radius: 64, color: '#ffffff' };
+  validateProject(project);
+});
+
+test('validation refuses a camera following an object the level does not have', () => {
+  const project = createProject();
+  project.events = [{ id: 'r', name: 'r', enabled: true, once: false, conditions: [],
+    condition: { type: 'onStart' }, actions: [{ type: 'followCamera', camera: '$active', target: 'Rocky', copyAngle: 'no' }] }];
+  assert.throws(() => validateProject(project), /no object called Rocky/);
+  project.map.entities.push({ id: 'rocky', type: 'decoration', name: 'Rocky', x: 40, y: 40, angle: 0 });
+  validateProject(project);
+});
+
+test('a door, a lift and a teleport make their noise where they are', () => {
+  // Every sector mover and every switch passed no position, and an event with no position is
+  // played at full volume with no panning: a door closing across the map was as loud as one at the
+  // player's shoulder, and the stereo image had no idea where it was.
+  const project = createProject();
+  const wall = { ...project.map.walls[0], special: 11, specialFormat: 'zdoom', args: [1, 16, 0, 0, 0] };
+  project.map.walls[0] = wall;
+  for (const sector of project.map.sectors) sector.tag = 1;
+  validateProject(project);
+  const state = createRuntime(project);
+  executeSpecial(project, state, 11, [1, 16, 0, 0, 0], { line: wall, format: 'zdoom' });
+  const door = state.sounds.find(sound => sound.name === 'DSDOROPN');
+  assert.ok(door, 'the door opened');
+  assert.equal(typeof door.x, 'number', 'and its sound carries a place');
+  assert.equal(typeof door.y, 'number');
+});
+
+test('a rule can remove a missile it is iterating', () => {
+  // `removeEntity` looked the target up in the level's entity list only, and a missile is not in
+  // it, so "for each (projectile) remove $self" — the rule the editor itself offers — was a silent
+  // no-op: the missile kept flying and no other command can despawn one.
+  const project = createProject();
+  project.events = [{ id: 'r', name: 'r', enabled: true, once: false, conditions: [], forEachType: 'projectile',
+    condition: { type: 'always' }, actions: [{ type: 'removeEntity', entityId: '$self' }] }];
+  validateProject(project);
+  const state = createRuntime(project);
+  const missile = (id, y) => ({ id, ownerId: 'player', x: 0, y, z: 32, dx: 1, dy: 0, dz: 0, speed: 700, age: 0 });
+  state.projectiles.push(missile('missile_1', 0), missile('missile_2', 40));
+  stepRuntime(project, state, 1 / 35, new Set(), new Set());
+  // An unremoved missile keeps flying (it survives for eight seconds), so an empty list is the
+  // action having reached the missiles rather than them expiring on their own.
+  assert.equal(state.projectiles.length, 0, 'both missiles went, and none was left flying');
+});
+
+test('the actor-reset tool refuses rather than deleting every monster in the level', () => {
+  // The tool promised "restore the actor table to what the import produced" and did it by
+  // `delete project.actors`. The imported table is not kept anywhere, so the reset removed it: every
+  // monster, weapon and projectile lost its state machine, sounds and AI, and nothing warned because
+  // the unknown-actor check is skipped for a project with no actor table.
+  const project = createProject();
+  project.actors = [{ id: 'actor_guard', name: 'Guard', health: 20, flags: { MONSTER: true },
+    states: { frames: [{ kind: 'frame', sprite: 'TROO', letter: 'A', duration: 1, actions: [], label: 'Spawn' }], labels: { Spawn: 0 } } }];
+  assert.throws(() => applyTool(project, 'actor_reset', {}), /Re-import the WAD/);
+  const unchanged = applyTool(project, 'actor_list', {});
+  assert.equal(unchanged.report.actors.length, 1, 'and the table is still there');
 });

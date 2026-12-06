@@ -213,9 +213,11 @@ test('an older import has its pickup reach widened without touching edited rules
   }
   const edited = reaches[1];
   edited.distance = 40;   // someone widened this one by hand
-  assert.equal(upgradePickupReach(project), 1, 'only the untouched generated values are upgraded');
+  assert.equal(upgradePickupReach(project), 1, 'only the untouched generated values are widened');
   assert.deepEqual([reaches[0].distance, reaches[0].height, reaches[0].below, reaches[0].reachOverSteps], [36, 112, 32, 'yes']);
-  assert.deepEqual([edited.distance, edited.height, edited.reachOverSteps], [40, 56, undefined]);
+  // The tuned rule keeps its own numbers but still gets the field: a condition without it fails
+  // validation, so leaving it off made the whole project unopenable.
+  assert.deepEqual([edited.distance, edited.height, edited.reachOverSteps], [40, 56, 'yes']);
   assert.equal(upgradePickupReach(project), 0, 'running it again changes nothing');
 });
 

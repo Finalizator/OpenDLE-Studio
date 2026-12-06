@@ -654,6 +654,9 @@ function removeEntityFromLevel(state, entity) {
   state.animations.delete(entity.id);
   state.spriteAnimations.delete(entity.id);
   forgetEntity(state, entity.id);
+  // A missile is its own object to a rule, but it lives in the projectile list rather than the
+  // level's entity list, so removing it there left it flying forever.
+  if (state.projectiles?.length) state.projectiles = state.projectiles.filter(item => String(item.id) !== String(entity.id));
   state.entities = state.entities.filter(item => item.id !== entity.id);
 }
 
@@ -1744,8 +1747,11 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
       // A pick narrows the event's own instance set. It answers true when it selected something:
       // false would stop the rule, which is what "there are no enemies left to act on" means.
       if (condition.type === 'pickAll') {
-        picks = withPick(picks, condition.objectType, new Set(pickedInstances(state, null, condition.objectType).map(entity => entity.id)));
-        return true;
+        const chosen = pickedInstances(state, null, condition.objectType);
+        picks = withPick(picks, condition.objectType, new Set(chosen.map(entity => entity.id)));
+        // A level with no instance of the type picks nothing, and an empty pick does not run the
+        // rule — the same answer every other pick gives, and what the docs promise.
+        return chosen.length > 0;
       }
       if (condition.type === 'pickByProperty') {
         const chosen = pickedInstances(state, picks, condition.objectType)
@@ -3012,11 +3018,10 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
               break;
             }
             case 'removeEntity': {
-              const id = resolveEntityId(event, action.entityId);
-              const removed = state.entities.find(item => item.id === id);
+              const target = findTarget(action.entityId);
               // Taking an item is what flashes the view, so it happens where the item goes.
-              if (removed?.type === 'pickup') startPickupFlash(state, removed.doomType);
-              removeEntityFromLevel(state, removed);
+              if (target?.type === 'pickup') startPickupFlash(state, target.doomType);
+              removeEntityFromLevel(state, target);
               break;
             }
             case 'setEntityPosition': {

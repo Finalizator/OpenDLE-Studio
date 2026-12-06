@@ -296,11 +296,11 @@ test('the four save actions and two conditions are in the event sheet catalogue'
 test('a bad file name or an unknown variable is refused while the rule is written', () => {
   const value = project();
   const cases = [
-    [{ type: 'saveVariables', file: '../save', variables: '' }, /invalid characters|save file needs a name/],
-    [{ type: 'loadVariables', file: 'has space' }, /invalid characters|save file needs a name/],
+    [{ type: 'saveVariables', file: '../save', variables: '' }, /save file needs a name/],
+    [{ type: 'loadVariables', file: 'has space' }, /save file needs a name/],
     [{ type: 'saveVariables', file: 'ok', variables: 'missing' }, /unknown variable: missing/],
-    [{ type: 'saveGameState', file: '' }, /save file needs a name|must be 1-80 characters/],
-    [{ type: 'saveFileExists', file: '' }, /save file needs a name|must be 1-80 characters/],
+    [{ type: 'saveGameState', file: '' }, /save file needs a name|must be 1-500 characters/],
+    [{ type: 'saveFileExists', file: '' }, /save file needs a name|must be 1-500 characters/],
   ];
   for (const [action, message] of cases) {
     value.events = action.type === 'saveFileExists'

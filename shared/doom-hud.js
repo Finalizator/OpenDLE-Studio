@@ -198,11 +198,15 @@ export function upgradePickupReach(project) {
   }
   for (const condition of conditions) {
     if (condition.reachOverSteps !== undefined) continue;
+    // The field is filled everywhere, including on a rule somebody tuned by hand: the validator
+    // requires it, so a project that only gets the reach widened where the box is still the
+    // generated one did not open at all.
+    condition.reachOverSteps = 'yes';
+    // Only a box nobody has touched is widened: a hand-tuned height or drop is the author's.
     if (condition.distance === 36 && condition.height === 56 && condition.below === 8) {
       condition.height = 112; condition.below = 32;
+      upgraded++;
     }
-    condition.reachOverSteps = 'yes';
-    upgraded++;
   }
   return upgraded;
 }

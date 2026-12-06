@@ -897,11 +897,14 @@ function waitForScript(vm, script) {
  * does nothing is how a shipped map's level exit once stopped working.
  */
 const ACS_BUILTINS = new Map([
-  // Sqrt(x) and VectorLength(x, y, z) are fixed point in and fixed point out.
-  [48, (vm, script, [x]) => fixedSqrt(x)],
+  // `Sqrt` is the plain one and `FixedSqrt` the fixed-point one — GZDoom's `ACSF_Sqrt` is
+  // `xs_FloorToInt(g_sqrt(args[0]))` and `ACSF_FixedSqrt` converts through fixed point. Reading
+  // both as the fixed version made every `Sqrt()` in a script 256 times too large.
+  [48, (vm, script, [x]) => INT32(Math.floor(Math.sqrt(Math.max(0, Number(x) || 0))))],
   [49, (vm, script, [x]) => fixedSqrt(x)],
-  [50, (vm, script, args) => INT32(Math.round(Math.sqrt(args.reduce((total, value) =>
-    total + (Number(value) || 0) ** 2, 0))))],
+  // `VectorLength(x, y)` takes the two horizontal coordinates (`DVector2`), fixed point in and
+  // out; a third argument is not part of it and must not fold into the length.
+  [50, (vm, script, args) => INT32(Math.round(Math.sqrt((Number(args[0]) || 0) ** 2 + (Number(args[1]) || 0) ** 2)))],
   [63, (vm, script, [a, b]) => Math.sign(compareStrings(vmString(vm, a), vmString(vm, b), false))],
   [64, (vm, script, [a, b]) => Math.sign(compareStrings(vmString(vm, a), vmString(vm, b), true))],
   [65, (vm, script, [text, count]) => internString(vm, vmString(vm, text).slice(0, Math.max(0, count | 0)))],
@@ -1254,9 +1257,11 @@ function defineWorld() {
     const [tag, amount, type, protection, flags] = popArgs(vm, script, 5);
     vm.host.sectorDamage(tag, amount, vmString(vm, type), vmString(vm, protection), flags);
   });
+  // `SectorSound` and `LocalAmbientSound` play from the activating line's front sector
+  // (`activationline->frontsector`); `AmbientSound` is a global sound with no origin.
   define(P.SECTORSOUND, '', (vm, script) => {
     const volume = pop(vm, script), sound = pop(vm, script);
-    vm.host.sectorSound(vmString(vm, sound), volume);
+    vm.host.sectorSound(vmString(vm, sound), volume, script.line?.right?.sectorId);
   });
   define(P.AMBIENTSOUND, '', (vm, script) => {
     const volume = pop(vm, script), sound = pop(vm, script);
@@ -1264,7 +1269,7 @@ function defineWorld() {
   });
   define(P.LOCALAMBIENTSOUND, '', (vm, script) => {
     const volume = pop(vm, script), sound = pop(vm, script);
-    vm.host.sectorSound(vmString(vm, sound), volume);
+    vm.host.sectorSound(vmString(vm, sound), volume, script.line?.right?.sectorId);
   });
   define(P.ACTIVATORSOUND, '', (vm, script) => {
     const volume = pop(vm, script), sound = pop(vm, script);

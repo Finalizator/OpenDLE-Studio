@@ -319,16 +319,31 @@ export function createAudioPlayer(project, onError, AudioContextClass = globalTh
       const level = Number(state.settings?.masterVolume ?? 1);
       const overall = Number.isFinite(level) ? Math.min(Math.max(level, 0), 1) : 1;
       master.gain.value = state.settings?.muted ? 0 : (state.settings?.volume ?? 1) * overall;
-      musicVolume = (state.settings?.musicVolume ?? .5) * overall;
+      // `SetMusicVolume` is a scale the level's own scripts put on the music channel, so it
+      // multiplies the player's slider instead of replacing it; with no call it is 1.
+      const musicScale = Math.max(0, Math.min(1, Number(state.musicScale ?? 1) || 0));
+      musicVolume = (state.settings?.musicVolume ?? .5) * overall * musicScale;
       musicGain.gain.value = state.settings?.muted ? 0 : musicVolume;
       entityAudio.update(state);
-      // ACS `SetMusic` asks the level to change track; the request wins over the
-      // level's default for the rest of the session.
-      if (state.musicRequest?.name && state.musicRequest.name !== musicTrack && state.musicRequest.name !== musicName) {
-        const name = state.musicRequest.name;
+      // ACS `SetMusic` asks the level to change track; the request wins over the level's default
+      // for the rest of the session.
+      let backToDefault = false;
+      if (state.musicRequest?.name) {
+        const name = String(state.musicRequest.name);
         state.musicRequest = null;
-        musicStarted = false;
-        musicRequested = name;
+        // `"*"` means "the level's own music again" — the ZDoom wiki's way to end a boss track.
+        // Storing the star as the request left it shadowing the default for good, so the fight
+        // music played on and the level's theme never came back.
+        backToDefault = name === '*';
+        const wanted = backToDefault ? null : name;
+        // GZDoom's `S_ChangeMusic` returns early when the name it is given is the one already
+        // playing (`CompareNoCase`), so asking for the current track again — or spelling it in
+        // another case — must not restart it from the first bar. This test was case-sensitive
+        // while the lookup below is deliberately not.
+        const playingNames = [musicRequested, musicTrack, musicName].filter(value => typeof value === 'string');
+        const same = wanted !== null && playingNames.some(value =>
+          value.toLowerCase() === wanted.toLowerCase() || musicLumpName(value) === musicLumpName(wanted));
+        if (!same) { musicStarted = false; musicRequested = wanted; }
       }
       const requested = musicRequested || project.environment?.musicAsset || project.environment?.music;
       musicRequested ??= requested || null;
@@ -352,6 +367,12 @@ export function createAudioPlayer(project, onError, AudioContextClass = globalTh
       const track = project.assets.find(asset => asset.kind === 'music' && sameName(asset)) ||
         project.assets.find(asset => asset.kind === 'sound' && asset.music && sameName(asset)) ||
         (requestedTrack ? project.assets.find(asset => asset.kind === 'sound' && asset.music) : null);
+      // `SetMusic("*")` on a level that declares no music means silence, so the track a script
+      // asked for earlier stops instead of playing on with nothing asking for it.
+      if (backToDefault && !track) {
+        music?.stop(); music?.disconnect(); music = null; musicName = null;
+        musicScheduler.stop(); musicScore = null; musicTrack = null; musicStarted = false;
+      }
       if (track && track.kind === 'music' && !musicStarted) {
         musicStarted = true;
         // An embedded WAV/OGG/MP3 track replaced by a MIDI/MUS track must not keep

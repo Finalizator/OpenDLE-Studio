@@ -1,6 +1,6 @@
 import { sectorAt, sectorGeometry } from './sectors.js';
 import { PLAYER_CYLINDER } from './gravity.js';
-import { floorAt, entityHeight, soundEvent } from './combat.js';
+import { floorAt, entityHeight, soundEvent, sectorSoundPosition } from './combat.js';
 import { doomSpecialBehaviour, doomSpecialName } from './doom-specials.js';
 import { specialName } from './line-specials.js';
 import { acsScriptStepRules, programFor } from './map-scripts.js';
@@ -142,7 +142,8 @@ export function moveSector(state, action, { authoredDoor = false, authoredElevat
   // step at a time instead of raising every step in the same moment.
   state.sectorMotions.set(key, { ...action, origin: action.returnHeight ?? sector[action.surface], direction: 'out',
     waiting: 0, starting: Math.max(0, action.startDelay ?? 0) });
-  if (action.sound) soundEvent(state, action.sound, .7);
+  // A moving plane makes its noise in its own sector, as GZDoom's `S_Sound(sector, …)` does.
+  if (action.sound) soundEvent(state, action.sound, .7, sectorSoundPosition(state, action.sectorId));
 }
 
 export function advanceSectors(state, dt) {

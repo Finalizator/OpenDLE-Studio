@@ -308,8 +308,12 @@ function placeThing(state, entity, position, { keepMomentum = false } = {}) {
   state.physics?.teleport(entity.id, position.x, position.y, position.z);
 }
 
-function teleportSound(state) {
-  soundEvent(state, 'DSTELEPT', .7);
+/**
+ * Doom plays the teleport sound at the *destination* (`P_Teleport` sounds the fog thing there),
+ * so it carries the landing place; without one it was heard at full volume from everywhere.
+ */
+function teleportSound(state, position) {
+  soundEvent(state, 'DSTELEPT', .7, position);
 }
 
 registerSpecialExecutor(executeSpecial);
@@ -623,7 +627,7 @@ export function executeSpecial(project, state, special, rawArgs = [], options = 
           else victim.angle = position.angle;
         }
       }
-      if (special === 70) teleportSound(state);
+      if (special === 70) teleportSound(state, position);
       return 1;
     }
     case 74: // Teleport_NewMap
@@ -794,6 +798,8 @@ export function executeSpecial(project, state, special, rawArgs = [], options = 
       const NO_CHANGE = 32767 * 65536;
       if (!arg1 || arg4 < 0 || arg4 > 1 || !(arg5 & 7)) return 0;
       const add = (arg5 & 8) !== 0;
+      // The importer stores a UDMF line `id` in `tag`, which is what `GetLineIdIterator` walks, so
+      // the first argument is matched there.
       for (const wall of state.walls) if (wall.tag === arg1) {
         const side = arg4 ? wall.left : wall.right;
         if (!side) continue;

@@ -82,7 +82,10 @@ test('validation rejects broken sheets, unbounded commands, invalid targets and 
     p => { p.events[0].actions[2].value = 0; },
     p => { p.events[0].forEachType = 'player'; },
     p => { p.events[0].forEachType = 'enemy'; p.events[0].ownerId = 'pickup'; },
-    p => { rule(p, { type: 'timerReady', timer: 'bad name' }, [{ type: 'showMessage', message: 'x' }]); },
+    // A name is free text now (a sky preset is "Sunset Over Mars"), so what is refused is a name
+    // no engine can carry: a control character, or one that is not text at all.
+    p => { rule(p, { type: 'timerReady', timer: 'bad\u0007name' }, [{ type: 'showMessage', message: 'x' }]); },
+    p => { rule(p, { type: 'timerReady', timer: '' }, [{ type: 'showMessage', message: 'x' }]); },
     p => { rule(p, { type: 'always' }, [{ type: 'hitscan', damage: 5, diceSides: 1.5, pellets: 1, spread: 0, range: 100 }]); },
     p => { rule(p, { type: 'always' }, [{ type: 'setEntityHealth', entityId: 'player', health: 10 }]); },
     p => { rule(p, { type: 'playerStat', stat: 'missing', operator: '>', value: 0 }, [{ type: 'showMessage', message: 'x' }]); },
@@ -184,6 +187,10 @@ test('every Engine command has shared editor defaults and validates after adding
       entity.area = { shape: 'box', width: 64, height: 64, depth: 64, radius: 32 };
       if (!value.entityId) value.entityId = entity.id;
     }
+    // A light command needs an object that has a light, the way an area condition needs a volume:
+    // the fixture gives its target one, as a creator would.
+    if (command.type === 'setLight')
+      project.map.entities.find(entity => entity.id === value.entityId).light = { intensity: 1, radius: 64, color: '#ffffff' };
     const isCondition = ENGINE_CONDITIONS.includes(command);
     // An AI frame condition is only legal on a per-enemy rule that is about the actor itself, which
     // is the shape `shared/enemy-script.js` writes — the fixture has to author the same rule.

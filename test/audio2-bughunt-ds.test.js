@@ -118,3 +118,66 @@ test('a sound that fails to decode is reported once, not on every play', async t
   assert.equal(errors.length, 1, `decode failure reported once, got ${errors.length}: ${errors.join(' | ')}`);
   assert.match(errors[0], /malformed PCM/);
 });
+
+/** Two synthesized tracks, so a track change and a "same track again" can be told apart. */
+function twoTrackProject() {
+  const midi = name => ({ id: `music_${name}`, name, kind: 'music', format: 'midi', src: encodeMusic(midiBytes(), 'midi') });
+  return { environment: { music: 'D_TEST', musicAsset: 'music_D_TEST' }, assets: [midi('D_TEST'), midi('D_OTHER')] };
+}
+
+test('SetMusic("*") goes back to the level track instead of shadowing it forever', async t => {
+  // ACS's documented way to end a boss track is `SetMusic("*")`: "the default music as defined in
+  // MAPINFO". The request was stored as the literal star, which then won over the level's own
+  // music for the rest of the session — the boss music played on and the theme never came back.
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const context = new MusicSwitchContext();
+  const player = createAudioPlayer(twoTrackProject(), () => {}, MusicSwitchContext, context);
+  t.after(() => player.dispose());
+  const update = extra => player.update({ settings: { muted: false, volume: 1, musicVolume: 1 }, sounds: [], soundOverflow: 0, ...extra });
+  update({});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(player.musicInfo().track, 'D_TEST', 'the level track plays first');
+  update({ musicRequest: { name: 'D_OTHER' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(player.musicInfo().track, 'D_OTHER', 'the script switched track');
+  update({ musicRequest: { name: '*' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(player.musicInfo().track, 'D_TEST', 'and the star brought the level track back');
+  assert.notEqual(player.musicInfo().requested, '*', 'the star is not a stored request');
+});
+
+test('asking for the track already playing, in another case, does not restart it', async t => {
+  // GZDoom's `S_ChangeMusic` returns early when `mus_playing.name.CompareNoCase(musicname)` matches;
+  // this test was case-sensitive while the track lookup beside it was not, so a script that asked
+  // for its own track again — or spelled it lower case — rewound the music to the first bar.
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const context = new MusicSwitchContext();
+  const player = createAudioPlayer(twoTrackProject(), () => {}, MusicSwitchContext, context);
+  t.after(() => player.dispose());
+  const update = extra => player.update({ settings: { muted: false, volume: 1, musicVolume: 1 }, sounds: [], soundOverflow: 0, ...extra });
+  update({});
+  await new Promise(resolve => setImmediate(resolve));
+  const scheduled = context.oscillators;
+  assert.ok(scheduled > 0, 'the level track is synthesized');
+  update({ musicRequest: { name: 'd_test' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(player.musicInfo().track, 'D_TEST');
+  assert.equal(context.oscillators, scheduled, 'nothing was re-scheduled, so the score is still where it was');
+});
+
+test('SetMusic("*") on a level with no music of its own goes silent', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const context = new MusicSwitchContext();
+  const project = twoTrackProject();
+  project.environment = {};
+  const player = createAudioPlayer(project, () => {}, MusicSwitchContext, context);
+  t.after(() => player.dispose());
+  const update = extra => player.update({ settings: { muted: false, volume: 1, musicVolume: 1 }, sounds: [], soundOverflow: 0, ...extra });
+  update({ musicRequest: { name: 'D_TEST' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(player.musicInfo().track, 'D_TEST');
+  update({ musicRequest: { name: '*' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(player.musicInfo().track, null, 'the script track stopped');
+  assert.equal(player.musicInfo().playing, false);
+});

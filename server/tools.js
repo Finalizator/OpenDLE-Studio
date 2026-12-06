@@ -104,7 +104,7 @@ export const toolDefinitions = [
       labels: z.record(z.array(z.union([z.string().max(120), z.number()]))).optional(),
       translation: z.array(z.string().max(120)).max(8).nullable().optional(),
     } },
-  { name: 'actor_reset', description: 'Restore the project actor table to what the import produced, discarding actor edits.', shape: {} },
+  { name: 'actor_reset', description: 'Clear an actor table that was emptied here. Actor edits cannot be undone in place: the imported table is not kept, so restoring the imported actors needs a re-import, and this tool refuses rather than deleting the table.', shape: {} },
   { name: 'actor_unsupported', description: 'Report the actor action functions the active level\'s actors and weapons call that this runtime cannot execute. Each entry names the function, how many state frames call it and which actors use it, so an imported mod behaviour gap can be diagnosed instead of guessed. Read this before claiming a mod\'s weapon or monster behaviour is complete.', shape: {} },
   { name: 'script_list', description: 'List the ACS map scripts running in the active level: number or name, trigger kind (open/enter/line), argument count, string table size and what the level uses line specials for. Read this before editing or debugging imported map logic.', shape: {} },
   { name: 'script_get', description: 'Read one ACS map script as a disassembly listing (p-code, operands, resolved string indexes) so map logic can be inspected without the original source. Use script_list for the available selectors.', shape: { script: z.string().min(1).max(80) } },
@@ -525,7 +525,15 @@ export function applyTool(project, name, args, context = {}) {
       break;
     }
     case 'actor_reset': {
-      delete next.actors;
+      // There is nothing to restore *from*: the studio keeps one actor table, the edited one, and
+      // the imported table it came from is not retained. Deleting the table looked like a reset and
+      // was a catastrophe — every monster, weapon and projectile in the level lost its state
+      // machine, sounds and AI, the table disappeared from saves and exports, and nothing warned
+      // because the "unknown actor reference" check is skipped when a project has no table.
+      if (next.actors?.length) {
+        throw new Error('Actor edits cannot be undone in place: the studio keeps only the edited actor table. ' +
+          'Re-import the WAD to restore the actors it produced.');
+      }
       break;
     }
     case 'variables_set': {

@@ -10,7 +10,7 @@
  * `switch` lines and any Boom `SWITCHES` lump) plus Doom's own `SW1…`/`SW2…` naming, which is
  * how the compiled-in standard table names every pair it has.
  */
-import { soundEvent } from './combat.js';
+import { soundEvent, wallSoundPosition } from './combat.js';
 import { classicSpecialRepeats, classicSpecialShoots, classicSpecialUses } from './world-motion.js';
 
 /** Doom's `BUTTONTIME`: how long a repeatable switch stays flipped, in tics. */
@@ -125,7 +125,7 @@ export function pressSwitch(project, state, wall, { repeat = false } = {}) {
       if (!repeat) state.spentSwitches.add(wall.id);
       else state.switchReverts.push({ wallId: wall.id, slot, texture: current, seconds: BUTTON_TICS / 35 });
       state.worldRevision++;
-      soundEvent(state, 'DSSWTCHN', .7);
+      soundEvent(state, 'DSSWTCHN', .7, wallSoundPosition(state, wall));
       return true;
     }
     const off = pairs.off.get(current);
@@ -135,7 +135,7 @@ export function pressSwitch(project, state, wall, { repeat = false } = {}) {
     side[slot] = off;
     state.spentSwitches.add(wall.id);
     state.worldRevision++;
-    soundEvent(state, 'DSSWTCHN', .7);
+    soundEvent(state, 'DSSWTCHN', .7, wallSoundPosition(state, wall));
     return true;
   }
   return false;
@@ -160,7 +160,7 @@ export function advanceSwitches(state, dt) {
     revert.seconds -= dt;
     if (revert.seconds > 0) continue;
     reverts.splice(index, 1);
-    soundEvent(state, 'DSSWTCHX', .7);
+    soundEvent(state, 'DSSWTCHX', .7, wallSoundPosition(state, state.walls.find(wall => wall.id === revert.wallId)));
     const side = state.walls.find(wall => wall.id === revert.wallId)?.right;
     if (!side || side[revert.slot] === revert.texture) continue;
     side[revert.slot] = revert.texture;

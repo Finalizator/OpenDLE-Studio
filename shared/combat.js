@@ -50,6 +50,24 @@ export function soundEvent(state, name, volume = 1, position) {
   if (state.sounds.length >= 64) { state.soundOverflow = (state.soundOverflow || 0) + 1; return; }
   state.sounds.push({ name, volume, ...(position ? { x: position.x, y: position.y } : {}) });
 }
+/**
+ * A place to play a sound at: the middle of a sector.
+ *
+ * A door, a lift, a crusher and a switch all make their noise *somewhere*, and GZDoom plays it
+ * from there (`S_Sound(sector, …)`), distance-attenuated and panned. An event with no position
+ * is played at full volume from everywhere, which is what every one of them used to do: a door
+ * closing across the map was as loud as one at the player's shoulder.
+ */
+export function sectorSoundPosition(state, sectorId) {
+  const sector = state.sectors?.find(item => item.id === sectorId);
+  const bounds = sector?.bounds;
+  if (!bounds) return undefined;
+  return { x: (bounds.minX + bounds.maxX) / 2, y: (bounds.minY + bounds.maxY) / 2, z: sector.floorHeight };
+}
+/** The place a wall's own noise comes from: the middle of the sector on its right side. */
+export function wallSoundPosition(state, wall) {
+  return sectorSoundPosition(state, wall?.right?.sectorId) || wall?.start;
+}
 /** The height a thing occupies: its own `z` when set, otherwise its sector floor. */
 export function floorAt(state, position) {
   if (position.z !== undefined && position.z !== null) return position.z;
@@ -814,12 +832,13 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
       // to the ground and made it walk through a level it was supposed to fly over.
       state.physics?.teleport(entity.id, entity.x, entity.y, entity.z);
     } else {
-      // A walker stands on the ground where it arrived, which is the higher of the sector floor,
-      // any model surface there and any solid 3D floor over it — including on the native chase.
-      // Writing the sector floor for a `doomChase` step put every imported monster that walked
-      // onto a terrain or a platform *under* it on the next step, and its own "too high to climb"
-      // rule then froze it there.
-      const ground = floorAt(state, { x, y, elevation: entity.elevation || 0 });
+      // A walker stands on the ground where it arrived: the highest floor under its body box, the
+      // way GZDoom's `P_TryMove` stands the thing on `tmfloorz`. The sector under its centre is
+      // only part of that — the box straddles a step for a tic or two before the centre crosses,
+      // and standing on the lower floor dropped the monster 8 units behind the reference — so the
+      // highest crossing floor (`openingFloor`) is the floor, with any terrain, model surface or
+      // solid 3D floor over the spot raised through `floorAt`.
+      const ground = Math.max(openingFloor, floorAt(state, { x, y, elevation: entity.elevation || 0 }));
       entity.z = ground;
       state.physics?.teleport(entity.id, x, y, ground);
     }

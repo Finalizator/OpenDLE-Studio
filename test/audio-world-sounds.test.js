@@ -95,3 +95,34 @@ test('a sound with no place plays unpanned and is not dropped', async () => {
   assert.ok(started.length >= 1, 'an unpanned effect still plays');
   assert.equal(placed.length, 0, 'nothing was placed');
 });
+
+test('SetMusicVolume is a level scale on the music channel, not the player\'s own slider', () => {
+  // ACS's `SetMusicVolume` scales the music channel relative to its normal level. Writing
+  // `settings.musicVolume` made a script that faded the music out leave the player's saved slider
+  // at zero for every level after it, and the Options menu showed a value the player never chose.
+  const project = () => ({ environment: {}, assets: [],
+    // The music graph is read through the player's own `musicInfo`, so only the gain matters here.
+  });
+  const gains = [];
+  class Context {
+    constructor() { this.destination = {}; this.sampleRate = 8000; this.currentTime = 0; }
+    createGain() {
+      const node = { gain: { value: 1, setValueAtTime() {} }, connect() {}, disconnect() {} };
+      gains.push(node);
+      return node;
+    }
+    createOscillator() { return { frequency: { value: 0 }, detune: { value: 0 }, connect() {}, disconnect() {}, start() {}, stop() {} }; }
+    createBufferSource() { return { buffer: null, loop: false, connect() {}, disconnect() {}, start() {}, stop() {} }; }
+    createBuffer() { return { getChannelData: () => new Float32Array(8) }; }
+    createBiquadFilter() { return { connect() {}, frequency: { value: 0 }, Q: { value: 1 } }; }
+    decodeAudioData() { return Promise.resolve({}); }
+    resume() { return Promise.resolve(); }
+    close() { return Promise.resolve(); }
+  }
+  const settings = { muted: false, volume: 1, musicVolume: .8 };
+  const player = createAudioPlayer(project(), () => {}, Context, new Context());
+  player.update({ settings, sounds: [], soundOverflow: 0, musicScale: .5 });
+  assert.equal(player.musicInfo().volume, .8 * .5, 'the script scale multiplies the slider');
+  assert.equal(settings.musicVolume, .8, 'and the player\'s own setting is untouched');
+  player.dispose();
+});

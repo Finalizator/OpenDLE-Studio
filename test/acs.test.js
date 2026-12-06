@@ -1498,8 +1498,13 @@ test('CallFunc calls an engine builtin: its own operand width, and the answer on
   // the instruction stream two bytes out of step and failed the call, so a shipped map's music
   // fade and its level exit never ran.
   const asm = emitter();
-  // 4.0 fixed, then Sqrt(4.0) == 2.0 fixed.
+  // `Sqrt(262144)`: the plain builtin, which is `floor(sqrt(x))` and not a fixed-point root —
+  // reading 48 as the fixed one made every `Sqrt()` in a script 256 times too large.
   asm.push(262144).ins('CALLFUNC').byte(1).short(48).ins('ASSIGNMAPVAR').byte(0)
+    // `FixedSqrt(262144)` is the fixed-point one: 4.0 fixed in, 2.0 fixed out.
+    .push(262144).ins('CALLFUNC').byte(1).short(49).ins('ASSIGNMAPVAR').byte(2)
+    // `VectorLength` is the two horizontal coordinates, fixed in and out: (3.0, 4.0) is 5.0.
+    .push(196608).push(262144).ins('CALLFUNC').byte(2).short(50).ins('ASSIGNMAPVAR').byte(3)
     // An index this engine does not implement answers zero and is recorded, and the stream is
     // still in step: the next instruction runs.
     .push(0).ins('CALLFUNC').byte(0).short(200).ins('ASSIGNMAPVAR').byte(1)
@@ -1509,7 +1514,9 @@ test('CallFunc calls an engine builtin: its own operand width, and the answer on
   const project = room(0, [], { withScripts: described.mapScripts });
   const state = createRuntime(project);
   stepRuntime(project, state, 1 / 35, new Set());
-  assert.equal(state.scripts.vm.mapVars[0][0], 131072, 'the fixed square root of 4.0 is 2.0');
+  assert.equal(state.scripts.vm.mapVars[0][0], 512, 'the square root of 262144 is 512');
+  assert.equal(state.scripts.vm.mapVars[0][2], 131072, 'the fixed square root of 4.0 is 2.0');
+  assert.equal(state.scripts.vm.mapVars[0][3], 327680, 'a 3-4 triangle is 5 long, in fixed point');
   assert.equal(state.scripts.vm.mapVars[0][1], 0, 'an unimplemented builtin answers zero');
   assert.deepEqual([...state.scripts.vm.unsupported], ['ACSF 200']);
   assert.equal(state.scripts.vm.active.length, 0, 'and the script carried on to its end');

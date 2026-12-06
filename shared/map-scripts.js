@@ -18,7 +18,7 @@ import { morphEntity, unmorphEntity, morphTarget } from './morph.js';
 import { bindCameraTexture } from './cameratextures.js';
 import { requestSky } from './sky.js';
 import { addAmmo } from './player-state.js';
-import { soundEvent, floorAt, launchProjectile, damagePlayer } from './combat.js';
+import { soundEvent, sectorSoundPosition, floorAt, launchProjectile, damagePlayer } from './combat.js';
 import { NORM_FORWARD, NORM_SIDE, resetMomentum } from './player-motion.js';
 import { sectorAt } from './sectors.js';
 import { actorForThing } from './actors.js';
@@ -428,10 +428,11 @@ export function createMapScripts(project, state, callbacks = {}) {
     clearLineSpecial: line => clearLineSpecial(line),
     lineRowOffset: line => line?.right?.offsetY || 0,
     setMusic: (name, order) => { if (name) state.musicRequest = { name, order }; },
-    // ACS's `SetMusicVolume`: the same setting the Options menu's music slider writes, so a script
-    // that fades the music out and the player's own slider cannot disagree.
+    // ACS's `SetMusicVolume` is a *relative* scale on the music channel — 1 is normal and it
+    // starts there — not the player's own slider. Writing the slider made a script that faded the
+    // music out leave the player's saved setting at zero for every level after it.
     setMusicVolume: volume => {
-      state.settings.musicVolume = Math.max(0, Math.min(1, Number(volume) || 0));
+      state.musicScale = Math.max(0, Math.min(1, Number(volume) || 0));
       state.settingsRevision = (state.settingsRevision || 0) + 1;
     },
     changeSky: (first, second) => requestSky(state, first, second),
@@ -440,11 +441,25 @@ export function createMapScripts(project, state, callbacks = {}) {
     sectorDamage: (tag, amount, type, protection, flags = 0) => {
       for (const sector of sectorsTagged(tag)) damageInSector(sector, amount, protection, flags);
     },
-    sectorSound: (name, volume) => { if (name) soundEvent(state, name, Math.max(0, Math.min(1, volume / 127))); },
-    thingSound: (tid, name, volume) => {
+    // `SectorSound`/`LocalAmbientSound` play from the sector the script was activated in; only
+    // `AmbientSound` is global (GZDoom passes no origin for it, `ATTN_NONE`). Every one of them
+    // used to be global, so a scripted machine was as loud at the far end of the map.
+    sectorSound: (name, volume, sectorId) => {
+      if (name) soundEvent(state, name, Math.max(0, Math.min(1, volume / 127)), sectorId ? sectorSoundPosition(state, sectorId) : undefined);
+    },
+    // `ThingSound` plays at *every* thing carrying the tid (`Level->GetActorIterator`), and at
+    // nothing at all when no thing does: the unmatched case used to fall through to an
+    // unpositioned — that is, map-wide — sound.
+    thingSound: (tid, name, volume, activator) => {
       if (!name) return;
-      const source = tid ? state.entities.find(entity => entity.tid === tid) : state.player;
-      soundEvent(state, name, Math.max(0, Math.min(1, volume / 127)), source);
+      const gain = Math.max(0, Math.min(1, volume / 127));
+      if (!tid) {
+        const source = activator && activator !== 'player'
+          ? state.entities.find(entity => entity.id === activator || String(entity.id) === String(activator)) : state.player;
+        soundEvent(state, name, gain, source || undefined);
+        return;
+      }
+      for (const entity of state.entities) if (entity.tid === tid) soundEvent(state, name, gain, entity);
     },
     spawn: options => spawnThing(options),
     spawnSpot: options => {
