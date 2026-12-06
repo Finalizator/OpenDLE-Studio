@@ -479,8 +479,14 @@ export function setSceneObjectAsset(scene, id, asset) {
     return `Projection ${asset.name} set on ${entity.name}`;
   }
   if (use === 'model') {
+    // The other kinds are dropped, the way the sprite branch below drops a model: a node keeps one
+    // picture at a time. `entityRepresentation` tests `projector` before `modelAsset`, so a screen
+    // that kept its projector went on drawing the video plane and the model never appeared — while
+    // the scene canvas (which tests `modelAsset` first) showed the model.
     entity.modelAsset = asset.id;
     delete entity.animation;
+    delete entity.projector;
+    delete entity.media;
     return `Model ${asset.name} set on ${entity.name}`;
   }
   const hadModel = Boolean(entity.modelAsset);

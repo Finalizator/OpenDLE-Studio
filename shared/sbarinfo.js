@@ -325,8 +325,14 @@ export function importSBarInfo(project, assets, definitions, warnings = []) {
           ? [...line].reduce((width, char) => width + bitmapGlyph(raster, char).advance, 0) +
             Math.max(0, raster.cellWidth - (line.length ? bitmapGlyph(raster, [...line].at(-1)).advance : raster.cellWidth))
           : line.length * 8));
-        add(node, 'text', { ...position(integer(a[3]), integer(a[4])), width,
-          height: size * lines.length, fontSize: size, align: 'left', text, ...(raster ? { fontId: raster.id } : {}) }, conditions);
+        // `CommandDrawString` starts at ALIGN_RIGHT and `RealignString` moves `x` left by the
+        // string's width, so the coordinate is the string's *right* edge — the same rule this file
+        // already applies to `drawnumber`. Drawing from `x` to the right shifted every imported
+        // label by its own width, into its neighbour or off the clipped HUD edge.
+        const pos = position(integer(a[3]), integer(a[4]));
+        pos.x -= width;
+        add(node, 'text', { ...pos, width,
+          height: size * lines.length, fontSize: size, align: 'right', text, ...(raster ? { fontId: raster.id } : {}) }, conditions);
       } else if (command === 'drawbar') {
         const bound = binding(a[2]), direction = lower(a[3]), reverse = lower(a[4]) === 'reverse';
         const coord = reverse ? 5 : 4, x = integer(a[coord]), y = integer(a[coord + 1]);
@@ -337,10 +343,18 @@ export function importSBarInfo(project, assets, definitions, warnings = []) {
         const foreground = image(node, value(a[0]));
         const background = value(a[1]) ? image(node, value(a[1])) : null;
         if (!foreground || value(a[1]) && !background) continue;
-        const pos = position(x, y);
-        if (background) add(node, 'image', { ...pos, width: foreground.width, height: foreground.height, assetId: background.id }, conditions);
+        // A patch's hotspot moves the bar, exactly as it moves a `drawimage`: GZDoom's `DrawGraphic`
+        // draws at the texture origin, so a foreground with a 2x3 offset sits two left and three up
+        // of its coordinate. Ignoring it drew the bar low and right and clipped the fill against the
+        // wrong rectangle in both directions.
+        const pos = position(x - (foreground.offsetX || 0), y - (foreground.offsetY || 0));
+        // A background of a different size is not usable: GZDoom draws the foreground over black
+        // instead of stretching it, which is what `background: '#000000'` is here.
+        const sized = background && background.width === foreground.width && background.height === foreground.height;
+        if (background && !sized) warn(node, `SBARINFO bar background ${value(a[1])} is a different size; the bar is drawn on black.`);
+        if (sized) add(node, 'image', { ...pos, width: foreground.width, height: foreground.height, assetId: background.id }, conditions);
         add(node, 'bar', { ...pos, width: foreground.width, height: foreground.height, fillAssetId: foreground.id,
-          binding: bound, maximum: 100, color: '#ffffff', background: '#00000000',
+          binding: bound, maximum: 100, color: '#ffffff', background: sized ? '#00000000' : '#000000',
           fillDirection: direction === 'horizontal' ? reverse ? 'left' : 'right' : reverse ? 'down' : 'up' }, conditions);
       } else warn(node, `Unsupported SBARINFO ${command}; drawing omitted.`);
     }

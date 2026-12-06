@@ -7,7 +7,7 @@ import { createPostFxStack, toDisplaySpace } from './post-fx-pass.js';
 import { LUT_SIZE, lutTableBytes, postFxParamDefault, postFxSignature } from '/shared/post-fx.js';
 import { validateShaders } from '/shared/shaders.js';
 import { sectorGeometry, createSectorIndex, entitySector, sectorShapes, sectorSurfaces, surfaceMaterials } from '/shared/sectors.js';
-import { wallQuadUv, flatUv, brushFaceUv } from '/shared/uv.js';
+import { lowerTextureTop, wallQuadUv, flatUv, brushFaceUv } from '/shared/uv.js';
 import { wallFaceTriangles } from '/shared/wall-openings.js';
 import { brushGeometry, brushPolygonTriangles, isWaterBrush } from '/shared/brushes.js';
 import { waterFaceDrawn, waterSettings } from '/shared/water.js';
@@ -1449,8 +1449,16 @@ export async function createPreview(canvas, project, state, { editor = false, on
           const middle = sideAsset(side, 'middle', side.middle);
           if (!(frontSector.sky && backSector.sky)) wallQuad(wall, a, b, Math.max(floor, backSector.ceilingHeight), ceiling,
             upper, side, light, wall.flags & 8 ? ceiling : backSector.ceilingHeight + (assetMap.get(upper)?.height || 128), true, flip, 'top');
+          // `ML_DONTPEGBOTTOM` pegs a lower texture's *bottom* to the front floor, so its top edge
+          // sits one scaled texture height above that floor (GZDoom's `DoTexture` for
+          // `RENDERWALL_BOTTOM` adds `renderHeight - (backfloor - frontfloor)` to the back floor,
+          // which is the front floor plus the height). Pegging the top to the front *ceiling* put
+          // the picture wherever the ceiling happened to be.
+          const lowerSlot = side.slots?.bottom;
           wallQuad(wall, a, b, floor, Math.min(ceiling, backSector.floorHeight), lower, side, light,
-            wall.flags & 16 ? ceiling : backSector.floorHeight, true, flip, 'bottom');
+            lowerTextureTop({ frontFloor: floor, backFloor: backSector.floorHeight, pegged: Boolean(wall.flags & 16),
+              textureHeight: assetMap.get(lower)?.height || 128,
+              scale: lowerSlot ? (lowerSlot.textureScale ?? 1) : (side.textureScale ?? 1) }), true, flip, 'bottom');
           if (middle) {
             const bottom = Math.max(floor, backSector.floorHeight), top = Math.min(ceiling, backSector.ceilingHeight);
             const height = assetMap.get(middle).height;

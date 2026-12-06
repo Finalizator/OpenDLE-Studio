@@ -10,6 +10,11 @@ export function validateHUDStyle(style, assert) {
     assert(HUD_CSS_PROPERTIES.includes(property), `Unsupported HUD CSS property: ${property}`);
     assert(typeof value === 'string' && value.length <= 300 &&
       !/[{};\\@]|url\s*\(|expression\s*\(|var\s*\(|attr\s*\(/i.test(value), `Unsafe HUD CSS value for ${property}`);
+    // `!important` is a priority flag, not part of the value: `style.setProperty('color', 'red
+    // !important')` does nothing, and `CSS.supports` reports it as unsupported, so a class carrying
+    // one silently painted nothing. A HUD class has no competing rule, so the import drops the flag
+    // (below) and anything written straight into a project is refused instead of stored dead.
+    assert(!/!\s*important\s*$/i.test(value), `HUD CSS ${property} cannot carry !important`);
   }
 }
 
@@ -30,8 +35,13 @@ export function parseHUDCSS(source) {
       if (!declaration.trim()) continue;
       const colon = declaration.indexOf(':');
       if (colon < 0) throw new Error('Invalid HUD CSS declaration');
-      const property = declaration.slice(0, colon).trim().toLowerCase(), value = declaration.slice(colon + 1).trim();
+      const property = declaration.slice(0, colon).trim().toLowerCase();
+      // A browser accepts `color: red !important`. Keeping the flag in the value made the paste
+      // fail with "Browser does not support color: red !important", which blamed the browser for
+      // a value the importer had corrupted.
+      const value = declaration.slice(colon + 1).replace(/!\s*important\s*$/i, '').trim();
       if (!HUD_CSS_PROPERTIES.includes(property)) throw new Error(`Unsupported HUD CSS property: ${property}`);
+      if (!value) throw new Error(`HUD CSS ${property} has no value`);
       properties[property] = value;
     }
     const style = { name: match[1], properties };

@@ -13,6 +13,12 @@
 
 const MAGIC = 'DDS ';
 
+/**
+ * The largest picture this decoder expands: 4096 square. A sky is a quarter of that on a side, and
+ * the limit is what keeps a malformed header from reserving gigabytes before the file is checked.
+ */
+export const MAX_DDS_PIXELS = 4096 * 4096;
+
 const readU32 = (view, offset) => view.getUint32(offset, true);
 
 /** The DDS header fields this module reads, with the parts it needs named. */
@@ -44,8 +50,67 @@ export function parseDdsHeader(bytes) {
     throw new Error(`Unsupported DDS pixel format ${described}; export DXT1/DXT3/DXT5 or 24/32-bit RGB(A)`);
   }
   const bytesPerPixel = uncompressed ? rgbBits / 8 : 0;
-  return { width, height, mipmaps, faces, format: block || `raw${bytesPerPixel * 8}`, fourCc, bytesPerPixel,
-    pixelFlags, caps2 };
+  const masks = [readU32(view, 92), readU32(view, 96), readU32(view, 100), readU32(view, 104)];
+  const header = { width, height, mipmaps, faces, format: block || `raw${bytesPerPixel * 8}`, fourCc, bytesPerPixel,
+    pixelFlags, caps2, channels: uncompressed ? rawChannels(bytesPerPixel, masks) : null,
+    pitch: uncompressed ? rawPitch(width, bytesPerPixel, readU32(view, 8) & 0x8 ? readU32(view, 20) : 0) : 0 };
+  assertDdsSize(bytes, header);
+  return header;
+}
+
+/**
+ * Refuses a picture the file cannot hold.
+ *
+ * The dimensions in the header are the writer's word: a truncated sky or a header-only file still
+ * says `4096x4096`, and allocating that before noticing there are no pixels reserved four gigabytes
+ * for a file of a hundred and twenty-eight bytes. A cubemap is checked for every face it declares
+ * and a single image only for the largest mip, which is the only one this decoder expands.
+ */
+function assertDdsSize(bytes, header) {
+  const { width, height, faces, mipmaps, format, bytesPerPixel } = header;
+  const pixels = width * height;
+  if (!width || !height) throw new Error('DDS image has no width or height');
+  if (pixels > MAX_DDS_PIXELS) throw new Error(`DDS image of ${width}x${height} is too large to decode`);
+  const level = (w, h) => format.startsWith('raw') ? w * h * bytesPerPixel
+    : Math.max(1, Math.ceil(w / 4)) * Math.max(1, Math.ceil(h / 4)) * (format === 'bc1' ? 8 : 16);
+  let base = 0, w = width, h = height;
+  for (let index = 0; index < mipmaps; index++) {
+    base += level(w, h);
+    w = Math.max(1, w >> 1); h = Math.max(1, h >> 1);
+  }
+  // A six-face file needs every face present; one image is complete with its largest mip, which is
+  // what a writer that skipped the chain below it leaves behind.
+  const needed = 128 + (faces > 1 ? faces * base : level(width, height));
+  if (bytes.length < needed) throw new Error(`DDS file is truncated: ${needed} bytes promised, ${bytes.length} present`);
+}
+
+/**
+ * Where each channel sits inside a pixel word.
+ *
+ * A DDS names its channels with four masks instead of by position, and the two disagree: the common
+ * 32-bit `A8R8G8B8` says red is `0x00ff0000`, which in the file's little-endian bytes puts **blue**
+ * first. Reading the bytes left to right answered red as blue and blue as red on every uncompressed
+ * file. A mask of zero is not a channel: `X8R8G8B8` has no alpha and its fourth byte is padding, so
+ * the pixel must decode opaque rather than at whatever the writer left there.
+ *
+ * Files that leave the masks empty (older tools, and this repository's own fixtures) are read as
+ * plain little-endian RGBA, which is what the byte order already assumed.
+ */
+function rawChannels(bytesPerPixel, masks) {
+  const given = masks.some(Boolean) ? masks
+    : [0xff, 0xff00, 0xff0000, bytesPerPixel >= 4 ? 0xff000000 : 0];
+  return given.map(mask => {
+    if (!mask) return null;
+    let shift = 0;
+    while (shift < 32 && ((mask >>> shift) & 1) === 0) shift++;
+    return { shift, max: (mask >>> shift) >>> 0 };
+  });
+}
+
+/** The bytes one row of an uncompressed image takes: DDS pads every row to a four-byte boundary. */
+function rawPitch(width, bytesPerPixel, declared) {
+  const tight = width * bytesPerPixel;
+  return declared >= tight ? declared : Math.ceil(tight / 4) * 4;
 }
 
 /** Expands one BC1 colour block (8 bytes) into 16 RGBA pixels. */
@@ -119,7 +184,7 @@ function decodeBc2Alpha(view, at, out, outOffset, outStride) {
  * times the memory to save a little texture bandwidth the GPU generates for itself.
  */
 export function decodeDdsFace(bytes, header, face = 0) {
-  const { width, height, format, faces, mipmaps, bytesPerPixel } = header;
+  const { width, height, format, faces, mipmaps, bytesPerPixel, pitch, channels } = header;
   const raw = format.startsWith('raw');
   // A block-compressed image is stored as whole 4x4 blocks, so it is decoded into that padded grid
   // and clipped afterwards: a row of blocks is not a row of pixels, and writing block padding into
@@ -132,14 +197,21 @@ export function decodeDdsFace(bytes, header, face = 0) {
   let at = 128 + face * faceSize;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (raw) {
+    // The pixel is read as one little-endian word and each channel taken out by its mask, so a
+    // packed format (the RGB565 mask sets real files use) decodes correctly as well.
+    const [red, green, blue, alpha] = channels;
+    const channel = (word, part) => part ? Math.round(((word & part.max << part.shift) >>> part.shift) * 255 / part.max) : null;
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
-        const source = at + (y * width + x) * bytesPerPixel;
+        const source = at + y * pitch + x * bytesPerPixel;
+        const word = bytesPerPixel >= 4
+          ? view.getUint32(source, true)
+          : bytes[source] | (bytes[source + 1] << 8) | (bytes[source + 2] << 16);
         const target = y * stride + x * 4;
-        out[target] = bytes[source];
-        out[target + 1] = bytes[source + 1];
-        out[target + 2] = bytes[source + 2];
-        out[target + 3] = bytesPerPixel >= 4 ? bytes[source + 3] : 255;
+        out[target] = channel(word, red);
+        out[target + 1] = channel(word, green);
+        out[target + 2] = channel(word, blue);
+        out[target + 3] = alpha ? channel(word, alpha) : 255;
       }
     }
     return out;

@@ -66,8 +66,13 @@ export function sceneNodeDimensions(entity) {
     || (entity.physics?.body !== 'none' ? entity.physics : null);
   if (!volume) return null;
   if (!entity.mesh && ['sphere', 'ball', 'capsule', 'cylinder', 'cone'].includes(volume.shape)) {
-    return { width: (volume.radius || 16) * 2, depth: (volume.radius || 16) * 2,
-      height: ['sphere', 'ball'].includes(volume.shape) ? (volume.radius || 16) * 2 : volume.height || 32 };
+    const radius = volume.radius || 16;
+    // A capsule is at least as tall as its own diameter, the way `areaVolume` and Rapier build it;
+    // reporting the raw height said 400 wide and 96 tall at once, and put the pivot inside the base
+    // so a wide capsule turned about a point that is not its middle.
+    const height = ['sphere', 'ball'].includes(volume.shape) ? radius * 2
+      : volume.shape === 'capsule' ? Math.max(radius * 2, volume.height || 32) : volume.height || 32;
+    return { width: radius * 2, depth: radius * 2, height };
   }
   return { width: volume.width || (volume.radius || 16) * 2, height: volume.height || 32,
     depth: volume.depth ?? volume.thickness ?? 2 };

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { MAX_AUTHORED_LIGHTS } from '../shared/dynamic-lights.js';
 import { existsSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -113,10 +114,12 @@ test('visual validation rejects missing references, unsafe sources, invalid dime
     const project = createProject(); project.assets = [imageAsset()]; change(project);
     assert.throws(() => validateProject(project));
   }
+  // The light budget is `MAX_AUTHORED_LIGHTS` (64), not the 16 the renderer used to take: a map
+  // with 17 authored lights is ordinary and must still validate.
   const project = createProject();
-  for (let i = 0; i < 17; i++) project.map.entities.push({ id: `light${i}`, name: 'Lamp', type: 'light', x: i, y: 0, angle: 0,
-    light: { color: '#ffffff', radius: 128, intensity: 1 } });
-  assert.throws(() => validateProject(project), /16 dynamic/);
+  for (let i = 0; i <= MAX_AUTHORED_LIGHTS; i++) project.map.entities.push({ id: `light${i}`, name: 'Lamp', type: 'light',
+    x: i, y: 0, angle: 0, light: { color: '#ffffff', radius: 128, intensity: 1 } });
+  assert.throws(() => validateProject(project), new RegExp(`${MAX_AUTHORED_LIGHTS} dynamic`));
 });
 test('sector boundaries deduplicate coincident vertices/edges and close a gap in the outline', () => {
   const project = createProject();

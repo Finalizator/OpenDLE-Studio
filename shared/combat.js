@@ -247,7 +247,9 @@ export function geometryDistance(state, origin, direction, range, movement = fal
   const testSector = sector => {
     let distance = (sector.floorHeight - origin.z) / vertical;
     if (distance > 1e-5 && distance < nearest && containsPoint(sector.rings, origin.x + direction.x * distance, origin.y + direction.y * distance)) nearest = distance;
-    if (sector.sky) return;
+    // A sky ceiling stops a shot as much as any other: GZDoom's trace tests the ceiling plane
+    // without asking what is drawn on it, so a bullet fired up in an outdoor area hit the sky
+    // ceiling and one here passed through it into whatever lay beyond.
     distance = (sector.ceilingHeight - origin.z) / vertical;
     if (distance > 1e-5 && distance < nearest && containsPoint(sector.rings, origin.x + direction.x * distance, origin.y + direction.y * distance)) nearest = distance;
   };

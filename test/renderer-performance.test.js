@@ -211,11 +211,14 @@ test('surface material index covers the door and lift faces that appear after a 
   // only exist once it opens, so they must be warmed with the front light.
   assert.ok(keys.has('DOOR/160/#9aa3ab/true'));
   assert.ok(keys.has('DOOR/96/#9aa3ab/true'));
-  assert.ok(keys.has('UPPER_A/160/#9aa3ab/false'));
-  assert.ok(keys.has('LOWER_A/160/#9aa3ab/false'));
-  assert.ok(keys.has('UPPER_B/96/#9aa3ab/false'));
-  assert.ok(keys.has('LOWER_B/96/#9aa3ab/false'));
-  assert.ok(keys.has('ROCK/255/#808080/false'));
+  // `masked` is part of the material key *and* the shader program, so a band warmed with the
+  // wrong flag compiles a material the renderer never draws. Every wall face is alpha-tested
+  // (`wallQuad` passes `true` for solid, upper, lower and middle); only flats are not.
+  assert.ok(keys.has('UPPER_A/160/#9aa3ab/true'));
+  assert.ok(keys.has('LOWER_A/160/#9aa3ab/true'));
+  assert.ok(keys.has('UPPER_B/96/#9aa3ab/true'));
+  assert.ok(keys.has('LOWER_B/96/#9aa3ab/true'));
+  assert.ok(keys.has('ROCK/255/#808080/true'));
   assert.equal(surfaces.length, keys.size, 'duplicate surfaces are collapsed');
   assert.deepEqual(surfaceMaterials([], [], {}), []);
 });

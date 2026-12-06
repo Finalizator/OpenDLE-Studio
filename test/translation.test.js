@@ -39,6 +39,30 @@ test('several Translation properties concatenate and unknown syntax is reported'
   assert.deepEqual(unsupported, ['Desaturate'], 'named engine translations are reported rather than guessed');
 });
 
+test('a reversed translation range keeps its ramp direction', () => {
+  const colors = palette();
+  // GZDoom's `AddIndexRange` swaps a reversed pair *together* — source range and both target
+  // entries — so `120:111=224:235` puts 235 at 111 and 224 at 120. Sorting the two ends separately
+  // swapped those, which drew every such monster ramp light→dark where Doom draws dark→light.
+  const descending = translationLookup(['120:111=224:235'], colors);
+  assert.deepEqual(descending.unsupported, []);
+  assert.equal(descending.lookup.get(colourOf(colors, 111)), colourOf(colors, 235));
+  assert.equal(descending.lookup.get(colourOf(colors, 120)), colourOf(colors, 224));
+  const crossed = translationLookup(['111:122=235:224'], colors);
+  assert.equal(crossed.lookup.get(colourOf(colors, 111)), colourOf(colors, 235));
+  assert.equal(crossed.lookup.get(colourOf(colors, 122)), colourOf(colors, 224));
+  // `AddColorRange` walks a descending range from its second colour back to its first instead of
+  // refusing it, so the gradient is reversed rather than the actor left untranslated.
+  const gradient = translationLookup(['120:111=[255,0,0]:[0,0,255]'], colors);
+  assert.deepEqual(gradient.unsupported, []);
+  assert.equal(gradient.lookup.get(colourOf(colors, 111)), packColour(0, 0, 255));
+  assert.equal(gradient.lookup.get(colourOf(colors, 120)), packColour(255, 0, 0));
+  // A range that names one target reaches every index whichever way it is written.
+  const collapsed = translationLookup(['120:111=153'], colors);
+  assert.equal(collapsed.lookup.get(colourOf(colors, 111)), colourOf(colors, 153));
+  assert.equal(collapsed.lookup.get(colourOf(colors, 120)), colourOf(colors, 153));
+});
+
 test('applying a translation keeps transparency and unmapped pixels', () => {
   const colors = palette();
   const { lookup } = translationLookup(['128:151=80:111'], colors);

@@ -19,6 +19,20 @@ export function wallQuadUv({ length, bottom, top, referenceTop, offsetX = 0, off
   return flip ? [u1, v0, u0, v0, u0, v1, u1, v1] : [u0, v0, u1, v0, u1, v1, u0, v1];
 }
 
+/**
+ * The world height of a lower texture's top edge.
+ *
+ * Doom top-pegs a lower texture to the *back* floor, which is the top of the gap it fills.
+ * `ML_DONTPEGBOTTOM` pegs its bottom to the front floor instead, so its top edge sits one scaled
+ * texture height above that floor — GZDoom reaches the same number by adding
+ * `renderHeight - (backfloor - frontfloor)` to the back floor (`HWWall::DoTexture`). Pegging the
+ * top to the front ceiling, as the renderer did, drew the picture wherever the ceiling happened
+ * to be.
+ */
+export function lowerTextureTop({ frontFloor, backFloor, pegged = false, textureHeight = 128, scale = 1 }) {
+  return pegged ? frontFloor + textureHeight * scale : backFloor;
+}
+
 /** UV for a point on a floor or ceiling plane. */
 export function flatUv(x, y, { textureWidth = 64, textureHeight = 64, scale = 1 } = {}) {
   return [x / (textureWidth * scale), y / (textureHeight * scale)];

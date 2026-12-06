@@ -1019,6 +1019,12 @@ export function mergeBrushes(project, brushIds) {
     // Merging invisible brushes must not make the result appear: the polygon they make is the
     // collider the mapper built, and its visibility came from the parts.
     visible: brushes.every(brush => brush.visible === false) ? false : true,
+    // The same rule for the two traits that decide what the brush *is*: merging water into water,
+    // or a passthrough object into a passthrough object, must not turn the union into a solid wall
+    // the player suddenly collides with. A merge of mixed kinds stays solid, which is what the
+    // mapper asked for by merging a wall with a pool.
+    ...(brushes.every(brush => brush.passable) ? { passable: true } : {}),
+    ...(brushes.every(isWaterBrush) ? { kind: 'water', water: structuredClone(brushes[0].water || {}) } : {}),
     faces, bounds: brushBounds(candidate),
   };
   const firstIndex = project.map.brushes.findIndex(brush => brush.id === brushes[0].id);
@@ -1252,6 +1258,12 @@ export function brushDragSelection(project, baseline, selection, mode, delta = {
     const shift = [snap(delta.x || 0), snap(delta.y || 0), snap(delta.z || 0)];
     faces = facesOf(base).map(face => ({ ...copyFace(face), points: face.points.map(point => add(point, shift)) }));
   }
+  // A live drag re-runs on every pointer move, so a shape that lost its volume leaves the brush
+  // where it was rather than throwing — the same reason `setBrushFacePosition` clamps instead of
+  // refusing. Writing the faces straight through used to skip `commit`'s flatten guard, so a face
+  // dragged through its opposite, or a corner dropped onto another, stored a brush with no corners
+  // at all: invisible, unselectable, and saved into the map.
+  if (brushVertices({ faces }).length < 4) return target;
   target.faces = faces;
   delete target.planes;
   target.bounds = brushBounds(target);

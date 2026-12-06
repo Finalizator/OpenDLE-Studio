@@ -249,7 +249,11 @@ export function cloneEntitiesForPaste(project, entities, point, {
     for (const copy of copies) delete copy.groupId;
   }
   // Mixed selections retain each complete scene instance, not a bag of loose parts.
-  const instanceIds = new Set();
+  //
+  // A loose object is an instance of itself: pasting one lamp with no group used to hand back an
+  // empty set, so the copy lost the visual script that drives it and any joint that hung it from the
+  // world — the status bar said "Lamp copied" and the lamp did nothing.
+  const instanceIds = new Set(mapping.keys());
   for (const original of groups.filter(group => group.kind === 'scene')) {
     const members = source.filter(entity => entity.groupId === original.id);
     if (!members.length) continue;

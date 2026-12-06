@@ -81,8 +81,11 @@ export function translationLookup(specs, palette) {
     if ((match = RGB_RANGE.exec(entry))) {
       // A gradient from the first colour at `from` to the second at `to`, as GZDoom's
       // AddColorRange builds it.
-      const [from, to, ...rgb] = match.slice(1).map(Number);
-      if (from > to || [from, to, ...rgb].some(value => value > 255)) { unsupported.push(entry); continue; }
+      let [from, to, ...rgb] = match.slice(1).map(Number);
+      if ([from, to, ...rgb].some(value => value > 255)) { unsupported.push(entry); continue; }
+      // GZDoom reverses a descending range by walking it from the second colour back to the first
+      // (`AddColorRange` swaps the ends' colours), so refusing the entry left the actor untranslated.
+      if (from > to) { [from, to] = [to, from]; rgb = [...rgb.slice(3), ...rgb.slice(0, 3)]; }
       for (let index = from; index <= to; index++) {
         const t = to === from ? 0 : (index - from) / (to - from);
         remap.set(index, [0, 1, 2].map(channel => Math.round(rgb[channel] + (rgb[channel + 3] - rgb[channel]) * t)));
@@ -91,12 +94,13 @@ export function translationLookup(specs, palette) {
     }
     if ((match = RANGE.exec(entry))) {
       let [from, to, targetFrom, targetTo] = match.slice(1).map(Number);
-      // GZDoom's `AddIndexRange` swaps a reversed pair instead of refusing it, and spreads the
-      // source range across the *whole* target range: `160:167=176:191` is 8 colours stretched
-      // over 16. Copying one for one left the far end of every such ramp unreached.
-      if (from > to) [from, to] = [to, from];
-      if (targetFrom > targetTo) [targetFrom, targetTo] = [targetTo, targetFrom];
-      if (to > 255 || targetTo > 255) { unsupported.push(entry); continue; }
+      // GZDoom's `AddIndexRange` spreads the source range across the *whole* target range:
+      // `160:167=176:191` is 8 colours stretched over 16, and copying one for one left the far end
+      // of every such ramp unreached. A reversed pair is swapped *together* — the source range and
+      // its two target entries — so a descending ramp keeps its direction; sorting the two ends
+      // independently turned every such ramp upside down.
+      if (from > to) { [from, to] = [to, from]; [targetFrom, targetTo] = [targetTo, targetFrom]; }
+      if (to > 255 || Math.max(targetFrom, targetTo) > 255) { unsupported.push(entry); continue; }
       const span = to - from, targetSpan = targetTo - targetFrom;
       for (let offset = 0; offset <= span; offset++) {
         remap.set(from + offset, span ? Math.round(targetFrom + targetSpan * offset / span) : targetFrom);
@@ -104,8 +108,10 @@ export function translationLookup(specs, palette) {
       continue;
     }
     if ((match = RANGE_TO_ONE.exec(entry))) {
-      const [from, to, target] = match.slice(1).map(Number);
-      if (from > to) { unsupported.push(entry); continue; }
+      const [start, end, target] = match.slice(1).map(Number);
+      // One target for both ends, so a reversed source is only a reversed walk: GZDoom swaps the
+      // ends and lands on the same colour for every index between them.
+      const from = Math.min(start, end), to = Math.max(start, end);
       for (let index = from; index <= to; index++) remap.set(index, target);
       continue;
     }

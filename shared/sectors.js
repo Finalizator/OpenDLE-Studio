@@ -206,6 +206,13 @@ export function sectorShapes(rings) {
 // Every surface material the world can show, including the upper/lower/middle faces
 // that only exist once a door or lift moves. The preview compiles these up front so
 // opening a door does not trigger a shader compile mid-game.
+//
+// The `masked` flag is part of the cache key, so it has to be the flag the renderer
+// draws with: every wall texture is alpha-tested (`public/render.js`'s `wallQuad`
+// passes `true` for the solid, upper, lower and middle faces), and only flats are
+// not. Answering the wall bands unmasked compiled a material the renderer never
+// asks for, which left the real one to compile on the frame the door opened — the
+// hitch this function exists to prevent.
 export function surfaceMaterials(sectors, walls, environment = {}) {
   const list = [], seen = new Set();
   const sectorById = new Map((sectors || []).map(sector => [sector.id, sector]));
@@ -221,15 +228,15 @@ export function surfaceMaterials(sectors, walls, environment = {}) {
   }
   for (const wall of walls || []) {
     if (!wall.right && !wall.left) {
-      if (wall.solid) add(wall.assetId, 255, wall.color, false);
+      if (wall.solid) add(wall.assetId, 255, wall.color, true);
       continue;
     }
     for (const side of [wall.right, wall.left]) {
       if (!side) continue;
       const light = sectorById.get(side.sectorId)?.light ?? 255;
       add(side.middle, light, wall.color, true);
-      add(side.upper, light, wall.color, false);
-      add(side.lower, light, wall.color, false);
+      add(side.upper, light, wall.color, true);
+      add(side.lower, light, wall.color, true);
     }
   }
   return list;

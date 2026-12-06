@@ -384,9 +384,21 @@ test('a tuft stands where the board it was painted on stands', () => {
   assert.equal(Math.round(turned.position.z), -50 + 10);
   assert.equal(turned.position.y, 13, 'height is the object\'s own floor plus the tuft\'s');
   assert.equal(turned.yaw, 180, 'and the tuft turns with it');
-  // The quaternion is Y-X-Z: a yaw turns about the world's up, a tilt leans from there.
-  assert.deepEqual(transformQuaternion({ yaw: 90 }).map(value => +value.toFixed(4)), [0, .7071, 0, .7071]);
+  // The quaternion is Y-X-Z: a yaw turns about the world's up, a tilt leans from there. The yaw is a
+  // *map* angle, and a map angle turns the other way from three's +Y — the same conversion
+  // `entity-visuals.js` makes — so +90° is a negative quarter turn here. A positive one turned each
+  // tuft twice as far as the board and pointed it at the mirror of where it was painted.
+  assert.deepEqual(transformQuaternion({ yaw: 90 }).map(value => +value.toFixed(4)), [0, -.7071, 0, .7071]);
   assert.deepEqual(transformQuaternion({}).map(value => +value.toFixed(4)), [0, 0, 0, 1]);
+  // Placing a point and turning a tuft use one convention: the board's +x and the tuft's +x agree.
+  const boardTurn = instanceTransform([1, 0, 0, 0, 1, 0, 0], { x: 0, z: 0, height: 0, yaw: 30 }).position;
+  const [qx, qy, qz, qw] = transformQuaternion({ yaw: 30 });
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const twist = cross([qx, qy, qz], [1, 0, 0]).map(component => 2 * component);
+  const twist2 = cross([qx, qy, qz], twist);
+  const leaned = [1, 0, 0].map((value, axis) => value + qw * twist[axis] + twist2[axis]);
+  assert.ok(Math.abs(leaned[0] - boardTurn.x) < 1e-6 && Math.abs(leaned[2] - boardTurn.z) < 1e-6,
+    `the tuft leans where the board turned it (${leaned[0].toFixed(3)}, ${leaned[2].toFixed(3)})`);
   const lean = transformQuaternion({ tiltX: 20 });
   assert.ok(Math.abs(Math.hypot(...lean) - 1) < 1e-9, 'a rotation quaternion stays unit length');
 });

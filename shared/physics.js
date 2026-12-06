@@ -144,7 +144,12 @@ export function collisionMesh(project, triangulate, { sectors: liveSectors, movi
       for (const face of triangulate(shape.outer, shape.holes)) {
         const [a, b, c] = face.map(index => points[index]);
         triangle([a.x, sector.floorHeight, a.y], [b.x, sector.floorHeight, b.y], [c.x, sector.floorHeight, c.y]);
-        if (!sector.sky) triangle([a.x, sector.ceilingHeight, a.y], [b.x, sector.ceilingHeight, b.y], [c.x, sector.ceilingHeight, c.y]);
+        // A sky ceiling is still a ceiling to anything that moves through it. Skipping it here, so
+        // that the sky pass could draw it, meant the collider for an outdoor sector had no roof:
+        // an Archvile blast or a scripted launch carried the player straight out of the level, and
+        // GZDoom clamps at `ceilingz` whatever the flat is (`p_mobj.cpp`).
+        if (sector.ceilingHeight > sector.floorHeight)
+          triangle([a.x, sector.ceilingHeight, a.y], [b.x, sector.ceilingHeight, b.y], [c.x, sector.ceilingHeight, c.y]);
       }
     }
   }
@@ -1172,7 +1177,12 @@ export function createPhysics(project, state, R, triangulate) {
           let fallSpeed = verticalSpeed;
           if (swimVertical !== null) {
             const waterDrag = Math.min(1, Math.max(.1, Number(swim.settings.drag) || 3) * step);
-            verticalSpeed += (swimVertical - verticalSpeed) * waterDrag;
+            // `swimTarget` answers map units per second — its own clamp is `±swimSpeed`/`sinkSpeed`,
+            // the units a water preset is written in — while `verticalSpeed` is metres per second
+            // here, like every other speed the controller takes. Using the target as metres gave the
+            // swimmer 64 times their speed: a 48 u/s climb became 48 m/s (3,072 u/s) and a sludge
+            // body sank at 60 m/s, so any pool threw the player out of the water.
+            verticalSpeed += (swimVertical / PHYSICS_SCALE - verticalSpeed) * waterDrag;
             fallSpeed = verticalSpeed;
           } else if (!classic) {
             verticalSpeed = grounded ? GGROUND_PRESS

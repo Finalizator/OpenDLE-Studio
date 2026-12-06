@@ -681,6 +681,32 @@ test('actor state artwork is imported for spawned actors and drives their animat
   assert.equal(project.spriteClips.find(clip => clip.id === states.death).loop, false);
 });
 
+test('a zero-tic state draws nothing and does not stretch the clip it starts', () => {
+  // Doom's `VILE G 0 A_VileStart` runs its action and walks straight past the picture, so the
+  // Missile animation is `G 10, H..O 8, P 20` — 94 tics. Counting the zero-tick frame as one tic
+  // set the clip's shared duration to `1 + 10`, which played every frame 11 tics long.
+  const project = createProject();
+  project.assets = [];
+  project.spriteClips = [];
+  for (const letter of ['A', 'G', 'H']) project.assets.push({ id: `asset_VILE${letter}0`, name: `VILE${letter}0`,
+    kind: 'sprite', width: 40, height: 56, offsetX: 20, offsetY: 56, src: 'data:image/png;base64,AAAA' });
+  project.actors = [{ id: 'actor_vile', name: 'VileTest', doomedNum: 4242, flags: { MONSTER: true }, states: {
+    labels: { Spawn: 0, Missile: 1 },
+    frames: [
+      { kind: 'frame', sprite: 'VILE', letter: 'A', duration: 10, actions: [], label: 'Spawn' },
+      { kind: 'frame', sprite: 'VILE', letter: 'G', duration: 0, actions: [{ name: 'A_VileStart' }], label: 'Missile' },
+      { kind: 'frame', sprite: 'VILE', letter: 'G', duration: 10, actions: [], label: 'Missile' },
+      { kind: 'frame', sprite: 'VILE', letter: 'H', duration: 8, actions: [], label: 'Missile' },
+      { kind: 'goto', target: 'Missile', targetIndex: 1, label: 'Missile' },
+    ] } }];
+  project.map.entities.push({ id: 'vile1', type: 'enemy', doomType: 4242, x: 0, y: 0, angle: 0 });
+  installActorSpriteStates(project);
+  const vile = project.map.entities.find(entity => entity.id === 'vile1');
+  const clip = project.spriteClips.find(item => item.id === vile.spriteStates.attack);
+  assert.deepEqual(clip.frames, ['asset_VILEG0', 'asset_VILEH0'], 'the zero-tick frame has no picture');
+  assert.equal(Math.round(clip.seconds * 35), 10, 'the clip runs at the duration of the frames it shows');
+});
+
 test('a mod thing is mapped through its DECORATE class, not left as a grey placeholder', () => {
   // Lullaby places 3,214 things under its own editor numbers. Without reading the actor
   // table when the map is mapped, every one of them was an unnamed placeholder with no

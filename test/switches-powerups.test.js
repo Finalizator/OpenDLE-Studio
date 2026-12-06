@@ -372,7 +372,11 @@ test('an import keeps the switch pairs its ANIMDEFS declares, and imports both p
     const names = new Set(project.assets.map(asset => asset.name.toUpperCase()));
     // The map shows only one half of the pair, so the other half is imported for the press.
     assert.ok(names.has('SW1BROWN') && names.has('SW2BROWN'), 'both pictures are imported');
-    assert.equal(switchPairs(project).on.size, 1);
+    // The declared pair is the one that must survive; the map's *other* switch pictures now pair
+    // up too (their `SW2` half is imported with them), so the total is no longer one.
+    const pairs = switchPairs(project), byId = new Map(project.assets.map(asset => [asset.id, asset]));
+    const off = project.assets.find(asset => asset.name === 'SW1BROWN'), on = project.assets.find(asset => asset.name === 'SW2BROWN');
+    assert.equal(byId.get(pairs.on.get(off.id))?.name, 'SW2BROWN', 'the declared pair is known');
     assert.deepEqual(warnings.filter(warning => /switch/i.test(warning)), []);
   });
 

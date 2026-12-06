@@ -9,7 +9,7 @@
 // the studio's slots and a whole-game save file carry, so a save means the same thing everywhere:
 // which level, where the player stands, what they carry, and enough of the world to carry on.
 
-import { GAME_SAVE_VERSION } from './save-game.js';
+import { GAME_SAVE_VERSION, saveRecordIntact } from './save-game.js';
 import { MAX_SAVE_FILE_BYTES, saveFileName } from './save-files.js';
 
 /** Doom's six slots, which is what the generated save and load screens draw. */
@@ -89,6 +89,9 @@ export function createSaveStore(storage, { identity = 'game', now = () => new Da
         try { record = this.readSlot(index + 1); }
         catch (error) { return `Damaged: ${error.message.replace(/^save slot \d+ (?:is damaged: )?/, '')}`; }
         if (!record) return '';
+        // A record whose snapshot no longer matches its checksum loads as an error, so the label has
+        // to say so rather than advertise a healthy save.
+        if (!saveRecordIntact(record)) return 'Damaged: the snapshot does not match its checksum';
         const when = Number.isFinite(Date.parse(record.createdAt)) ? new Date(record.createdAt).toLocaleString() : 'unknown time';
         return `${record.levelId || 'Level'} / ${when}`;
       });

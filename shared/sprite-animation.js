@@ -402,6 +402,12 @@ function actorStateClip(project, actor, state, label) {
   let seconds = 0;
   let previous = null, run = 0;
   for (const frame of actorFrameRun(actor, label)) {
+    // A zero-tic state runs its actions but is never drawn — `AActor::SetState` walks straight
+    // past it — so it contributes no picture and no time. Clamping it to one tic gave the whole
+    // clip a duration of `1 + next`: the Archvile's `VILE G 0` (which starts the fire) made every
+    // Missile frame 11 tics long instead of 8, and the Revenant's `SKEL J 0` ran its attack 27%
+    // fast. Neither is a sprite, so there is nothing to show for them.
+    if (frame.duration === 0) continue;
     const sprite = String(frame.sprite || '').toUpperCase();
     const id = spriteFrameId(project, sprite, frame.letter);
     if (!id) continue;

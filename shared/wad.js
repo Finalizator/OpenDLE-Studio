@@ -358,7 +358,11 @@ function actorRoleOf(actor, byName) {
   // no cubes, no monsters out of them and no way to end. Their states say what they are.
   if (isBossBrainActor(actor)) return 'enemy';
   if (names.has('inventory') || names.has('pickup') || names.has('custominventory')) return 'pickup';
-  if (flags.SHOOTABLE) return 'enemy';
+  // A shootable thing is only a monster when it has health to lose: `hurtActor` refuses an actor
+  // with no health, so a pillar that is `+SHOOTABLE +INVULNERABLE +NODAMAGE` and declares no
+  // Health (Lullaby's RotPillar) was imported as a monster with 0 hit points — a kill-count entry
+  // that can never die and never fights.
+  if (flags.SHOOTABLE && (actor.health || 0) > 0) return 'enemy';
   return 'decoration';
 }
 
@@ -368,12 +372,13 @@ export function importWadMap(wad, mapName, { encodeImage, images, sounds = new M
   const mapLumps = [];
   for (let index = start + 1; index < wad.lumps.length && !wad.maps.includes(wad.lumps[index].name); index++) mapLumps.push(wad.lumps[index]);
   const textMap = mapLumps.find(lump => lump.name === 'TEXTMAP');
-  let source, data;
+  let source, data, udmfNotes = [];
   if (textMap) {
     if (textMap.size > LIMITS.udmfTextBytes) throw new Error(`UDMF TEXTMAP exceeds ${LIMITS.udmfTextBytes / 1024 / 1024} MiB`);
     const text = new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(wad.buffer, textMap.start, textMap.size));
     source = parseUDMF(text);
     data = udmfRecords(source);
+    udmfNotes = data.notes || [];
   }
   // Exactly GZDoom's rule: a BEHAVIOR lump means the Hexen binary layout, where lines
   // and things carry argument bytes and 16/20 byte records. A map saved in that layout
@@ -623,7 +628,7 @@ export function importWadMap(wad, mapName, { encodeImage, images, sounds = new M
     'Eight-way sprite views, mirrored patches, gunfire wake-up and directional chase are imported. Action functions without an engine equivalent are reported by name instead of silently ignored. ACS map scripts run natively; ACS source-level features outside the compiled script module (custom ZScript functions) are not executed.',
     'Single-player skill flags are retained; New Game difficulty selects placement at runtime. Unknown thing types appear as colored placeholders.',
   ];
-  warnings.push(...scriptWarnings, ...actorWarnings);
+  warnings.push(...scriptWarnings, ...actorWarnings, ...udmfNotes);
   if (source) {
     warnings.push(`UDMF ${source.namespace} geometry imported natively. Original global/block properties are retained in importSource as an import snapshot, not live gameplay state. Later visual edits change native map data, not that snapshot.`);
     if (sectors.some(sector => sector.light < 0 || sector.light > 255)) warnings.push('UDMF lightlevel values outside 0-255 are clamped for the current renderer; original values are preserved in importSource.');

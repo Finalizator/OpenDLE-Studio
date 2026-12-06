@@ -120,6 +120,41 @@ statusbar fullscreen, fullscreenoffsets {
   vertical.fillDirection = 'sideways';
   assert.throws(() => validateProject(project), /fill direction/);
 });
+test('a bar is drawn at its patch hotspot, and a mismatched background is not stretched over it', () => {
+  // A patch's hotspot moves a bar the way it moves a `drawimage`: GZDoom's `DrawGraphic` draws at
+  // the texture origin. Ignoring it drew the bar a couple of units low and right of where the
+  // artist put it, and clipped the fill against the wrong rectangle.
+  const bars = (offsetX, offsetY, emptyWidth = 20) => {
+    const project = installEngineScripts(createProject(), { includeHUD: false });
+    const warnings = [];
+    const assets = { assets: project.assets, has: name => ['FILL', 'EMPTY'].includes(name), get(name) {
+      if (!project.assets.some(asset => asset.id === name)) project.assets.push({ id: name, name, kind: 'sprite',
+        width: name === 'EMPTY' ? emptyWidth : 20, height: 10, offsetX, offsetY,
+        src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z1S8AAAAASUVORK5CYII=' });
+      return name;
+    } };
+    importSBarInfo(project, assets, [{ name: 'test/SBARINFO',
+      source: 'statusbar normal { drawbar "FILL", "EMPTY", health, horizontal, 100, 40; }' }], warnings);
+    const bar = project.hud.elements.find(element => element.fillAssetId === 'FILL');
+    const background = project.hud.elements.find(element => element.assetId === 'EMPTY');
+    return { bar, background, warnings };
+  };
+  const centred = bars(0, 0);
+  const offset = bars(2, 3);
+  assert.equal(offset.bar.x, centred.bar.x - 2, 'the foreground hotspot moves the bar left by its offset');
+  assert.equal(offset.bar.y, centred.bar.y - 3, 'and up by its offset');
+  assert.equal(offset.background.x, centred.background.x - 2, 'the background moves with it');
+  assert.equal(offset.background.y, centred.background.y - 3);
+
+  // GZDoom only draws the background when it is the same size as the foreground; otherwise it
+  // clears the bar's rectangle to black, so a 30-wide picture must not be stretched over a 20-wide
+  // bar (CSS `background-size: 100% 100%` did exactly that).
+  const mismatched = bars(2, 3, 30);
+  assert.equal(mismatched.background, undefined, 'the wrong-sized background is not drawn');
+  assert.equal(mismatched.bar.background, '#000000', 'the bar is drawn on black instead');
+  assert.ok(mismatched.warnings.some(warning => /different size/.test(warning)), 'and the author is told why');
+});
+
 test('unsupported condition branches are omitted as units, not displayed unconditionally', () => {
   const { project, warnings } = fixture(`statusbar normal {
     ininventory CustomCounter { drawimage "CUSTOM", 0, 0; } else { drawimage "EMPTY", 0, 0; }

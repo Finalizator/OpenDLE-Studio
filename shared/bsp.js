@@ -415,17 +415,29 @@ const VOLUME_ENTITY = /^(trigger_.*|func_(illusionary|water|ladder|areaportal|ar
 function brushSource(view, bytes, info) {
   const { lumps, version } = info;
   const quake3 = version >= 46;
+  const quake2 = !quake3 && version === 38;
+  // Quake 2 numbers its lumps differently from both its neighbours: its texinfo is lump 5 and its
+  // brushes and brushsides are 14 and 15, where Quake 1 has texinfo at 6 and Quake 3 has brushes at
+  // 8 and sides at 9. Reading a Quake 2 map with the Quake 1 numbers took the *faces* lump as
+  // texinfo and the *pop* lump as brushsides, so a spec-conformant Quake 2 file imported as a level
+  // with no geometry in it.
   const planes = records(view, lumps[quake3 ? 2 : 1], quake3 ? 16 : 20, planeReader);
-  const materials = quake3 ? shaders(view, bytes, lumps[1]) : miptexNames(view, bytes, lumps[2]);
-  const texinfo = quake3 ? [] : records(view, lumps[6], 76, (data, at) => ({ name: text(bytes, at + 40, 32) || null }));
+  // Quake 2 names its materials in the texinfo records (`dtexinfo_t.texture`), not in a miptex
+  // directory, so it has no separate name table.
+  const materials = quake3 ? shaders(view, bytes, lumps[1]) : quake2 ? [] : miptexNames(view, bytes, lumps[2]);
+  // `texinfo_t` is 40 bytes in Quake 1 and 64 in Quake 2 (two `vecs[3]`, two scalars and a 32-byte
+  // name), and the name is at the end of the record rather than past it.
+  const texinfo = quake3 ? [] : quake2
+    ? records(view, lumps[5], 64, (data, at) => ({ name: text(bytes, at + 32, 32) || null }))
+    : records(view, lumps[6], 76, (data, at) => ({ name: text(bytes, at + 40, 32) || null }));
   // Quake 2 puts a brush's contents in the brush record; Quake 3 puts it on the shader each side uses.
-  const brushes = records(view, lumps[quake3 ? 8 : 15], 12, (data, at) => ({
+  const brushes = records(view, lumps[quake3 ? 8 : quake2 ? 14 : 15], 12, (data, at) => ({
     firstSide: data.getInt32(at, true), sides: data.getInt32(at + 4, true),
     ...(quake3 ? {} : { contents: data.getInt32(at + 8, true) }),
   }));
   const sides = quake3
     ? records(view, lumps[9], 8, (data, at) => ({ plane: data.getInt32(at, true), texture: data.getInt32(at + 4, true) }))
-    : records(view, lumps[16], 4, (data, at) => ({ plane: data.getUint16(at, true), texture: data.getInt16(at + 2, true) }));
+    : records(view, lumps[quake2 ? 15 : 16], 4, (data, at) => ({ plane: data.getUint16(at, true), texture: data.getInt16(at + 2, true) }));
   const textureOf = side => {
     if (side.texture < 0) return DEFAULT_TEXTURE;
     if (!quake3) return texinfo[side.texture]?.name ?? DEFAULT_TEXTURE;

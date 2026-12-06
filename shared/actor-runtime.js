@@ -89,6 +89,19 @@ function syncActorSprite(project, state, entity, actor, runtime) {
 }
 
 /** Persistent per-entity actor state, created on first use. */
+/**
+ * The last real frame before `index`, skipping keywords.
+ *
+ * `Wait`/`Fail` are not states: GZDoom's `FStateDefinitions::SetWait` points the *previous*
+ * state at itself, so the frame before the keyword repeats forever and its action runs again on
+ * every pass. Stalling on a phantom frame instead froze the actor — an Acolyte whose Spawn is
+ * `AGRD A 5 A_Look2; Wait;` never looked a second time, so it never woke.
+ */
+function previousFrameIndex(frames, index) {
+  for (let at = index - 1; at >= 0; at--) if (frames[at].kind === 'frame') return at;
+  return null;
+}
+
 export function actorStateOf(entity) {
   return entity.actorState ||= { index: null, tics: 0, target: null, threshold: 0, reactionTime: 0,
     moveDir: -1, flags: new Map(), inventory: new Map(), cooldown: 0, firedThisTic: false };
@@ -227,7 +240,13 @@ export function actorTic(project, state, entity, moveTarget = true, onAIAction =
       runtime.entered = false;
       if (frame.kind === 'stop') { runtime.index = null; runtime.stopped = true; return; }
       if (frame.kind === 'null') { runtime.index = null; runtime.stopped = true; runtime.gone = true; return; }
-      if (frame.kind === 'wait') return;
+      if (frame.kind === 'wait' || frame.kind === 'fail') {
+        const previous = previousFrameIndex(frames, runtime.index);
+        if (previous === null) return;
+        runtime.index = previous;
+        frame = frames[previous];
+        continue;
+      }
       if (frame.kind === 'goto' || frame.kind === 'loop') {
         const target = frame.kind === 'loop' ? frame.label : frame.target;
         let resolved = labelIndex(actor, target) ?? stateTargetIndex(actor.states.labels, target);
@@ -595,7 +614,13 @@ export function projectileTic(project, state, projectile) {
       if (frame.kind === 'stop' || frame.kind === 'null') {
         machine.index = null; machine.stopped = true; return;
       }
-      if (frame.kind === 'wait') return;
+      if (frame.kind === 'wait' || frame.kind === 'fail') {
+        const previous = previousFrameIndex(frames, machine.index);
+        if (previous === null) return;
+        machine.index = previous;
+        frame = frames[previous];
+        continue;
+      }
       if (frame.kind === 'goto' || frame.kind === 'loop') {
         const target = frame.kind === 'loop' ? frame.label : frame.target;
         machine.index = labelIndex(actor, target) ?? stateTargetIndex(actor.states.labels, target);
@@ -1283,8 +1308,16 @@ function startActorDeath(project, state, entity, damageType = null) {
   entity.floating = false;
   entity.skullfly = null;
   const gibHealth = -(Number(actor?.health) || 20);
-  if (entity.health < gibHealth && setActorState(project, entity, 'XDeath', { restart: true })) entity.gibbed = true;
-  else setActorState(project, entity, 'Death', { restart: true });
+  let entered = false;
+  if (entity.health < gibHealth) {
+    entered = Boolean(setActorState(project, entity, 'XDeath', { restart: true }));
+    if (entered) entity.gibbed = true;
+  }
+  if (!entered) entered = Boolean(setActorState(project, entity, 'Death', { restart: true }));
+  // An actor table with no Death state will never reach `A_NoBlocking`, so nothing would ever
+  // take the corpse out of the collision world and it would be a wall for the rest of the level.
+  // A table that *has* one keeps blocking until its own death frame unblocks it, as Doom does.
+  if (!entered) { entity.solid = false; state.physics?.remove(entity.id); }
   actorTic(project, state, entity, false);
   const runtime = actorStateOf(entity);
   if (runtime.tics > 1) runtime.tics = Math.max(1, runtime.tics - (doomRandomByte(state, 'ActorDie') & 3));
@@ -3029,7 +3062,10 @@ export function initialiseActorEntities(project, entities, { instantReaction = f
     // spitter as decorations. Their states are the fight, so they become live actors here too —
     // otherwise an existing campaign could never reach its own ending without a re-import.
     if (actor && entity.type !== 'enemy' && isBossBrainActor(actor)) entity.type = 'enemy';
-    if (actor && entity.type === 'decoration' && actorFlag(actor, 'SHOOTABLE', entity)) entity.type = 'enemy';
+    // Only a shootable actor with health becomes a live enemy: `hurtActor` refuses one without,
+    // so promoting a healthless pillar made a monster that can never be killed or take a turn.
+    if (actor && entity.type === 'decoration' && actorFlag(actor, 'SHOOTABLE', entity) && (actor.health || 0) > 0)
+      entity.type = 'enemy';
     if (actor && entity.type === 'decoration' && actorFlag(actor, 'SOLID', entity)) {
       entity.radius ??= actor.radius;
       entity.height ??= actor.height;

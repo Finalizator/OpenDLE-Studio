@@ -377,6 +377,10 @@ export function tweenAngle(entity, tween, heading) {
 /** Advances every tween and leaves `state.pathCompleted` naming the ones that just finished. */
 export function advancePathTweens(project, state, dt) {
   const tweens = state.pathTweens;
+  // The list names the routes that finished *this* frame. Leaving the previous frame's answer in
+  // place told the physics that a tween still owns the object for the rest of the session, so it
+  // kept recomputing `elevation` and a finished crate never rode a lift again.
+  state.pathCompleted = [];
   if (!tweens?.length) return 0;
   const finished = [];
   let moved = 0;

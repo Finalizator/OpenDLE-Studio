@@ -38,18 +38,21 @@ test('Engine defaults are portable editable sheets and installation never overwr
   // fraction of a unit, not the whole four that a fixed velocity would have produced.
   assert.ok(state.player.x > -180 && state.player.x < -179, `the walk moved the player: ${state.player.x}`);
   for (let frame = 0; frame < 30; frame++) stepRuntime(project, state, .05, new Set(['KeyW']));
+  // The player tics at 35 Hz while a frame is .05 s, so a single frame carries one *or* two tics
+  // and a per-frame delta reads 45.7 or 91.4 rather than the speed. Twenty frames are exactly
+  // one second — 35 tics — which averages the tic clock away.
   const before = state.player.x;
-  stepRuntime(project, state, .05, new Set(['KeyW']));
+  for (let frame = 0; frame < 20; frame++) stepRuntime(project, state, .05, new Set(['KeyW']));
   // The sheet's `forward` is the speed the player settles at, in units per second.
-  const reached = (state.player.x - before) / .05;
+  const reached = (state.player.x - before) / 1;
   assert.ok(Math.abs(reached - 80) < 3, `top speed ${reached}`);
   // Walking is the default, so holding the speed key is what settles the same sheet at twice the
   // typed speed — Doom's own ratio between `normforwardmove` walking and running.
   const running = createRuntime(project);
   for (let frame = 0; frame < 40; frame++) stepRuntime(project, running, .05, new Set(['KeyW', 'ShiftLeft']));
   const mark = running.player.x;
-  stepRuntime(project, running, .05, new Set(['KeyW', 'ShiftLeft']));
-  assert.ok(Math.abs((running.player.x - mark) / .05 - 160) < 6, 'the speed key doubles the sheet speed');
+  for (let frame = 0; frame < 20; frame++) stepRuntime(project, running, .05, new Set(['KeyW', 'ShiftLeft']));
+  assert.ok(Math.abs((running.player.x - mark) - 160) < 6, 'the speed key doubles the sheet speed');
   const input = project.eventSheets.find(sheet => sheet.name === 'Input');
   input.enabled = false;
   const next = createRuntime(project);
@@ -182,8 +185,12 @@ test('every Engine command has shared editor defaults and validates after adding
       if (!value.entityId) value.entityId = entity.id;
     }
     const isCondition = ENGINE_CONDITIONS.includes(command);
+    // An AI frame condition is only legal on a per-enemy rule that is about the actor itself, which
+    // is the shape `shared/enemy-script.js` writes — the fixture has to author the same rule.
+    const aiFrame = command.type === 'actorAIFrame';
+    if (aiFrame) value.entityId = '$self';
     rule(project, isCondition ? value : { type: 'always' }, isCondition ? [{ type: 'showMessage', message: 'yes' }] : [value],
-      { sheetId: project.eventSheets[0].id });
+      { sheetId: project.eventSheets[0].id, ...(aiFrame ? { forEachType: 'enemy' } : {}) });
     if (command.type === 'spawnEntity') { value.templateId = 'pickup'; value.x = 0; value.y = 0; }
     validateProject(project);
   }

@@ -305,7 +305,12 @@ export function instanceTransform(instance, origin = null) {
  */
 export function transformQuaternion({ yaw = 0, tiltX = 0, tiltZ = 0 } = {}) {
   const half = value => (Number(value) || 0) * Math.PI / 360;
-  const axisY = [0, Math.sin(half(yaw)), 0, Math.cos(half(yaw))];
+  // A map angle turns the other way from three's +Y: `instanceTransform` places a point at
+  // `(x·cos − z·sin, x·sin + z·cos)`, which is a *negative* rotation about Y, and every other map
+  // angle in the engine converts the same way (`entity-visuals.js` builds `sin(−angle)`). Using the
+  // same sign here turned each tuft twice as far as the board, so grass on a board turned 30° leaned
+  // 60° from the stroke that painted it.
+  const axisY = [0, Math.sin(-half(yaw)), 0, Math.cos(-half(yaw))];
   const axisX = [Math.sin(half(tiltX)), 0, 0, Math.cos(half(tiltX))];
   const axisZ = [0, 0, Math.sin(half(tiltZ)), Math.cos(half(tiltZ))];
   const multiply = (a, b) => [

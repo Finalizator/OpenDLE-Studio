@@ -158,15 +158,23 @@ test('copy and paste retain each instance and remap its scripts, without modifyi
   const copied = cloneEntitiesForPaste(project, source, { x: 200, y: 200 });
   project.map.entities.push(...copied.entities);
   project.events.push(...copied.events);
-  assert.equal(copied.events.length, 2);
+  // One rule per copied scene instance *plus* the loose object's own `collect` rule: a single
+  // object carries its script the same way a scene instance does.
+  assert.equal(copied.events.length, 3);
   assert.equal(new Set(copied.entities.slice(0, 4).map(entity => entity.groupId)).size, 2);
   const root = copied.entities[0], child = copied.entities[1];
   assert.equal(sceneInstanceOf(project, child.id).rootId, root.id);
   assert.equal(child.parentId, root.id);
   assert.equal(copied.entities[4].groupId, undefined);
-  assert.equal(copied.events[0].ownerId, root.id);
-  assert.equal(copied.events[0].condition.entityId, root.id);
-  assert.equal(copied.events[0].actions[0].value, 'chassis', 'signal payload is literal');
+  // Events keep the project's own order, so the loose object's rule comes first; the scene rule is
+  // the one the copied root owns.
+  const sceneRule = copied.events.find(event => event.ownerId === root.id);
+  assert.equal(sceneRule.condition.entityId, root.id);
+  assert.equal(sceneRule.actions[0].value, 'chassis', 'signal payload is literal');
+  // And the loose object keeps its own rule, retargeted at the copy rather than at the original.
+  const looseRule = copied.events.find(event => event.ownerId === copied.entities[4].id);
+  assert.ok(looseRule, 'a loose object carries its script into the copy');
+  assert.equal(looseRule.condition.entityId, '$self', 'a self-reference stays relative to whichever object owns it');
   assert.equal(project.events.find(event => event.ownerId === terminal.id).condition.entityId, terminal.id);
   assert.throws(() => cloneEntitiesForPaste(project, [placed.entities[0]], null), /whole scene instance/);
   assert.doesNotThrow(() => validateProject(project));

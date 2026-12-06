@@ -10,7 +10,15 @@ const itemTypes = new Set([8, 83, 2011, 2012, 2013, 2014, 2015, 2018, 2019, 2022
   2026, 2045]);
 const countsKill = entity => entity.type === 'enemy' && entity.doomType !== 3006;
 const countsItem = entity => entity.type === 'pickup' && (entity.doomType === undefined || itemTypes.has(entity.doomType));
-const secretSector = sector => sector.special === 9 || sector.special >= 32 && Boolean(sector.special & 128);
+/**
+ * Whether a sector is secret.
+ *
+ * Doom marks one with sector special 9, and GZDoom translates that to `SECRET_MASK` (`0x0400`,
+ * `xlat/doom.txt`: "sector 9 = SECRET_MASK"). A ZDoom/UDMF map writes the bit itself, which the
+ * importer keeps verbatim. The bit was tested as 128, which is neither number, so no UDMF level ever
+ * counted a secret — the intermission reported 0% however much of the map was explored.
+ */
+const secretSector = sector => sector.special === 9 || Boolean((Number(sector.special) || 0) & 0x0400);
 const fields = ['level', 'kills', 'items', 'secrets', 'time', 'next'];
 const variable = field => `intermission_${field}`;
 

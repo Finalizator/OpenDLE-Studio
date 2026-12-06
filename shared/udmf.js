@@ -109,6 +109,8 @@ export function parseUDMF(text) {
 
 export function udmfRecords(document) {
   const byType = type => document.blocks.filter(block => block.type === type).map(block => block.properties);
+  // Property values the project cannot hold exactly, reported instead of silently changed.
+  const notes = [];
   function number(p, key, fallback, { integer = false, min = -65536, max = 65536 } = {}) {
     const value = p[key] ?? fallback;
     if (!Number.isFinite(value) || value < min || value > max || integer && !Number.isInteger(value)) throw new Error(`UDMF ${key} has invalid numeric value`);
@@ -136,7 +138,16 @@ export function udmfRecords(document) {
       const value = p[key] ?? 1;
       // A negative scale mirrors the texture, which GZDoom maps do use; the magnitude is what
       // has to be sane. Rejecting the sign made an ordinary modded map refuse to import.
-      if (!textureScaleInRange(value)) throw new Error(`UDMF ${key} must be between ${MIN_TEXTURE_SCALE} and ${MAX_TEXTURE_SCALE} (negative mirrors)`);
+      if (!Number.isFinite(value)) throw new Error(`UDMF ${key} is not a number`);
+      if (!textureScaleInRange(value)) {
+        // GZDoom has no limit on a surface scale and a real mod uses one: Lullaby's MAP01 scales
+        // a ceiling flat by -21. Throwing here lost the whole level over a picture the project
+        // can only stretch so far, so the magnitude is clamped to the project's range and the
+        // original stays in the import snapshot.
+        const magnitude = Math.min(MAX_TEXTURE_SCALE, Math.max(MIN_TEXTURE_SCALE, Math.abs(value)));
+        notes.push(`UDMF ${key} ${value} is outside ${MIN_TEXTURE_SCALE}-${MAX_TEXTURE_SCALE}; clamped to ${Math.sign(value) * magnitude}.`);
+        return Math.sign(value) * magnitude;
+      }
       return value;
     };
     const value = checked(xKey);
@@ -206,5 +217,6 @@ export function udmfRecords(document) {
       flags: (bool(p, 'skill1') || bool(p, 'skill2') ? 1 : 0) | (bool(p, 'skill3') ? 2 : 0) |
         (bool(p, 'skill4') || bool(p, 'skill5') ? 4 : 0) | (bool(p, 'ambush', false) ? 8 : 0) | (bool(p, 'single') ? 0 : 16),
     })),
+    notes,
   };
 }

@@ -72,11 +72,13 @@ test('a goto to a relative target follows the index the importer worked out', ()
   const missile = frames[frames.length - 1].kind === 'goto' ? frames.length - 1 : null;
   assert.notEqual(seeIndex, -1);
   const gotoFrame = missile ?? frames.length - 1;
-  frames[gotoFrame] = { kind: 'goto', target: 'See+1', targetIndex: seeIndex + 1, label: 'Missile' };
+  // `Label+offset` is understood by the label lookup now, so the name has to be one no label and
+  // no offset can resolve for this to test the stored index.
+  frames[gotoFrame] = { kind: 'goto', target: 'Nowhere', targetIndex: seeIndex + 1, label: 'Missile' };
   setActorState(project, guard, 'Missile');
   actorStateOf(guard).index = gotoFrame;
   actorTic(project, state, guard);
-  // The label "See+1" does not exist; the stored index does.
+  // The label "Nowhere" does not exist; the stored index does.
   assert.equal(actorStateOf(guard).index, seeIndex + 1);
 });
 

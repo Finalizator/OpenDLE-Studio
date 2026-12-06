@@ -202,6 +202,19 @@ function decode(value, budget = { nodes: 0 }, depth = 0) {
   return result;
 }
 
+/**
+ * Whether a stored save record still matches its own checksum.
+ *
+ * The save screen labels its slots from the record alone, so it needs the same test the loader runs
+ * — otherwise a slot whose snapshot was damaged reads as a healthy save and refuses to load, which
+ * is the report that screen always gets.
+ */
+export function saveRecordIntact(record) {
+  if (!record || typeof record !== 'object' || Array.isArray(record) || typeof record.checksum !== 'string') return false;
+  const { checksum: savedChecksum, ...content } = record;
+  return checksum(content) === savedChecksum;
+}
+
 // An accidental-corruption check, not an authentication mechanism.
 function checksum(value) {
   const text = JSON.stringify(value);
@@ -358,6 +371,12 @@ function validateRuntime(project, state, baseline) {
       (project.events || []).some(event => event.id === id.slice(0, cut) &&
         (event.forEachType || state.entities.some(entity => entity.id === id.slice(cut + 1) &&
           entity.spawnedFrom === event.ownerId)))) continue;
+    // A `for each (projectile)` rule fires once per *missile*, and a missile is not a map object:
+    // its owner id is the missile's own number (`runtime.js` records `event.id:ownerId`). The
+    // whitelist above is built from map entities, so one such rule — and every imported Doom
+    // project ships them — made every later save of the level unloadable, blamed on an addon.
+    if (cut > 0 && /^\d+$/.test(id.slice(cut + 1)) &&
+      (project.events || []).some(event => event.id === id.slice(0, cut) && event.forEachType === 'projectile')) continue;
     fail('invalid fired event');
   }
   for (const [key, allowed] of [['keys', KEYS], ['weapons', WEAPONS]])
@@ -470,7 +489,13 @@ function validateRuntime(project, state, baseline) {
   for (const projectile of state.projectiles) {
     if (!plain(projectile) || !Number.isInteger(projectile.id) || projectile.id <= 0 || projectileIds.has(projectile.id) ||
       !['x', 'y', 'z', 'dx', 'dy', 'dz', 'age', 'speed', 'damage', 'diceSides', 'radius'].every(key => Number.isFinite(projectile[key])) ||
-      !['$player', ...entityIds].includes(projectile.ownerId)) fail('invalid projectile');
+      // A shooter the engine spawned and then removed — `Thing_Remove`, or the engine's own
+      // `remove_dead_enemies` — leaves its missile in flight, which is normal: `forgetEntity` cleans
+      // every other per-id record and the missile flies on. Requiring a live owner made a save taken
+      // in those seconds refused for the whole level.
+      !(projectile.ownerId === '$player' || entityIds.has(projectile.ownerId) ||
+        typeof projectile.ownerId === 'string' &&
+        (projectile.ownerId.startsWith('spawned_') || projectile.ownerId.startsWith('acs_spawn_')))) fail('invalid projectile');
     projectileIds.add(projectile.id);
   }
   for (const impact of state.impacts) {
@@ -538,8 +563,7 @@ export function restoreGameSave(project, record, identity) {
     !identity.length || record.identity !== identity) fail('save belongs to a different game or version');
   if (typeof record.createdAt !== 'string' || !Number.isFinite(Date.parse(record.createdAt)) ||
     typeof record.checksum !== 'string' || !Object.hasOwn(record, 'physicsData')) fail('invalid record metadata');
-  const { checksum: savedChecksum, ...content } = record;
-  if (checksum(content) !== savedChecksum) fail('snapshot checksum mismatch');
+  if (!saveRecordIntact(record)) fail('snapshot checksum mismatch');
   let selected = project;
   if (project.game) {
     const level = project.game.levels.find(level => level.id === record.levelId);

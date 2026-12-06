@@ -8,7 +8,7 @@ import { skyDomeV } from '../shared/sky-dome.js';
 // ------------------------------------------------------------------------------- DDS
 
 /** A DDS file: the 128-byte header, then whatever the caller puts after it. */
-function dds({ width, height, fourCc = 'DXT1', faces = 1, rgbBits = 0, rgb = false, payload }) {
+function dds({ width, height, fourCc = 'DXT1', faces = 1, rgbBits = 0, rgb = false, masks = [], payload }) {
   const bytes = new Uint8Array(128 + payload.length);
   const view = new DataView(bytes.buffer);
   bytes.set([0x44, 0x44, 0x53, 0x20], 0); // "DDS "
@@ -22,6 +22,7 @@ function dds({ width, height, fourCc = 'DXT1', faces = 1, rgbBits = 0, rgb = fal
   view.setUint32(80, rgb ? 0x40 : fourCc ? 0x4 : 0, true);
   if (fourCc) for (let index = 0; index < 4; index++) bytes[84 + index] = fourCc.charCodeAt(index);
   view.setUint32(88, rgbBits, true);
+  masks.forEach((mask, index) => view.setUint32(92 + index * 4, mask, true));
   view.setUint32(108, 0x1000, true);
   view.setUint32(112, faces === 6 ? 0xfc00 | 0x200 : 0, true);
   bytes.set(payload, 128);
@@ -111,6 +112,36 @@ test('a DDS in a pixel format this engine cannot expand is refused, not read as 
   const plain = new Uint8Array([10, 20, 30, 40, 50, 60]);
   const image = decodeDds(dds({ width: 2, height: 1, fourCc: '', rgb: true, rgbBits: 24, payload: plain }));
   assert.deepEqual([...image.faces[0]], [10, 20, 30, 255, 40, 50, 60, 255]);
+});
+
+test('an uncompressed DDS is read by its channel masks, not by byte order', () => {
+  // `A8R8G8B8` names red as 0x00ff0000, so the file's little-endian bytes are blue, green, red,
+  // alpha. Reading them left to right answered a pure red sky as a pure blue one.
+  const red = [0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000];
+  const image = decodeDds(dds({ width: 1, height: 1, fourCc: '', rgb: true, rgbBits: 32, masks: red,
+    payload: new Uint8Array([0, 0, 255, 255]) }));
+  assert.deepEqual([...image.faces[0]], [255, 0, 0, 255]);
+  // `X8R8G8B8` uses the same masks with no alpha channel: the fourth byte is padding, so the pixel
+  // is opaque whatever the writer left in it. It used to become that padding as an alpha value.
+  const opaque = decodeDds(dds({ width: 1, height: 1, fourCc: '', rgb: true, rgbBits: 32,
+    masks: [0x00ff0000, 0x0000ff00, 0x000000ff, 0], payload: new Uint8Array([0, 255, 0, 0x77]) }));
+  assert.deepEqual([...opaque.faces[0]], [0, 255, 0, 255]);
+  // A packed mask is a real format too, and the mask decides where each five or six bits lands.
+  const packed = decodeDds(dds({ width: 1, height: 1, fourCc: '', rgb: true, rgbBits: 32,
+    masks: [0xf800, 0x07e0, 0x001f, 0], payload: new Uint8Array([0x00, 0xf8, 0, 0]) }));
+  assert.deepEqual([...packed.faces[0]], [255, 0, 0, 255]);
+});
+
+test('an uncompressed DDS row is read at its padded pitch', () => {
+  // DDS pads every row of an uncompressed image to four bytes, so a 3x2 24-bit image stores twelve
+  // bytes a row, not nine. Reading the tight nine shifted the second row onto the first row's
+  // padding and answered its pixels from the neighbours.
+  const rows = [];
+  for (let y = 0; y < 2; y++) rows.push(0, 0, 255, 0, 255, 0, 255, 0, 0, 0, 0, 0);
+  const image = decodeDds(dds({ width: 3, height: 2, fourCc: '', rgb: true, rgbBits: 24,
+    masks: [0x00ff0000, 0x0000ff00, 0x000000ff, 0], payload: new Uint8Array(rows) }));
+  const red = [255, 0, 0, 255], green = [0, 255, 0, 255], blue = [0, 0, 255, 255];
+  assert.deepEqual([...image.faces[0]], [...red, ...green, ...blue, ...red, ...green, ...blue]);
 });
 
 // --------------------------------------------------------------------------- coverage

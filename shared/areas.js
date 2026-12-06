@@ -144,9 +144,14 @@ export function physicsVolume(entity, floorHeight = 0) {
   const height = Number(physics.height) || 0, radius = Number(physics.radius) || 0;
   const base = Number.isFinite(entity.z) ? entity.z : (floorHeight || 0) + (entity.elevation || 0);
   const shape = physics.shape === 'ball' ? 'sphere' : physics.shape === 'capsule' ? 'capsule' : 'box';
+  // A capsule is never shorter than its own diameter, the same rule `areaVolume` states and Rapier
+  // builds (`capsule(max(0, height/2 - radius), radius)`), so a radius of 200 with a height of 96 is
+  // a 400-unit sphere. Reading the raw height drew a quarter-size wireframe at the wrong pivot: the
+  // box the mapper picks and drags was not the solid the player hits.
   const half = shape === 'box'
     ? { width: physics.width / 2, depth: physics.depth / 2, height: height / 2 }
-    : { width: radius, depth: radius, height: (shape === 'sphere' ? radius * 2 : height) / 2 };
+    : { width: radius, depth: radius,
+      height: shape === 'sphere' ? radius : Math.max(radius, height / 2) };
   return { shape, radius, body: physics.body, sensor: Boolean(physics.sensor),
     center: { x: entity.x, y: entity.y, z: base + half.height }, half, angle: Number(entity.angle) || 0 };
 }

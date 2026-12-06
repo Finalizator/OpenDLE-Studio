@@ -66,6 +66,25 @@ test('OBJ inline comments do not discard valid faces or rename their materials',
   assert.equal(json.materials[0].name, 'STONE');
 });
 
+test('an OBJ that gives only some faces a normal derives one for the rest', () => {
+  // A corner written without a `vn` was stored as (0,0,0), so a group that mixed the two lit the
+  // un-normalled triangles as if they faced nowhere — black shading on a model the author had
+  // modelled correctly, merely with one face lacking a normal.
+  const text = ['v 0 0 0', 'v 1 0 0', 'v 0 1 0', 'v 2 0 0', 'v 3 0 0', 'v 2 1 0',
+    'vn 0 0 1', 'f 1//1 2//1 3//1', 'f 4 5 6'].join('\n');
+  const { json, binary } = readModel(objToGlb(text, { name: 'mixed' }), 'glb');
+  const primitive = json.meshes[0].primitives[0];
+  const accessor = json.accessors[primitive.attributes.NORMAL];
+  assert.ok(accessor, 'the group keeps its normal attribute');
+  const view = json.bufferViews[accessor.bufferView], base = view.byteOffset || 0;
+  const floats = new DataView(binary.buffer, binary.byteOffset, binary.byteLength);
+  for (let index = 0; index < accessor.count; index++) {
+    const at = base + index * 12;
+    const normal = [floats.getFloat32(at, true), floats.getFloat32(at + 4, true), floats.getFloat32(at + 8, true)];
+    assert.ok(Math.hypot(...normal) > .9, `vertex ${index} has a unit normal, not a zero one`);
+  }
+});
+
 test('OBJ rejects invalid face indices as complete faces instead of stitching unrelated triangles', () => {
   const vertices = 'v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvn 0 0 1\n';
   for (const face of ['f 1 99 2', 'f 1 2.5 3', 'f 1 0 3', 'f 1 -99 3',
@@ -171,6 +190,24 @@ test('MODELDEF keeps the model, the frame and the way it turns', () => {
   assert.equal(definition.useActorPitch, true);
   assert.equal(modelForFrame(definition, 'PLAY', 'A')?.file, 'RotStar.obj');
   assert.equal(modelForFrame(definition, 'PLAY', 'B'), null, 'a frame the block does not name has no model');
+});
+
+test('MODELDEF is a token stream: several keywords on one line all apply, and [ \\ ] are frames', () => {
+  // A MODELDEF is not line-based, so `Model 0 "star.obj" Rotating` on one line is two statements.
+  // Reading the block line by line took the rest of the line as the mesh's arguments, so `Rotating`
+  // and everything after it was dropped and the model stood still.
+  const [oneLine] = parseModelDefs(['Model RotStar { Model 0 "star.obj" Rotating Rotation-Vector 0 0 1 ' +
+    'Rotation-Speed 0.5 FrameIndex PLAY AB 0 0 }']);
+  assert.deepEqual(oneLine.models, [{ index: 0, file: 'star.obj' }]);
+  assert.equal(oneLine.rotating, true);
+  assert.deepEqual(oneLine.rotationVector, [0, 0, 1]);
+  assert.equal(oneLine.rotationSpeed, 0.5);
+  assert.deepEqual(oneLine.frames.map(frame => frame.letter), ['A', 'B']);
+  // Doom's frame letters run `A`-`Z` and then `[`, `\` and `]` (frames 26-28 of `r_defs.h`); the
+  // alphabet was `A`-`Z` only, so a model on one of those three frames never showed.
+  const [brackets] = parseModelDefs(['Model Bracket { Model 0 "brackets.obj" FrameIndex HEAD [\\] 0 0 }']);
+  assert.deepEqual(brackets.frames.map(frame => frame.letter), ['[', '\\', ']']);
+  assert.equal(modelForFrame(brackets, 'HEAD', ']').file, 'brackets.obj');
 });
 
 test('MODELDEF attaches a model asset to the actor of the same name', () => {

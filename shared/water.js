@@ -12,7 +12,7 @@
  * disagree about what is wet.
  */
 
-import { brushBounds, brushContains, facesOf, isWaterBrush } from './brushes.js';
+import { brushBounds, brushContains, facePlane, facesOf, isWaterBrush } from './brushes.js';
 
 export { isWaterBrush };
 
@@ -85,10 +85,30 @@ export function waterVolumes(brushes) {
       // The water line is the brush's own top; a mapper who wants the surface lower draws the
       // brush to that height, which keeps one number rather than two that can disagree.
       surfaceZ: Number.isFinite(brush.water?.surfaceZ) ? brush.water.surfaceZ : maxZ,
+      // ...but `maxZ` is the top of the *bounding box*. A pool whose top is not level — rotated, or
+      // built as a wedge — draws a sloping surface, and the box top stood up to a brush height above
+      // it, so a swimmer's depth and Doom's waterlevel were measured from a plane the water is not
+      // at. The upward faces are kept so the line can be evaluated where the body is.
+      topFaces: Number.isFinite(brush.water?.surfaceZ) ? []
+        : facesOf(brush).map(face => facePlane(face)).filter(plane => plane.normal[2] > .05),
+      explicitSurface: Number.isFinite(brush.water?.surfaceZ),
       settings: waterSettings(brush),
     });
   }
   return volumes;
+}
+
+/** The water line of one volume over one point: its own top face there, not its bounding box. */
+function surfaceZAt(volume, x, y) {
+  if (volume.explicitSurface) return volume.surfaceZ;
+  let top = null;
+  for (const plane of volume.topFaces || []) {
+    const [nx, ny, nz] = plane.normal;
+    const z = (plane.distance - nx * x - ny * y) / nz;
+    if (z < volume.minZ - .01 || z > volume.maxZ + .01) continue;
+    if (top === null || z > top) top = z;
+  }
+  return top ?? volume.surfaceZ;
 }
 
 /**
@@ -119,8 +139,10 @@ export function waterAt(volumes, point) {
   for (const volume of volumes || []) {
     if (z > volume.surfaceZ) continue;
     if (!inVolume(volume, x, y, z, 1e-3)) continue;
-    if (best && best.surfaceZ >= volume.surfaceZ) continue;
-    best = { id: volume.id, surfaceZ: volume.surfaceZ, depth: volume.surfaceZ - z, settings: volume.settings, volume };
+    const surfaceZ = surfaceZAt(volume, x, y);
+    if (z > surfaceZ) continue;
+    if (best && best.surfaceZ >= surfaceZ) continue;
+    best = { id: volume.id, surfaceZ, depth: surfaceZ - z, settings: volume.settings, volume };
   }
   return best;
 }
@@ -137,13 +159,15 @@ export function swimLevel(volumes, { x, y, feet, height = 56 }) {
   let best = null;
   for (const volume of volumes || []) {
     if (!(feet < volume.surfaceZ)) continue;
+    const surfaceZ = surfaceZAt(volume, x, y);
+    if (!(feet < surfaceZ)) continue;
     // The body is wet when its middle is in the volume; the surface can be anywhere above the
     // feet, so the probe is capped just under the water line rather than at the middle.
-    if (!inVolume(volume, x, y, Math.min(volume.surfaceZ - .01, feet + height / 2), 1e-3)) continue;
-    const under = clamp((volume.surfaceZ - feet) / Math.max(1, height), 0, 1);
+    if (!inVolume(volume, x, y, Math.min(surfaceZ - .01, feet + height / 2), 1e-3)) continue;
+    const under = clamp((surfaceZ - feet) / Math.max(1, height), 0, 1);
     const level = under >= 1 ? 3 : under >= .5 ? 2 : 1;
-    if (!best || volume.surfaceZ > best.surfaceZ) {
-      best = { level, surfaceZ: volume.surfaceZ, under, id: volume.id, settings: volume.settings };
+    if (!best || surfaceZ > best.surfaceZ) {
+      best = { level, surfaceZ, under, id: volume.id, settings: volume.settings };
     }
   }
   return best;
@@ -161,7 +185,7 @@ export function buoyancyFraction(volumes, centre) {
   let fraction = 0, settings = null;
   for (const volume of volumes || []) {
     if (!inVolume(volume, x, y, z, FLOAT_BAND)) continue;
-    const share = clamp((volume.surfaceZ - z + FLOAT_BAND) / (FLOAT_BAND * 2), 0, 1);
+    const share = clamp((surfaceZAt(volume, x, y) - z + FLOAT_BAND) / (FLOAT_BAND * 2), 0, 1);
     if (share > fraction) { fraction = share; settings = volume.settings; }
   }
   return { fraction, settings };

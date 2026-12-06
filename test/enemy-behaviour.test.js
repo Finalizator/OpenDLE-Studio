@@ -313,10 +313,13 @@ test('an actor left below its sector floor is moved back up and reported', () =>
 });
 
 test('an actor above its floor and a physics body are left alone', () => {
-  const { project, state } = room();
+  const { state } = room();
   const guard = state.entities.find(entity => entity.id === 'guard');
+  // The correction pass itself is what is being measured. Going through `stepRuntime` here would
+  // also run gravity, which legitimately drops a thing placed above the floor — the assertion
+  // would then be reading the fall, not the correction.
   guard.z = 24;
-  stepRuntime(project, state, 1 / 35, new Set());
+  settleGroundActors(state);
   assert.equal(guard.z, 24, 'a height above the floor is never pulled down');
   assert.equal(state.groundCorrections, undefined);
   // Rigid bodies are simulated by Rapier, which already rests them on the floor, so

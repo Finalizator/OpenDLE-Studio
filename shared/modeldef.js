@@ -30,6 +30,20 @@ function stripComments(text) {
     .replace(/\/\/[^\n]*/g, ' ');
 }
 
+/**
+ * Keywords that start a statement inside a `Model` block.
+ *
+ * MODELDEF is a token stream, not a line format, so `Model 0 "star.obj" Rotating` on one line is two
+ * statements — and reading the block line by line took the whole rest of the line as the mesh's
+ * arguments, losing `Rotating` and every keyword that followed it. Splitting before a keyword
+ * restores the statement boundaries without having to know how many arguments each one takes, which
+ * is what a token parser would have to get right for keywords this importer does not model.
+ */
+const STATEMENT_KEYWORD = /\s(?=(?:rotation-vector|rotation-speed|useactorpitch|useactorroll|useactortranslation|inheritactorpitch|angleoffset|pitchoffset|rolloffset|frameindex|baseframe|skinindex|model|zscale|offset|rotating|animation|frame|scale)\b)/gi;
+
+/** Doom's sprite frame letters: `A`-`Z`, then `[`, `\` and `]` (frames 26-28 in `r_defs.h`). */
+const FRAME_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]';
+
 /** The tokens of one quoted or bare argument. */
 function argumentsOf(rest) {
   const values = [];
@@ -71,7 +85,7 @@ function parseModelBlock(name, body) {
     rotationVector: [...DEFAULT_ROTATION_VECTOR], rotationSpeed: 1, rollOffset: 0, pitchOffset: 0,
     angleOffset: 0, scale: [1, 1, 1], offset: [0, 0, 0], useActorPitch: false, useActorRoll: false,
   };
-  for (const rawLine of body.split(/[\r\n;]/)) {
+  for (const rawLine of body.replace(STATEMENT_KEYWORD, '\n').split(/[\r\n;]/)) {
     const line = rawLine.trim();
     if (!line) continue;
     const [keyword, ...rest] = line.split(/\s+/);
@@ -89,7 +103,7 @@ function parseModelBlock(name, body) {
         if (args.length >= 4) {
           const sprite = String(args[0]).toUpperCase(), letters = String(args[1]).toUpperCase();
           const model = Number(args[2]) || 0, frame = Number(args[3]) || 0;
-          for (const letter of new Set(letters)) if (letter >= 'A' && letter <= '\u005a') record.frames.push({ sprite, letter, frame, model });
+          for (const letter of new Set(letters)) if (FRAME_LETTERS.includes(letter)) record.frames.push({ sprite, letter, frame, model });
         }
         break;
       case 'rotating': record.rotating = true; break;

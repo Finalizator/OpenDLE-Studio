@@ -35,10 +35,16 @@ export const PANEL_SECTIONS = {
   scene: ['scenes', 'actors', 'assets'],
   assets: ['assets'],
   logs: [],
-  scriptlets: [],
+  // A scriptlet is a rule with its own sheet, so that is what installing one writes — and the panel
+  // is not read-only, whatever `Docs/multi-window.md` says: its Install button adds both. Answering
+  // `[]` meant the detached window's work was merged away and the rules vanished.
+  scriptlets: ['events', 'eventSheets', 'eventGroups'],
   tweaks: [],
   about: [],
-  addons: [],
+  // Installing an addon brings its rules, its assets and any HUD it declares (`shared/addons.js`).
+  addons: ['addons', 'events', 'eventSheets', 'eventGroups', 'assets', 'hud'],
+  // The skybox panel edits the environment and the saved presets.
+  skybox: ['environment', 'skyPresets'],
 };
 
 /** The sections a detached panel is allowed to write. */

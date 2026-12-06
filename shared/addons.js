@@ -418,7 +418,19 @@ export function stripAddonCommands(project, types) {
     }
   };
   sweep(project);
-  for (const level of project.game?.levels || []) sweep(level.data);
+  // A dormant level's `data` is shared between every undo snapshot (`cloneProjectForEdit` keeps one
+  // `game`), so sweeping it in place rewrote history: after removing an addon, Undo could not bring
+  // the addon's commands back on the levels that were not being edited. Replace the level with a copy
+  // instead of writing into the shared object, which is the rule `updateAsset` states for every
+  // shared section.
+  if (Array.isArray(project.game?.levels)) {
+    project.game = { ...project.game, levels: project.game.levels.map(level => {
+      if (!level?.data) return level;
+      const data = structuredClone(level.data);
+      sweep(data);
+      return { ...level, data };
+    }) };
+  }
   return removed;
 }
 
@@ -496,8 +508,11 @@ export function removeAddon(project, id, { strip = true } = {}) {
   // A level remembers which assets it draws with. The list is bookkeeping rather than authorship, so a
   // stale entry is pruned instead of refusing the removal over artwork the level no longer has.
   const gone = new Set((backup?.assets || []).filter(asset => asset.addonId === id).map(asset => asset.id));
-  for (const level of project.game?.levels || []) {
-    if (Array.isArray(level.assetIds) && gone.size) level.assetIds = level.assetIds.filter(assetId => !gone.has(assetId));
+  if (Array.isArray(project.game?.levels) && gone.size) {
+    // Same rule: a new array on a new level record, so an undo snapshot keeps the list it was taken
+    // with.
+    project.game = { ...project.game, levels: project.game.levels.map(level =>
+      Array.isArray(level?.assetIds) ? { ...level, assetIds: level.assetIds.filter(assetId => !gone.has(assetId)) } : level) };
   }
   if (backup) {
     try { validateLive(project); }

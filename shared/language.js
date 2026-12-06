@@ -64,13 +64,16 @@ export function parseLanguage(text) {
       }
       value = joined;
     } else value = value.replace(/;\s*$/, '');
-    value = value.replace(/\\(x[0-9a-fA-F]{1,2}|[\\"nrt])/g, (_escape, char) => {
+    // GZDoom's `FStringTable::ProcessEscapes`: `\c` starts a colour, `\n`/`\r`/`\t` are control
+    // characters, `\x` takes one or two hex digits (a NUL is dropped) and any other `\X` collapses
+    // to `X`. Only the last group was handled, so `\ckUSE\cj` — the colour code every mod's menu
+    // text uses — kept its backslashes and the player read `ckUSEcj` on screen.
+    value = value.replace(/\\(x[0-9a-fA-F]{1,2}|.)/g, (_escape, char) => {
       if (char[0] === 'x') {
         const code = Number.parseInt(char.slice(1), 16);
-        // `\x00` is a dropped NUL, as in GZDoom's ProcessEscapes.
         return code === 0 ? '' : String.fromCharCode(code);
       }
-      return ({ '\\': '\\', '"': '"', n: '\n', r: '\r', t: '\t' })[char];
+      return ({ c: '\x1c', '\\': '\\', '"': '"', n: '\n', r: '\r', t: '\t' })[char] ?? char;
     });
     const languages = section.split(/\s+/);
     const priority = languages.includes('enu') ? 2 : languages.includes('default') ? 1 : 0;
@@ -186,7 +189,11 @@ export function buildStringTable(sources) {
   const ordered = sources
     .map((source, index) => ({ source, index, rank: languageSourceRank(typeof source === 'string' ? '' : source.name) }))
     .sort((a, b) => a.rank - b.rank || a.index - b.index);
-  for (const { source } of ordered) {
+  for (const { source, rank } of ordered) {
+    // A file that speaks for another language is not the game's language at all: GZDoom loads one
+    // language set and answers a key it does not have with the key itself. Merging `language.deu`
+    // anyway put German strings in an English game for every key `language.enu` did not translate.
+    if (rank === 0) continue;
     const text = typeof source === 'string' ? source : source.text;
     if (!text) continue;
     Object.assign(strings, parseLanguage(text));

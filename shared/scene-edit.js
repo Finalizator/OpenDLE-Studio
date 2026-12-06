@@ -81,7 +81,16 @@ function resizeVolume(item, mode, delta) {
  */
 export function volumeAxis(project, id, axis) {
   const entity = project.map.entities.find(item => item.id === id);
-  const size = Number(entity?.area?.[axisField(axis)]) || 128;
+  // A round volume is sized by its radius, not by the width/depth box it was imported with:
+  // `areaVolume` draws and tests `max(radius, height/2)`, so reading the stored `width` started the
+  // drag from a fraction of the volume and the first pointer move shrank a 200-radius sphere to 48.
+  const area = entity?.area;
+  const round = area && area.shape && area.shape !== 'box';
+  const size = round
+    ? (axis === 'y'
+      ? Math.max(Number(area.radius) || 0, (Number(area.height) || 0) / 2) * 2
+      : (Number(area.radius) || 0) * 2) || 128
+    : Number(entity?.area?.[axisField(axis)]) || 128;
   if (!entity) return { centre: 0, size };
   if (axis === 'x') return { centre: Number(entity.x) || 0, size };
   if (axis === 'z') return { centre: Number(entity.y) || 0, size };

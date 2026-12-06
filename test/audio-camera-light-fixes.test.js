@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import { createProject, validateProject } from '../shared/project.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
 import { installEngineScripts } from '../shared/engine-script.js';
+import { lightPosition } from '../shared/dynamic-lights.js';
 
 test('a monster sound is attenuated by where the monster is', () => {
   // `saySound` publishes the place as `position`; the player read only `x`/`y`, so every monster
@@ -33,8 +34,13 @@ test('a camera actor’s pitch is read as degrees', () => {
 });
 
 test('a light object respects its floor-relative elevation', () => {
-  const source = readFileSync(new URL('../public/render.js', import.meta.url), 'utf8');
-  assert.match(source, /const z = entity\.z \?\? \(sectorOf\(entity\)\?\.floorHeight \?\? 0\) \+ \(entity\.elevation \|\| 0\);/);
+  // The height is computed once in `lightPosition`, which the renderer, the editor preview and
+  // every rule that moves a light share, so the assertion is on the value rather than on a line of
+  // `render.js`.
+  assert.deepEqual(lightPosition({ x: 16, y: -32, elevation: 40 }, 8), { x: 16, y: 96, z: -32 },
+    'the light sits its elevation above the floor it was placed on');
+  assert.deepEqual(lightPosition({ x: 0, z: 128, elevation: 40 }, 8), { x: 0, y: 176, z: 0 },
+    'a light with its own z keeps it instead of measuring from the floor');
 });
 
 test('a damaging sector cannot hurt an invulnerable player', () => {

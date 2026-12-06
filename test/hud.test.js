@@ -280,7 +280,15 @@ test('scoped CSS supports visual declarations, merges repeated classes and rejec
     'body { color: red; }', '.a:hover { color: red; }', '@import "remote";', '.a { position: fixed; }',
     '.a { color: url(https://example.invalid); }', '.a { color: expression(alert(1)); }', '.a { color: var(--global); }',
     '.a { background-image: url(x); }', '.a { __proto__: red; }', '.a { color: red; } malformed', '',
+    '.a { color: ; }',
   ]) assert.throws(() => parseHUDCSS(css));
+  // A browser accepts `!important`, but the flag is not part of the value: keeping it made the
+  // paste fail with "Browser does not support color: red !important" and the MCP import stored a
+  // declaration that paints nothing. The flag is dropped, since a HUD class has no rival rule.
+  assert.deepEqual(parseHUDCSS('.a { color: red !important; }'),
+    [{ name: 'a', properties: { color: 'red' } }]);
+  assert.deepEqual(parseHUDCSS('.a { color: RED ! Important ; }'),
+    [{ name: 'a', properties: { color: 'RED' } }]);
 });
 test('MCP HUD tools produce validated complete elements and reject broken references atomically', () => {
   const original = createProject();

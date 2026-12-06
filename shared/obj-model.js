@@ -167,6 +167,28 @@ export function objToGlb(text, { name = 'model', textures = new Map() } = {}) {
         uvData[at * 2] = vertex.uv[0]; uvData[at * 2 + 1] = 1 - vertex.uv[1];
       }
     });
+    // A corner written without a `vn` was stored as (0,0,0), which is not a normal at all: every
+    // triangle that used one lit as if it faced nowhere. A group that mixes the two now averages
+    // the normals of the triangles around each such corner (what `computeVertexNormals` would
+    // derive); a group where no corner had one still carries no NORMAL attribute, as before.
+    if (hasNormals && vertices.some(vertex => !vertex.normal)) {
+      const sums = new Float64Array(vertices.length * 3), counts = new Uint32Array(vertices.length);
+      for (let at = 0; at + 2 < indices.length; at += 3) {
+        const [a, b, c] = [indices[at], indices[at + 1], indices[at + 2]];
+        const point = index => [positionData[index * 3], positionData[index * 3 + 1], positionData[index * 3 + 2]];
+        const [ax, ay, az] = point(a), [bx, by, bz] = point(b), [cx, cy, cz] = point(c);
+        const ux = bx - ax, uy = by - ay, uz = bz - az, vx = cx - ax, vy = cy - ay, vz = cz - az;
+        const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        for (const index of [a, b, c]) {
+          sums[index * 3] += nx; sums[index * 3 + 1] += ny; sums[index * 3 + 2] += nz; counts[index]++;
+        }
+      }
+      for (let at = 0; at < vertices.length; at++) {
+        if (vertices[at].normal || !counts[at]) continue;
+        const length = Math.hypot(sums[at * 3], sums[at * 3 + 1], sums[at * 3 + 2]) || 1;
+        for (let axis = 0; axis < 3; axis++) normalData[at * 3 + axis] = sums[at * 3 + axis] / length;
+      }
+    }
     const indexData = new Uint32Array(indices);
     const attributes = { POSITION: accessors.length };
     accessors.push({ bufferView: addView(positionData, ARRAY_BUFFER), componentType: FLOAT, count: vertices.length, type: 'VEC3', min, max });

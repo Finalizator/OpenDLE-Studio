@@ -449,3 +449,31 @@ test('a player dropped into a pool floats near the surface instead of standing o
   assert.ok(state.player.z < 100, `and did not climb out of the pool (${state.player.z.toFixed(1)})`);
   assert.ok(state.waterLevel >= 1, `floating with the surface at the chest, not under it (${state.waterLevel})`);
 });
+
+test('a swimmer never exceeds the water preset its own speed limit, in the units it is written in', async t => {
+  // `swimTarget` answers map units per second, the units a preset's `swimSpeed` and `sinkSpeed` are
+  // written in, while the physics controller works in metres per second. Handing the target over as
+  // metres gave a swimmer 64 times their speed: a 48 u/s buoyant climb became 48 m/s (3,072 u/s),
+  // which threw the player out of any pool and into the ceiling — and a sludge body sank at 60 m/s.
+  const project = createProject();
+  project.events = [];
+  // A tall room, so only the water decides how high the swimmer goes.
+  project.map.sectors[0].ceilingHeight = 1024;
+  for (const wall of project.map.walls) wall.height = 1024;
+  const brush = createBoxBrush(project, { x: -260, y: -96, z: 0, width: 160, depth: 192, height: 96 });
+  setBrushKind(project, brush.id, 'water', { buoyancy: 1.4, sinkSpeed: 40, swimSpeed: 210 });
+  const state = createRuntime(project);
+  state.physics = createPhysics(project, state, R, triangulate);
+  t.after(() => state.physics.dispose());
+  const target = swimTarget({ level: 3, settings: waterSettings(project.map.brushes.find(entry => entry.id === brush.id)) });
+  assert.ok(target > 0 && target < 220, `the preset asks for ${target} units a second`);
+  let peak = 0, highest = -Infinity;
+  for (let index = 0; index < 400; index++) {
+    stepRuntime(project, state, 1 / 60, new Set(), new Set());
+    peak = Math.max(peak, state.physics.playerVerticalSpeed);
+    highest = Math.max(highest, state.player.z);
+  }
+  assert.ok(peak <= target + 5, `the climb stays at the preset's ${target} units a second, not ${peak.toFixed(0)}`);
+  assert.ok(peak < 200, `and nowhere near a metre-per-second reading of it (${peak.toFixed(0)})`);
+  assert.ok(highest < 200, `the swimmer does not leave the pool (${highest.toFixed(1)})`);
+});

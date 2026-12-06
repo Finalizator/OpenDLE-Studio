@@ -2370,8 +2370,12 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
             case 'setEntityTilt': {
               const entity = findTarget(action.entityId);
               if (entity) {
-                if (!action.pitch && !action.roll) delete entity.modelTilt;
-                else entity.modelTilt = { pitch: action.pitch, roll: action.roll };
+                // A straight object keeps the field, with zeroes in it. `modelTilt` is an authored
+                // property, and the save compares every authored key against the template, so
+                // deleting it here made the engine's own state fail its own load with "entity …
+                // modelTilt is missing (an addon changed the runtime state)" — saving was dead for
+                // the rest of the level after any rule that straightened a tilted object.
+                entity.modelTilt = { pitch: Number(action.pitch) || 0, roll: Number(action.roll) || 0 };
               }
               break;
             }

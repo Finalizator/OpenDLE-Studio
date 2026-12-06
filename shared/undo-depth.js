@@ -72,7 +72,26 @@ export function snapshotWeight(project) {
     // campaign's levels are *shared* between snapshots (`cloneProjectForEdit` points every snapshot
     // at the same `game`), so they are not charged for at all — doing so made a campaign's history
     // shallower than the same map's on its own.
-    + (project?.gameMenus?.sources || []).reduce((total, source) => total + (String(source?.source || '').length / 1024) * 4, 0);
+    + (project?.gameMenus?.sources || []).reduce((total, source) => total + (String(source?.source || '').length / 1024) * 4, 0)
+    // Text and data blobs a snapshot copies byte for byte. A sculpted terrain is base64 in one string
+    // and was charged for as nothing at all, so a single 5 MiB sculpt still bought a forty-step
+    // history — 213 MiB against the 48 MiB budget this module exists to keep.
+    + textWeight(project?.terrain?.sculpt?.data) + textWeight(project?.terrain?.paint?.data)
+    + (project?.terrain?.paint?.tiles || []).reduce((total, tile) => total + textWeight(tile?.data), 0)
+    + (project?.mapScripts?.sources || []).reduce((total, source) => total + textWeight(source?.source), 0)
+    + (project?.shaders || []).reduce((total, shader) => total + textWeight(shader?.source), 0)
+    + (project?.materials || []).reduce((total, material) => total + textWeight(material?.source), 0);
+}
+
+/**
+ * What one text or data blob adds to a snapshot's weight.
+ *
+ * Weight is charged at the budget's own exchange rate (`UNDO_BYTES_PER_WEIGHT`), so a blob's share
+ * of the history is its real size: the estimate can then be trusted for data that is copied verbatim
+ * into every step, like a sculpted terrain or a shader's source.
+ */
+function textWeight(value) {
+  return typeof value === 'string' ? value.length / UNDO_BYTES_PER_WEIGHT : 0;
 }
 
 /** How many steps this project's history may hold: 3 for a megawad map, 40 for a small one. */
