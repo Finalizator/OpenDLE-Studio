@@ -105,6 +105,7 @@ import { initialiseAuthoredDoors, operateSectorDoor, sectorDoorClosed, sectorDoo
 import { initialiseElevators, operateSectorElevator, sectorElevatorAt, sectorElevatorMoving,
   updateProximityElevators, useManualElevator } from './elevators.js';
 import { clipFrame, setSpriteState } from './sprite-animation.js';
+import { createFlashlightState, toggleFlashlight } from './flashlight.js';
 import { gameSettings, changeSetting, setGameScreen } from './game-settings.js';
 import { createLevelStatistics, updateLevelStatistics, recordRemovedEntity, beginIntermission, continueIntermission } from './intermission.js';
 import { emitSignal, signalBatch, hasSignalCondition, SIGNAL_LIMIT } from './signals.js';
@@ -330,6 +331,7 @@ export function createRuntime(project, { settings = {}, screen = 'playing', game
   const playerStats = progress ? structuredClone(progress.playerStats) : initialPlayerStats();
   const entities = initialiseActorEntities(project, runtimeEntities(project, settings), { instantReaction: userSettings.difficulty === 5 });
   const sectors = sectorGeometry(project);
+  const flashlightState = createFlashlightState(project, progress?.flashlight);
   // `+SPAWNCEILING` hangs a thing from the ceiling instead of standing it on the floor: it is
   // where CommanderKeen has to be, and Doom's `P_SpawnMapThing` puts it there.
   settleSpawnCeiling(project, entities, sectors);
@@ -371,6 +373,10 @@ export function createRuntime(project, { settings = {}, screen = 'playing', game
     // Doom bobs the weapon and the view with the player's speed; see shared/player-motion.js.
     bob: 0, bobTimer: 0,
     playerStats, inventory, levelTransition: Boolean(progress),
+    // The player's flashlight, when the game carries one. It is the engine's, not a map thing: the
+    // setting lives on the project (`project.flashlight`) and the lit state travels with `progress`
+    // and with a save, so travelling to the next map keeps the beam exactly as the player left it.
+    ...(flashlightState ? { flashlight: flashlightState } : {}),
     face: 'idle',
     feedback: { damage: null, damageCount: 0, weaponPickupTime: -Infinity, attackTime: 0, health: playerStats.health },
     screenFlash: null,
@@ -1027,6 +1033,9 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
   }
   state.worldTriggers.shoot = new Set();
   state.time += dt;
+  // The flashlight is a game-wide control, not a rule: it is read here, once per frame, so it works
+  // on every map and in every game that carries one without a sheet to install.
+  toggleFlashlight(state, pressed, { cursor: hud.cursor });
   advanceSky(state, dt);
   // Timelines run on the game's clock, so they pause with the game and a save keeps their place.
   // Cues are executed later in the frame by the rule runner, which is why the due set outlives

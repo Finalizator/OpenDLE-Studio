@@ -1,8 +1,9 @@
 // The flashlight scriptlet, installed the way a person installs it: from the Engine scriptlets tab.
 //
-// The rule behaviour itself is covered by `test/flashlight.test.js`, which steps the runtime; this
-// scenario proves the discovery and install path a user actually takes, and that the lamp it adds
-// is a real object in the project.
+// The beam itself is covered by `test/flashlight.test.js`, which steps the runtime and reads the
+// beam the renderer would draw; this scenario proves the discovery and install path a user takes,
+// that what it installs is the game-wide setting rather than a lamp in this map, and that pressing
+// F in the running game actually brightens the wall in front of the player.
 
 export async function run({ page }) {
   const steps = [];
@@ -41,14 +42,15 @@ export async function run({ page }) {
       rules: sheet ? project.events.filter(event => event.sheetId === sheet.id).map(event => event.name) : [],
       lamps: project.map.entities.filter(entity => entity.type === 'light').map(entity => entity.name),
       variable: project.variables?.flashlight,
-      intensity: project.map.entities.find(entity => entity.name === 'Flashlight')?.light?.intensity,
-      cone: project.map.entities.find(entity => entity.name === 'Flashlight')?.light?.cone };
+      flashlight: project.flashlight };
   })()`);
-  check('installing it adds the sheet with its three rules',
-    installed.sheets.includes('Flashlight') && installed.rules.length === 3, installed.rules);
-  check('it adds the lamp it drives, off, as a narrow cone',
-    installed.lamps.includes('Flashlight') && installed.intensity === 0 && installed.cone < 180, installed);
-  check('and the variable the toggle writes', installed.variable === 0, installed.variable);
+  check('installing it gives the game a flashlight setting, not a lamp in this map',
+    installed.flashlight?.enabled === true && installed.lamps.length === 0, installed);
+  check('with the shipped beam: a narrow cone, off until the player presses the key',
+    installed.flashlight?.light?.cone < 180 && installed.flashlight?.key === 'KeyF', installed.flashlight);
+  check('and the hint sheet, which is the only rule it installs',
+    installed.sheets.includes('Flashlight') && installed.rules.length === 1, installed.rules);
+  check('and no toggle variable left behind for the engine to disagree with', installed.variable === undefined, installed.variable);
 
   // ---- The beam in the game's own renderer: play the level and read the framebuffer.
   //

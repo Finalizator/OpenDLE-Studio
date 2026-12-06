@@ -6440,12 +6440,17 @@ clip z is already 0..1 (and switching the shadow camera's `coordinateSystem` onl
 was baked); a slope bias taken from screen-space `dFdx(depth)`, which follows the viewer rather than
 the lamp. Keep bias on the lamp side: polygon offset in the depth pass plus a normal offset.
 
-**The flashlight scriptlet** (`scriptlets/flashlight.js`) places its lamp like X-Ray's `Torch.cpp`:
-`TORCH_OFFSET` (0.2 m left, 0.1 m up, 0.3 m back) scaled into the player cylinder as
-`FLASHLIGHT_OFFSET` {left 6, up 4, back 9}, and aimed back across the view by `FLASHLIGHT_CONVERGE`
-(X-Ray's `m_delta_h`) so the beam meets the crosshair at half its range. A lamp at the eye would
-hide every shadow it casts. Reinstalling the scriptlet upgrades an untuned lamp (radius 640, no
-attenuation) to the current profile.
+**The player's flashlight** (`shared/flashlight.js`) is an engine feature, not a map object, and the
+placement is X-Ray's `Torch.cpp`: `FLASHLIGHT_OFFSET` (0.2 m left, 0.1 m up, 0.3 m back, scaled into
+the player cylinder) hangs the lamp off the eye along the player's own up axis, and the beam is aimed
+at the point the view is looking at half its range away — `m_delta_h` written as the aim it describes
+— so it meets the crosshair rather than running parallel beside it. A lamp *at* the eye would hide
+every shadow it casts, which is why it is off the view axis. The setting lives in
+`project.flashlight` and is listed in `sharedKeys` (`shared/game-levels.js`), and the lit state rides
+`progress` across a level change and the save format; a lamp thing in `project.map.entities` was the
+first version and stopped existing on the next map, because a map's entities are level data. The
+scriptlet (`scriptlets/flashlight.js`) only installs the setting and the hint rule, and retires an
+old install's lamp and toggle variable.
 
 **Proving it reaches the screen.** `sceneStats().probe(x, y)` renders the current scene and reads
 one pixel back out of the framebuffer (`renderer.probePixel`). The automation scenario asserts on

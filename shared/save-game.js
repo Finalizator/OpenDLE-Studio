@@ -117,7 +117,11 @@ const optional = new Set(['areaEntries', 'intervals', 'decalCounter', 'lastShot'
   'addonState', 'waggles',
   // Save files are names the host knows about; the documents themselves live with the host, so a
   // record only carries the index a rule's `saveFileExists` condition reads, and the last error.
-  'saveFiles', 'saveFileError']);
+  'saveFiles', 'saveFileError',
+  // Whether the player's flashlight was on. A game that carries one has it in the baseline, so this
+  // is here for the other direction: a save written by a game that carried a torch, loaded after the
+  // author took it out of the project, must still load rather than be refused for an unknown field.
+  'flashlight']);
 const fail = message => { throw new Error(`Invalid game save: ${message}`); };
 const plain = value => value !== null && typeof value === 'object' &&
   (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
@@ -511,6 +515,11 @@ function validateRuntime(project, state, baseline) {
   if (state.playerNoise !== undefined &&
     (!plain(state.playerNoise) || !['x', 'y', 'time'].every(key => Number.isFinite(state.playerNoise[key])))) fail('invalid player noise');
   if (state.soundFlood !== undefined && (!plain(state.soundFlood) || !(state.soundFlood.reached instanceof Map))) fail('invalid sound propagation');
+  if (state.flashlight !== undefined) {
+    const torch = state.flashlight;
+    if (!plain(torch) || typeof torch.on !== 'boolean' || typeof torch.key !== 'string' ||
+      !plain(torch.light) || !Number.isFinite(torch.light.intensity)) fail('invalid flashlight');
+  }
   if (state.addonState !== undefined) {
     const bag = state.addonState;
     if (!plain(bag) || Object.keys(bag).length > 256) fail('invalid addon state');

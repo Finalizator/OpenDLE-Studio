@@ -10,7 +10,11 @@ import { spriteAssetNames } from './sprite-animation.js';
 // What belongs to the game rather than to one map. Addons are here because an addon adds *commands*:
 // one level cannot have a vocabulary the next one lacks, or a rule would stop resolving the moment
 // the author looked at another map. Its artwork already went into the shared asset list.
-const sharedKeys = new Set(['version', 'title', 'gameId', 'gameVersion', 'assets', 'game', 'actors', 'strings', 'soundAliases', 'addons']);
+const sharedKeys = new Set(['version', 'title', 'gameId', 'gameVersion', 'assets', 'game', 'actors', 'strings', 'soundAliases',
+  'addons',
+  // The player's flashlight is the game's, like its sounds and its monsters: a feature installed for
+  // one map that vanished on the next was the bug that moved it out of the level's lamps.
+  'flashlight']);
 
 /**
  * Point a level's environment at its music asset. MAPINFO `music` wins, then the
@@ -244,7 +248,8 @@ function assetSignature(asset, byId) {
 
 export function assembleGameLevels(entries, entryId, title, routes = new Map()) {
   const assets = [], byId = new Map(), byContent = new Map(), levels = [], warnings = new Set(), ids = new Set();
-  let version, sharedActors = null, sharedStrings = null, sharedAddons = null, sharedSounds = null;
+  let version, sharedActors = null, sharedStrings = null, sharedAddons = null, sharedSounds = null,
+    sharedFlashlight = null;
   const repeatedWarnings = new Set();
   for (const entry of entries) {
     if (levels.length >= LIMITS.levels) throw new Error(`A game must contain 1–${LIMITS.levels} levels`);
@@ -259,6 +264,9 @@ export function assembleGameLevels(entries, entryId, title, routes = new Map()) 
     if (!sharedStrings && project.strings) sharedStrings = { ...project.strings };
     if (!sharedAddons && project.addons?.length) sharedAddons = structuredClone(project.addons);
     if (!sharedSounds && project.soundAliases) sharedSounds = structuredClone(project.soundAliases);
+    // The player's flashlight is the game's, so the exported document carries it once, beside the
+    // monster table, rather than inside one level's data (see `sharedKeys`).
+    if (!sharedFlashlight && project.flashlight) sharedFlashlight = structuredClone(project.flashlight);
     for (const asset of project.assets) {
       const originalId = asset.id;
       const signature = assetSignature(asset, sourceAssets), existing = byContent.get(signature);
@@ -314,6 +322,7 @@ export function assembleGameLevels(entries, entryId, title, routes = new Map()) 
     ...(sharedStrings ? { strings: sharedStrings } : {}), ...(sharedActors ? { actors: sharedActors } : {}),
     ...(sharedAddons ? { addons: sharedAddons } : {}),
     ...(sharedSounds ? { soundAliases: sharedSounds } : {}),
+    ...(sharedFlashlight ? { flashlight: sharedFlashlight } : {}),
     ...structuredClone(active.data), game: { version: 1, entry: entryId, active: entryId, levels } };
   if (JSON.stringify(project).length > LIMITS.gameBytes) {
     throw new Error(`Imported game exceeds the ${LIMITS.gameBytes / 1024 / 1024} MiB portable project limit`);

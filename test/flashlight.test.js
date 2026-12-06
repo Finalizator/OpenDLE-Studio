@@ -2,13 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createProject, validateProject } from '../shared/project.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
-import { installFlashlight, removeFlashlight, FLASHLIGHT_SHEET, FLASHLIGHT_LIGHT, FLASHLIGHT_PROFILE, FLASHLIGHT_OFFSET, FLASHLIGHT_CONVERGE, FLASHLIGHT_VARIABLE } from '../scriptlets/flashlight.js';
-import { selectLights, lightSettings, lightPosition, lightDirection } from '../shared/dynamic-lights.js';
+import { installFlashlight, removeFlashlight, FLASHLIGHT_SHEET, FLASHLIGHT_LIGHT, FLASHLIGHT_VARIABLE } from '../scriptlets/flashlight.js';
+import { FLASHLIGHT_ID, FLASHLIGHT_KEY, FLASHLIGHT_OFFSET, FLASHLIGHT_PROFILE, createFlashlightState, flashlightBeam,
+  flashlightConfig } from '../shared/flashlight.js';
+import { selectLights } from '../shared/dynamic-lights.js';
+import { assembleGameLevels, levelData, selectGameLevel } from '../shared/game-levels.js';
 import { EYE_HEIGHT } from '../shared/gravity.js';
+import { captureGameSave, restoreGameSave } from '../shared/save-game.js';
 
-/** The starter project with the scriptlet installed, stepped like the game steps it. */
-function scene(t) {
-  const project = createProject();
+/** A project with the scriptlet installed, validated, and its runtime stepped like the game steps it. */
+function scene(t, { project = createProject() } = {}) {
   project.events = [];
   installFlashlight(project);
   validateProject(project);
@@ -19,139 +22,157 @@ function scene(t) {
   return { project, state, tick };
 }
 
-// The runtime works on its own copies: the light a rule moves is in `state.entities`.
-const lamp = state => state.entities.find(entity => entity.id === FLASHLIGHT_LIGHT);
-const playerEntity = state => state.entities.find(entity => entity.type === 'player');
-
-test('the scriptlet installs one editable light and a sheet of three rules', () => {
-  const { project, state } = scene();
-  const light = lamp(state);
-  assert.equal(light.type, 'light');
-  assert.equal(light.light.intensity, 0, 'a beam nobody switched on does not light the map');
-  assert.equal(light.light.cone < 180, true, 'it is a cone, not a bulb');
-  assert.equal(project.variables[FLASHLIGHT_VARIABLE], 0);
-  const sheet = project.eventSheets.find(item => item.name === FLASHLIGHT_SHEET);
-  assert.ok(sheet);
-  assert.equal(project.events.filter(event => event.sheetId === sheet.id).length, 3);
-  // Reinstalling is idempotent: no second lamp, no duplicated rules.
-  installFlashlight(project);
-  validateProject(project);
-  assert.equal(project.map.entities.filter(entity => entity.id.startsWith(FLASHLIGHT_LIGHT)).length, 1);
-  assert.equal(project.events.filter(event => event.sheetId === sheet.id).length, 3);
-  assert.equal(removeFlashlight(project), true);
-  assert.equal(lamp({ entities: project.map.entities }), undefined, 'removing the scriptlet takes its lamp with it');
-});
-
-test('reinstalling gives an untuned lamp from the first release the current reach, and leaves a tuned one alone', () => {
+test('the scriptlet gives the game a flashlight instead of a lamp in one map', () => {
   const project = createProject();
   project.events = [];
   installFlashlight(project);
-  const installed = project.map.entities.find(entity => entity.id === FLASHLIGHT_LIGHT);
-  installed.light.radius = 640;
-  delete installed.light.attenuation;
+  validateProject(project);
+  // The setting is the game's, and the only thing the install puts in the level is a hint a mapper
+  // can reword. A lamp thing here is exactly what stopped working on the next map.
+  assert.equal(project.flashlight.enabled, true);
+  assert.equal(project.flashlight.key, FLASHLIGHT_KEY);
+  assert.deepEqual(project.flashlight.light, { ...FLASHLIGHT_PROFILE, attenuation: { ...FLASHLIGHT_PROFILE.attenuation } });
+  assert.equal(project.map.entities.some(entity => entity.type === 'light'), false, 'no lamp in the map');
+  assert.equal(project.map.entities.some(entity => entity.id.startsWith(FLASHLIGHT_LIGHT)), false);
+  assert.equal(project.variables?.[FLASHLIGHT_VARIABLE], undefined, 'no toggle variable to get out of step with the engine');
+  const sheet = project.eventSheets.find(item => item.name === FLASHLIGHT_SHEET);
+  assert.ok(sheet);
+  assert.deepEqual(project.events.filter(event => event.sheetId === sheet.id).map(event => event.name), ['flashlight_hint']);
+  // Reinstalling is idempotent.
   installFlashlight(project);
   validateProject(project);
-  assert.equal(installed.light.radius, FLASHLIGHT_PROFILE.radius);
-  assert.deepEqual(installed.light.attenuation, FLASHLIGHT_PROFILE.attenuation);
-  assert.notEqual(installed.light.attenuation, FLASHLIGHT_PROFILE.attenuation, 'a copy, not the frozen profile');
-  installed.light.radius = 500;
-  installFlashlight(project);
-  assert.equal(installed.light.radius, 500, 'a radius the author chose is kept');
+  assert.equal(project.events.filter(event => event.sheetId === sheet.id).length, 1);
+  assert.equal(removeFlashlight(project), true);
+  assert.equal(project.flashlight, undefined);
+  assert.equal(project.eventSheets.some(item => item.name === FLASHLIGHT_SHEET), false);
 });
 
-test('F switches the beam on, and the lamp follows the player', t => {
-  const { state, tick } = scene(t);
-  // Turn the player and walk a little, so a lamp stuck at its authored position would show. The
-  // runtime's own player is the one rules read; its angle is radians and the step writes the
-  // entity the rules see.
-  state.player.x = 40; state.player.y = -20; state.player.angle = Math.PI / 2;
-  tick(1, { pressed: new Set(['KeyF']) });
-  tick(2);
-  const light = lamp(state);
-  assert.equal(state.variables[FLASHLIGHT_VARIABLE], 1, 'the variable records the toggle');
-  assert.equal(light.light.intensity, FLASHLIGHT_PROFILE.intensity, 'the beam is on');
-  // Carried, not left where it was authored — and hung off the eye the way X-Ray hangs its torch:
-  // to the left, up and behind, so its shadows are visible and it never ends up inside a wall the
-  // player is pressed against. Facing +y, "left" is -x and "back" is -y.
-  assert.equal(Math.round(light.x), 40 - FLASHLIGHT_OFFSET.left, 'the lamp is carried, to the left of the eye');
-  assert.equal(Math.round(light.y), -20 - FLASHLIGHT_OFFSET.back, 'and just behind it');
-  assert.ok(Math.abs(light.angle - (90 - FLASHLIGHT_CONVERGE)) < 1e-6 && FLASHLIGHT_CONVERGE > 0 && FLASHLIGHT_CONVERGE < 2,
-    `and it points where the player faces, turned in to meet the crosshair, got ${light.angle}`);
-  // The player's z is their feet; the view is drawn EYE_HEIGHT above it, and the lamp goes to the
-  // eye. A lamp at the feet put the beam out of the player's knees; one more 48 above the eye put it
-  // over their head.
-  assert.equal(light.z, (state.player.z ?? 0) + EYE_HEIGHT + FLASHLIGHT_OFFSET.up, `the lamp sits just above the eye, got ${light.z}`);
-  assert.equal(light.light.height, 0, 'and is carried rather than hung');
+test('installing over the old lamp-and-rules version retires it and keeps the author\'s tuning', () => {
+  // Exactly what the previous release left in a project: an ordinary light thing called Flashlight,
+  // three rules that drove it, and the variable the toggle wrote.
+  const project = createProject();
+  project.map.entities.push({ id: FLASHLIGHT_LIGHT, name: 'Flashlight', type: 'light', x: 0, y: 0, angle: 0,
+    light: { color: '#ffcc88', intensity: 0, radius: 500, cone: 20, height: 0, attenuation: { constant: 1, linear: 0, quadratic: .2 } } });
+  project.variables = { ...(project.variables || {}), [FLASHLIGHT_VARIABLE]: 0 };
+  project.eventSheets = [{ id: 'engine_flashlight_sheet', name: FLASHLIGHT_SHEET, section: 'engine', enabled: true,
+    phase: 'afterPhysics', scriptletId: 'flashlight' }];
+  project.events = [{ id: 'engine_flashlight_toggle', name: 'flashlight_toggle', sheetId: 'engine_flashlight_sheet',
+    enabled: true, once: false, condition: { type: 'keyPressed', key: 'KeyF' }, conditions: [],
+    actions: [{ type: 'setVariable', variable: FLASHLIGHT_VARIABLE, value: { expr: 'global("flashlight") > 0 ? 0 : 1' } }] }];
+  installFlashlight(project);
+  validateProject(project);
+  assert.equal(project.map.entities.some(entity => entity.id === FLASHLIGHT_LIGHT), false, 'the lamp thing is gone');
+  assert.equal(project.variables[FLASHLIGHT_VARIABLE], undefined);
+  assert.equal(project.events.some(event => event.name === 'flashlight_toggle'), false, 'the old rules are gone');
+  // What the author had tuned is the profile that survives: the move into the engine must not quietly
+  // reset the beam they chose back to the shipped numbers.
+  assert.equal(project.flashlight.light.radius, 500);
+  assert.equal(project.flashlight.light.cone, 20);
+  assert.equal(project.flashlight.light.color, '#ffcc88');
+  assert.equal(project.flashlight.light.intensity, FLASHLIGHT_PROFILE.intensity, 'a lamp that was off is not a beam set to zero');
+  assert.equal(Object.hasOwn(project.flashlight.light, 'height'), false, 'a carried beam has no ceiling offset');
+});
 
-  // Looking down aims the beam down: a level beam is the difference between a flashlight and a
-  // searchlight bolted to the player's chest.
+test('the flashlight setting is the game\'s, so switching level keeps it', () => {
+  // The bug the user reported: install on one map, travel to the next, and the torch is gone. Map
+  // data and event sheets are per level; `sharedKeys` is what a level switch keeps.
+  const project = createProject();
+  project.events = [];
+  project.assets = [];
+  installFlashlight(project);
+  const data = structuredClone(levelData(project));
+  project.game = { version: 1, entry: 'MAP01', active: 'MAP01', levels: [
+    { id: 'MAP01', name: 'First', next: 'MAP02', secretNext: null, data, assetIds: [] },
+    { id: 'MAP02', name: 'Second', next: null, secretNext: null, data: structuredClone(data), assetIds: [] },
+  ] };
+  validateProject(project, { gameLevelIds: ['MAP01', 'MAP02'] });
+  selectGameLevel(project, 'MAP02');
+  assert.deepEqual(flashlightConfig(project), { key: FLASHLIGHT_KEY, light: { ...FLASHLIGHT_PROFILE, attenuation: { ...FLASHLIGHT_PROFILE.attenuation } } },
+    'the next level still carries the game-wide torch');
+});
+
+test('F switches the engine beam on and off, and the beam is carried at the eye', t => {
+  const { state, tick } = scene(t);
+  assert.equal(state.flashlight.on, false, 'a game starts with the torch off');
+  assert.equal(flashlightBeam(state), null, 'and nothing is drawn');
+  state.player.x = 40; state.player.y = -20; state.player.z = 0; state.player.angle = Math.PI / 2;
+  tick(1, { pressed: new Set([FLASHLIGHT_KEY]) });
+  tick(2);
+  assert.equal(state.flashlight.on, true);
+  const beam = flashlightBeam(state);
+  assert.equal(beam.id, FLASHLIGHT_ID);
+  assert.equal(beam.settings.intensity, FLASHLIGHT_PROFILE.intensity);
+  assert.equal(beam.settings.cone, FLASHLIGHT_PROFILE.cone, 'a beam, not a bulb');
+  // Facing +y, "left" is -x and "back" is -y: the lamp hangs off the shoulder rather than in the eye,
+  // because a lamp in the eye hides every shadow the beam casts.
+  assert.ok(Math.abs(beam.position.x - (40 - FLASHLIGHT_OFFSET.left)) < 1e-6, `carried left of the eye, got ${beam.position.x}`);
+  assert.ok(Math.abs(beam.position.z - (-20 - FLASHLIGHT_OFFSET.back)) < 1e-6, `and behind it, got ${beam.position.z}`);
+  assert.ok(Math.abs(beam.position.y - (FLASHLIGHT_OFFSET.up + EYE_HEIGHT)) < 1e-6, `and above it, got ${beam.position.y}`);
+  // Aimed down the view axis: facing +y is +z in renderer space.
+  assert.ok(beam.direction.z > .999 && Math.abs(beam.direction.x) < .05,
+    `the beam meets the crosshair rather than running parallel beside it, got ${JSON.stringify(beam.direction)}`);
+  const selected = selectLights([beam], { observer: { x: 40, y: 40, z: -20 } });
+  assert.equal(selected.length, 1, 'the drawn beam enters the ordinary light budget');
+
+  // Looking down aims the beam down too, or a flashlight lights the far wall whatever the player does.
   state.player.pitch = -Math.PI / 4;
   tick(3);
-  const aimed = lamp(state);
-  assert.equal(Math.round(aimed.modelTilt?.pitch ?? 0), -45, 'the lamp takes the player\'s pitch');
-  const beam = lightDirection(aimed);
-  // The player faces 90 degrees here, so "forward" is +z in renderer space.
-  assert.ok(beam.y < -.7 && beam.z > .7 && Math.abs(beam.x) < .02, `and points down and forward, got ${JSON.stringify(beam)}`);
-  state.player.pitch = 0;
-  tick(4);
+  const aimed = flashlightBeam(state).direction;
+  assert.ok(aimed.y < -.7 && aimed.z > .7 && Math.abs(aimed.x) < .02,
+    `looking down aims the beam at the floor, got ${JSON.stringify(aimed)}`);
+  state.player.pitch = 0; tick(4);
 
-  // A second press turns it off.
-  tick(1, { pressed: new Set(['KeyF']) });
-  tick(2);
-  assert.equal(state.variables[FLASHLIGHT_VARIABLE], 0);
-  assert.equal(lamp(state).light.intensity, 0, 'and the beam costs the renderer nothing');
+  // A menu with the cursor up swallows the key, like every other control.
+  state.hudState.cursor = true;
+  tick(1, { pressed: new Set([FLASHLIGHT_KEY]) });
+  assert.equal(state.flashlight.on, true, 'a menu does not toggle the torch');
+  state.hudState.cursor = false;
+  tick(1, { pressed: new Set([FLASHLIGHT_KEY]) });
+  assert.equal(state.flashlight.on, false, 'and a second press turns it off');
+  assert.equal(flashlightBeam(state), null);
 });
 
-test('the beam is drawn by the dynamic-light budget, and only when it is on', t => {
-  const { state, tick } = scene(t);
-  const observer = { x: 0, y: 40, z: 0 };
-  const candidates = () => {
-    const entity = lamp(state);
-    const settings = lightSettings(entity.light);
-    return [{ id: entity.id, settings, position: lightPosition(entity, 0), direction: lightDirection(entity) }];
-  };
-  assert.equal(selectLights(candidates(), { observer }).length, 0, 'an off lamp is not even a candidate');
-  tick(1, { pressed: new Set(['KeyF']) });
-  tick(2);
-  const selected = selectLights(candidates(), { observer });
-  assert.equal(selected.length, 1, 'a lit lamp is drawn');
-  assert.equal(selected[0].settings.cone, 34, 'it is a spot light, not a bulb');
+test('the torch travels with the player through a level change and through a save', () => {
+  const project = createProject();
+  project.events = [];
+  installFlashlight(project);
+  validateProject(project);
+  const lit = { on: true };
+  const next = createRuntime(project, { progress: { playerStats: createRuntime(project).playerStats,
+    inventory: createRuntime(project).inventory, doomRandom: createRuntime(project).doomRandom, flashlight: lit } });
+  assert.equal(next.flashlight.on, true, 'arriving on the next map with the beam still on');
+  // A game without the setting has no flashlight state at all, so its saves are unchanged.
+  const plain = createRuntime({ ...project, flashlight: undefined });
+  assert.equal(Object.hasOwn(plain, 'flashlight'), false);
+  assert.equal(createFlashlightState({ ...project, flashlight: undefined }), null);
 });
 
-test('setLight validates its values instead of handing nonsense to the renderer', () => {
-  // Pointing a light action at the player is refused before the game starts.
-  const playerTarget = createProject();
-  playerTarget.events = [{ id: 'bad', name: 'bad', enabled: true, once: false, condition: { type: 'onStart' }, conditions: [],
-    actions: [{ type: 'setLight', entityId: 'player', intensity: 4 }] }];
-  assert.throws(() => validateProject(playerTarget), /player stat commands/);
+test('a saved game keeps the beam lit, and a game that no longer carries a torch still loads the save', () => {
+  const { project, state, tick } = scene();
+  tick(1, { pressed: new Set([FLASHLIGHT_KEY]) });
+  tick(1);
+  assert.equal(state.flashlight.on, true);
+  const record = JSON.parse(JSON.stringify(captureGameSave(project, state, 'torch')));
+  const restored = restoreGameSave(project, record, 'torch').runtime;
+  assert.deepEqual(restored.flashlight, state.flashlight, 'a load resumes with the beam exactly as it was left');
+  // A save carries the setting too, so a project whose author later took the flashlight out still
+  // reads it back: refusing the file for an unknown field is the worst failure a save format has.
+  const withoutTorch = { ...project };
+  delete withoutTorch.flashlight;
+  assert.doesNotThrow(() => restoreGameSave(withoutTorch, record, 'torch'));
+  validateProject(project);
+});
 
-  // An object that is not a light fails when the rule runs, by name.
-  const notALight = createProject();
-  notALight.map.entities.push({ id: 'crate', name: 'Crate', type: 'decoration', x: 0, y: 0, angle: 0 });
-  notALight.events = [{ id: 'bad', name: 'bad', enabled: true, once: false, condition: { type: 'onStart' }, conditions: [],
-    actions: [{ type: 'setLight', entityId: 'crate', intensity: 4 }] }];
-  validateProject(notALight);
-  const notLightState = createRuntime(notALight);
-  assert.throws(() => stepRuntime(notALight, notLightState, 1 / 60, new Set(), new Set()), /not a light object/);
-
-  const valid = createProject();
-  valid.events = [{ id: 'ok', name: 'ok', enabled: true, once: false, condition: { type: 'onStart' }, conditions: [],
-    actions: [{ type: 'setLight', entityId: 'lamp', intensity: 3, color: '#FFEEDD', radius: 500 }] }];
-  valid.map.entities.push({ id: 'lamp', name: 'Lamp', type: 'light', x: 0, y: 0, angle: 0,
-    light: { color: '#ffffff', intensity: 1, radius: 200 } });
-  validateProject(valid);
-  const lampState = createRuntime(valid);
-  stepRuntime(valid, lampState, 1 / 60, new Set(), new Set());
-  const record = lampState.entities.find(entity => entity.id === 'lamp').light;
-  assert.equal(record.intensity, 3);
-  assert.equal(record.color, '#ffeedd', 'the colour is normalised to the project form');
-  assert.equal(record.radius, 500);
-
-  const tooBright = createProject();
-  tooBright.events = [{ id: 'hot', name: 'hot', enabled: true, once: false, condition: { type: 'onStart' }, conditions: [],
-    actions: [{ type: 'setLight', entityId: 'lamp', intensity: 99 }] }];
-  tooBright.map.entities.push({ id: 'lamp', name: 'Lamp', type: 'light', x: 0, y: 0, angle: 0,
-    light: { color: '#ffffff', intensity: 1, radius: 200 } });
-  // The tool-side bounds reject it at authoring time, before a frame ever runs.
-  assert.throws(() => validateProject(tooBright), /between 0 and 10/);
+test('an assembled campaign carries the torch once, beside the monster table', () => {
+  // The exported game document is built from each level's data plus the handful of things that
+  // belong to the game: an imported campaign whose torch sat in MAP01's data would lose it on
+  // MAP02 exactly the way the map thing did.
+  const level = () => { const project = createProject(); project.events = []; project.assets = [];
+    installFlashlight(project); validateProject(project); return project; };
+  const { project } = assembleGameLevels([
+    { id: 'MAP01', name: 'One', project: level(), warnings: [] },
+    { id: 'MAP02', name: 'Two', project: level(), warnings: [] },
+  ], 'MAP01', 'Torch campaign');
+  assert.equal(project.flashlight?.enabled, true);
+  for (const entry of project.game.levels) assert.equal(entry.data.flashlight, undefined, 'not a level field');
 });

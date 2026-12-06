@@ -9,6 +9,7 @@ import { INSTANCE_PICKABLE_TYPES, FOR_EACH_TYPES, INSTANCE_PROPERTY_NAMES, INSTA
 export { CAMERA_DEFAULTS } from './instance-properties.js';
 import { LIGHTING_DEFAULTS, LIGHTING_MODES, LIGHTING_LIMITS } from './lighting.js';
 import { MAX_AUTHORED_LIGHTS } from './dynamic-lights.js';
+import { validateFlashlight } from './flashlight.js';
 import { CAMERA_PROJECTIONS, CAMERA_KEEP_ASPECT, CAMERA_LIMITS } from './camera-settings.js';
 import { ADDON_LIMITS, ADDON_VERSION, declaredAddonTypes, setProjectValidator, validateAddonManifest } from './addons.js';
 import { validateHUD, validateHUDProperty, MAX_HUD_ELEMENTS, MAIN_HUD_SCREEN } from './hud.js';
@@ -1490,6 +1491,9 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
   for (const shader of project.shaders || []) unique(shader, 'Shader');
   for (const key of ['sky', 'floor']) assert(colorPattern.test(project.environment[key]), `${key} must be #rrggbb`);
   validateLighting(project.environment.lighting);
+  // The player's flashlight belongs to the game, not to the level it was installed from; see
+  // `shared/game-levels.js` for why it has to be named there as well.
+  validateFlashlight(project.flashlight);
   assetRef(project.environment.skyAsset, 'Sky panorama');
   assetRef(project.environment.weaponAsset, 'Weapon overlay');
   // A dangling track is accepted by nothing downstream — the level simply plays no music — so the

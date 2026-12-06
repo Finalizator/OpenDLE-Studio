@@ -13,10 +13,13 @@ and other extensions are not entries. Put optional helper modules in a subfolder
 Shipped built-ins: **Wall walking** (jump at a wall to walk on it), **Source
 movement** (Half-Life/Source air-strafing and surf), **Spray** (a decal on a
 surface), **Visual novel** (a dialogue overlay) and **Flashlight** (press F to
-carry a real dynamic light; it uses the `setLight` action and installs the lamp
-it drives — on a hand-drawn room the beam lights the brush walls, which respond
-to the Environment tab's **Brush light** level, and it is stopped by whatever
-stands in front of it: the lamp casts shadows from its own depth map).
+carry a real dynamic light; it turns on the game-wide torch in
+`project.flashlight`, which the engine draws and carries — on a hand-drawn room
+the beam lights the brush walls, which respond to the Environment tab's **Brush
+light** level, and it is stopped by whatever stands in front of it: the engine
+casts the beam's shadows from a depth map taken from the lamp's side. It is the
+game's, not the level's, so it survives a level change; the only rule the
+install adds is the hint, and the beam itself is tuned in the Environment tab).
 
 **Only install trusted local code.** Modules run in Studio with the editor's
 privileges, not in a sandbox. Folder discovery only lists and serves files;

@@ -53,6 +53,7 @@ import { createHUDView } from './hud-view.js';
 import { WEAPONS } from '/shared/player-state.js';
 import { createAgentWindow } from './agent.js';
 import { LIGHTING_DEFAULTS, LIGHTING_MODES, LIGHTING_LIMITS, normalizeLighting, lightingSummary } from '/shared/lighting.js';
+import { clearFlashlight, flashlightConfig, setFlashlight } from '/shared/flashlight.js';
 import { CAMERA_PROJECTIONS, CAMERA_KEEP_ASPECT, CAMERA_LIMITS, cameraSummary } from '/shared/camera-settings.js';
 import { readServiceResponse } from './service-response.js';
 import { requestWithSession } from './service-session.js';
@@ -4558,7 +4559,8 @@ function assetListSignature() {
 }
 function renderEnvironment() {
   const parent = $('environment-form');
-  if (panelUnchanged('environment', JSON.stringify([project.environment, project.worldLayers, project.variables, project.arrays, project.shaders, assetListSignature()]), parent)) return;
+  if (panelUnchanged('environment', JSON.stringify([project.environment, project.flashlight, project.worldLayers, project.variables,
+    project.arrays, project.shaders, assetListSignature()]), parent)) return;
   parent.replaceChildren();
   // ---- Lighting and global illumination.
   const lighting = normalizeLighting(project.environment.lighting);
@@ -4620,6 +4622,32 @@ function renderEnvironment() {
     next.environment.lighting = lit;
   }, 'Sun aligned with the sky picture')));
   parent.append(make('p', `Now: ${lightingSummary(lighting)}`, 'muted'));
+
+  // ---- The player's flashlight. It is the game's own light, not a lamp placed in a level, so it is
+  // edited here: the same setting the Flashlight scriptlet installs, in the panel that already owns
+  // the level's lighting.
+  const torch = flashlightConfig(project);
+  parent.append(make('h2', 'Player flashlight'),
+    make('p', 'A light the player carries on F. It belongs to the game rather than to this map, so it is still in their hand after a level change, and it is the light a dark brush room is meant to be lit by. It costs the renderer nothing while it is off.', 'muted'),
+    checkbox('Give the player a flashlight', Boolean(torch), value => edit(next => {
+      if (value) setFlashlight(next, { enabled: true });
+      else clearFlashlight(next);
+    }, value ? 'Flashlight enabled' : 'Flashlight removed')));
+  if (torch) {
+    const setTorch = (patch, message) => edit(next => setFlashlight(next, { enabled: true, light: patch }), message);
+    field(parent, 'Toggle key', select(INPUT_KEYS.map(key => [key, key]), torch.key,
+      value => edit(next => setFlashlight(next, { enabled: true, key: value }), 'Flashlight key updated')));
+    field(parent, 'Beam colour', input(torch.light.color, 'color', value => setTorch({ color: value }, 'Flashlight colour updated')));
+    field(parent, 'Beam intensity (0-10)', input(torch.light.intensity, 'number',
+      value => setTorch({ intensity: Math.min(10, Math.max(0, value)) }, 'Flashlight intensity updated')));
+    field(parent, 'Beam reach (units)', input(torch.light.radius, 'number',
+      value => setTorch({ radius: Math.min(8192, Math.max(1, value)) }, 'Flashlight reach updated')));
+    field(parent, 'Cone (degrees: 180 is a bulb)', input(torch.light.cone, 'number',
+      value => setTorch({ cone: Math.min(180, Math.max(1, value)) }, 'Flashlight cone updated')));
+    parent.append(checkbox('The beam casts shadows', torch.light.shadows,
+      value => setTorch({ shadows: value }, value ? 'Flashlight casts shadows' : 'Flashlight stops casting shadows')));
+  }
+
   parent.append(make('h2', 'Renderer and GLSL effects'), make('p',
     'WebGPU is preferred when available; WebGL2 is the explicit fallback. Browsers do not expose native Vulkan. The preview reports its actual API. GLSL effects run on both backends using the portable effect function below.', 'muted'));
   field(parent, 'World shader', select([['', 'No effect'], ...(project.shaders || []).filter(shader => shader.language === 'glsl').map(shader => [shader.id, shader.name])],
@@ -7908,7 +7936,10 @@ function frame(now) {
         // new map is set up); a campaign counter kept in a `global` variable used to reset on every
         // level change, so a hub's tally restarted each time the player came back.
         const progress = levelRequest.carryProgress ? { playerStats: runtime.playerStats, doomRandom: runtime.doomRandom,
-          inventory: runtime.inventory, scriptGlobals: runtime.scripts?.globals?.() ?? null } : null;
+          inventory: runtime.inventory, scriptGlobals: runtime.scripts?.globals?.() ?? null,
+          // The torch is the player's, so it is still in their hand on the next map: a level change
+          // that dropped it was the report this feature was rewritten for.
+          flashlight: runtime.flashlight } : null;
         beginPreview(mode, settings, true, levelRequest.levelId, progress)
           .catch(error => { stopPreview(); status(`Level change failed: ${error.message}`, true); });
         requestAnimationFrame(frame); return;

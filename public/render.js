@@ -18,6 +18,7 @@ import { verticalFov } from '/shared/game-settings.js';
 import { normalizeLighting, sunDirection, rgbOf, lightingSummary } from '/shared/lighting.js';
 import { MAX_DRAWN_LIGHTS, selectLights, lightSettings, lightPosition, lightDirection, attenuationCoefficients,
   lightIllumination, fadeLight, fadeFactor, MAX_SHADOWED_LIGHTS } from '/shared/dynamic-lights.js';
+import { flashlightBeam } from '/shared/flashlight.js';
 import { lightContributionNode, viewFacingNormalNode } from './reference-water-lighting.js';
 import { cameraSettings, cameraVerticalFov, clipPlanes, orthogonalExtent, cameraSeesLayer } from '/shared/camera-settings.js';
 import { wallSegments } from '/shared/runtime.js';
@@ -3259,6 +3260,10 @@ export async function createPreview(canvas, project, state, { editor = false, on
         candidates.push({ id: entity.id, entity, settings,
           position: lightPosition(entity, sectorOf(entity)?.floorHeight ?? 0), direction: lightDirection(entity) });
       }
+      // The player's own torch is not a thing in the level: it is carried, so it is asked for as a
+      // beam and enters the same ranking, fade and shadow slots as every authored lamp.
+      const flashlight = flashlightBeam(state);
+      if (flashlight) candidates.push(flashlight);
       projectionCamera.updateMatrixWorld();
       lightProjection.multiplyMatrices(projectionCamera.projectionMatrix, projectionCamera.matrixWorldInverse);
       lightFrustum.setFromProjectionMatrix(lightProjection);
