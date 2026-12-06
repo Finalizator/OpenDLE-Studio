@@ -2890,7 +2890,8 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
             case 'enemyHitscan': {
               const entity = findTarget(action.entityId);
               if (entity) enemyHitscan(state, entity, action,
-                (target, amount, source) => hurtActor(project, state, target, amount, source),
+                (target, amount, source, direction) => hurtActor(project, state, target, amount, source, null,
+                  direction ? { thrustDirection: direction } : null),
                 target => actorShootable(project, target));
               break;
             }
@@ -3343,7 +3344,9 @@ function fireHitscan(project, state, action) {
       addBulletMark(state, eye, [dx, dy, dz], nearest);
     }
     if (target) {
-      hurtActor(project, state, target, damage, state.player);
+      // `hurtActor`'s last argument is the direction the kickback pushes in: a bullet shoved
+      // nothing before, while melee, missiles and the actor runtime's own hitscan all passed one.
+      hurtActor(project, state, target, damage, state.player, null, { thrustDirection: { x: dx, y: dy } });
       state.lastShot.hits.push({ id: target.id, damage });
     }
   }

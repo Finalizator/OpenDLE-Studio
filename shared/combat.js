@@ -243,15 +243,26 @@ export function geometryDistance(state, origin, direction, range, movement = fal
       if (origin.z + vertical * distance <= height) { nearest = distance; return; }
     }
   };
-  // Two height planes per sector, without building a two element array for each of them.
+  // Each of a sector's height planes, without building an array for them: the sector's own floor
+  // and ceiling, then the top and bottom of every *solid* 3D floor over it. GZDoom's `AimTraverse`
+  // and `ShootTraverse` walk `ffloors` the same way, and a platform this engine already collides
+  // with was invisible to a bullet and to a line of sight.
+  const testPlane = (height, sector) => {
+    const distance = (height - origin.z) / vertical;
+    if (distance > 1e-5 && distance < nearest &&
+      containsPoint(sector.rings, origin.x + direction.x * distance, origin.y + direction.y * distance)) nearest = distance;
+  };
   const testSector = sector => {
-    let distance = (sector.floorHeight - origin.z) / vertical;
-    if (distance > 1e-5 && distance < nearest && containsPoint(sector.rings, origin.x + direction.x * distance, origin.y + direction.y * distance)) nearest = distance;
+    testPlane(sector.floorHeight, sector);
     // A sky ceiling stops a shot as much as any other: GZDoom's trace tests the ceiling plane
     // without asking what is drawn on it, so a bullet fired up in an outdoor area hit the sky
     // ceiling and one here passed through it into whatever lay beyond.
-    distance = (sector.ceilingHeight - origin.z) / vertical;
-    if (distance > 1e-5 && distance < nearest && containsPoint(sector.rings, origin.x + direction.x * distance, origin.y + direction.y * distance)) nearest = distance;
+    testPlane(sector.ceilingHeight, sector);
+    for (const floor of sector.threeDFloors || []) {
+      if (!floor.solid) continue;
+      testPlane(floor.top, sector);
+      testPlane(floor.bottom, sector);
+    }
   };
   // Walls, floors and ceilings are only tested in the cells the ray crosses, stopping as
   // soon as every remaining cell is further away than the closest hit so far. A trace that
@@ -474,8 +485,13 @@ export function enemyHitscan(state, entity, action, onDamage, canHit) {
     const direction = { x: Math.cos(angle + offset) * Math.cos(pitch), y: Math.sin(angle + offset) * Math.cos(pitch), z: Math.sin(pitch) };
     const target = monsterShotTarget(state, entity, origin, direction, action.range, canHit);
     const damage = randomDamage(state, action.damage, action.diceSides);
-    if (target === state.player) damagePlayer(state, damage);
-    else if (target && onDamage) onDamage(target, damage, entity);
+    // Doom's `P_LineAttack` passes the puff as the inflictor, so `ApplyKickback` shoves what it hit
+    // away from the shooter. Without a thrust direction a bullet moved nothing — a hitscan hit was
+    // the one damage source in the engine that did not push.
+    if (target === state.player) damagePlayer(state, damage, 'front', { x: direction.x, y: direction.y });
+    // The direction travels with the hit so the target is shoved away from the shooter, as Doom's
+    // kickback does; a caller that does not take it simply ignores the extra argument.
+    else if (target && onDamage) onDamage(target, damage, entity, { x: direction.x, y: direction.y, z: direction.z });
     else if (target) target.health = Math.max(0, target.health - damage);
   }
 }
@@ -798,10 +814,12 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
       // to the ground and made it walk through a level it was supposed to fly over.
       state.physics?.teleport(entity.id, entity.x, entity.y, entity.z);
     } else {
-      // A walker stands on the ground where it arrived, which is the higher of the sector floor
-      // and any model surface there. Writing `sector.floorHeight` here put every monster that
-      // walked onto a terrain back under it on the next step.
-      const ground = doomChase ? openingFloor : floorAt(state, { x, y, elevation: entity.elevation || 0 });
+      // A walker stands on the ground where it arrived, which is the higher of the sector floor,
+      // any model surface there and any solid 3D floor over it — including on the native chase.
+      // Writing the sector floor for a `doomChase` step put every imported monster that walked
+      // onto a terrain or a platform *under* it on the next step, and its own "too high to climb"
+      // rule then froze it there.
+      const ground = floorAt(state, { x, y, elevation: entity.elevation || 0 });
       entity.z = ground;
       state.physics?.teleport(entity.id, x, y, ground);
     }

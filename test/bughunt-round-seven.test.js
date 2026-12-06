@@ -14,6 +14,10 @@ import { normalizeSkybox, skyboxSignature } from '../shared/skybox.js';
 import { gameView } from '../shared/game-view.js';
 import { hudViewport } from '../shared/hud.js';
 import { undoDepthFor } from '../shared/undo-depth.js';
+import { applyThreeDFloors } from '../shared/three-d-floors.js';
+import { canSeeTarget, floorAt, geometryDistance, moveEnemy } from '../shared/combat.js';
+import { createRuntime, stepRuntime } from '../shared/runtime.js';
+import { GRAVITY_MS2, PHYSICS_SCALE } from '../shared/physics.js';
 
 const action = (name, args = []) => ({ name, args, named: {} });
 const frame = (actions, label) => ({ kind: 'frame', sprite: 'TROO', letter: 'A', duration: 1, bright: false, actions, label });
@@ -126,4 +130,73 @@ test('a single-map project keeps the full undo history in its scene editor', () 
   // six-step campaign cap must not apply.
   assert.ok(undoDepthFor(project) > 6);
   validateProject(project);
+});
+
+test('the native chase stands a monster on the terrain it walked onto, not the sector floor', () => {
+  // The `doomChase` mover (what every imported monster uses) wrote the *sector's* floor as the
+  // destination height, so a monster that stepped onto a hill sank under it and froze there.
+  // `floorAt` is the answer both movers must use; the non-chase path already did.
+  const project = createProject();
+  project.events = [];
+  validateProject(project);
+  const state = createRuntime(project);
+  const surface = { heightAt: (x, y) => Math.max(0, Math.min(64, y / 3)), maxHeight: 64, count: 1 };
+  state.terrainSurface = surface;
+  const imp = { id: 'imp', type: 'enemy', name: 'DoomImp', x: 20, y: 20, angle: 0, health: 60, radius: 16, height: 56 };
+  state.entities.push(imp);
+  imp.z = floorAt(state, imp);
+  const start = imp.z;
+  for (let step = 0; step < 4; step++) moveEnemy(state, imp, 20, 0.5, { x: 20, y: 400 }, { doomChase: true });
+  assert.ok(imp.y > 40, `it walked (y=${imp.y})`);
+  assert.ok(imp.z > start, `and it stands on the surface it climbed (z=${imp.z}, start ${start})`);
+  assert.equal(imp.z, floorAt(state, { x: imp.x, y: imp.y }), 'exactly on the ground at its own position');
+});
+
+test('a solid 3D floor stops a shot and a line of sight, not only a body', () => {
+  const project = createProject();
+  project.events = [];
+  project.map.sectors[0].ceilingHeight = 512;
+  // A control sector on the line's own side, and a platform drawn from it onto the room (tag 1).
+  project.map.sectors[0].tag = 1;
+  project.map.sectors.push({ id: 'control', floorHeight: 64, ceilingHeight: 96, light: 160, sky: false });
+  project.map.walls.push({ id: 'platform', a: 'v1', b: 'v2', color: '#888888', height: 512, solid: false,
+    special: 160, args: [1, 1, 0, 255, 0], right: { sectorId: 'control', offsetX: 0, offsetY: 0 } });
+  applyThreeDFloors(project.map);
+  validateProject(project);
+  const state = createRuntime(project);
+  const player = state.entities.find(entity => entity.type === 'player');
+  // Down from above the platform: it stops at its top face. Up from below: at its bottom face.
+  assert.equal(geometryDistance(state, { x: player.x, y: player.y, z: 144 }, { x: 0, y: 0, z: -1 }, 200), 48);
+  assert.equal(geometryDistance(state, { x: player.x, y: player.y, z: 40 }, { x: 0, y: 0, z: 1 }, 200), 24);
+  // And a monster underneath cannot see someone standing on it.
+  const shooter = { id: 'imp', type: 'enemy', name: 'DoomImp', x: player.x, y: player.y + 100, angle: 180,
+    health: 60, radius: 16, height: 56, z: 0 };
+  state.entities.push(shooter);
+  assert.equal(canSeeTarget(state, shooter, { x: player.x, y: player.y, z: 96, height: 56 }), false);
+});
+
+test('a dynamic body falls at Doom\'s gravity, and a bullet shoves what it hits', () => {
+  // The collision world ran at 9.81 m/s² — half Doom's — so a crate fell the square root of two
+  // times as slowly as the same object does in Doom while the player fell at the right rate.
+  const project = createProject();
+  project.events = [];
+  validateProject(project);
+  const state = createRuntime(project);
+  const fallFrom = 184, seconds = Math.sqrt(2 * fallFrom / (35 * 35));
+  assert.ok(seconds > .5 && seconds < .6, `Doom drops 184 units in ${seconds.toFixed(3)} s`);
+  assert.ok(Math.abs(GRAVITY_MS2 - (35 * 35) / PHYSICS_SCALE) < 1e-9, 'the world runs at Doom gravity');
+
+  // A hitscan hit used to move nothing: no thrust direction was passed, so kickback was skipped.
+  project.events.push({ id: 'shoot', name: 'shoot', enabled: true, once: false, conditions: [],
+    condition: { type: 'keyPressed', key: 'Mouse0' },
+    actions: [{ type: 'hitscan', damage: 15, diceSides: 1, pellets: 1, range: 1024, spread: 0 }] });
+  project.map.entities.push({ id: 'zombie', type: 'enemy', name: 'Zombieman', x: 20, y: 0, angle: 180,
+    health: 40, radius: 16, height: 56 });
+  validateProject(project);
+  const shooting = createRuntime(project);
+  shooting.player.angle = 0;
+  stepRuntime(project, shooting, 1 / 35, new Set(['Mouse0']), new Set(['Mouse0']));
+  const zombie = shooting.entities.find(entity => entity.id === 'zombie');
+  assert.equal(zombie.health, 25, 'the shot landed');
+  assert.ok(Math.abs(zombie.vx || 0) > 1, `and shoved it (vx=${zombie.vx})`);
 });

@@ -26,8 +26,15 @@ export const FIXED_STEP = 1 / 60;
  */
 export const DOOM_GRAVITY = 35 * 35;
 
-/** The gravity the collision world runs at, in metres per second squared. */
-export const GRAVITY_MS2 = 9.81;
+/**
+ * The gravity the collision world runs at, in metres per second squared: Doom's, converted.
+ *
+ * This was 9.81 — half of Doom's gravity — so every dynamic body (a crate, a barrel, debris, and
+ * the buoyancy push that balances against it) fell at the wrong rate while the player, integrated
+ * by hand from `DOOM_GRAVITY`, fell at the right one. Buoyancy uses this same constant, so a body's
+ * resting depth is unchanged by the correction.
+ */
+export const GRAVITY_MS2 = DOOM_GRAVITY / PHYSICS_SCALE;
 
 /** `DIST_EPSILON`: how far short of a surface a sweep is allowed to stop. */
 const DIST_EPSILON = 1 / 32;
