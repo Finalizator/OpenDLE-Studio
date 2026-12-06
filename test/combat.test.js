@@ -330,6 +330,13 @@ test('a failed direction search leaves the next chase tic able to choose again',
   assert.doesNotThrow(() => moveEnemy(state, actor, 8 * 35, 1 / 35, state.player, { doomChase: true }));
 });
 
+test('a flying monster still crosses the ledge a walker refuses', () => {
+  const { state, actor } = ledge();
+  Object.assign(actor, { floating: true, z: 112 });
+  for (let i = 0; i < 60; i++) moveEnemy(state, actor, 8 * 35, 1 / 35, state.player, { doomChase: true });
+  assert.ok(actor.x < 100, `a Cacodemon flies over the ledge instead of turning at it: x=${actor.x}`);
+});
+
 test('imp projectile attacks damage player after travel rather than instantly', () => {
   const source = createProject(); source.map.entities.push(enemy('imp', 0, 0, 3001));
   const project = installEngineScripts(source), state = createRuntime(project);
