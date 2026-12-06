@@ -3040,7 +3040,15 @@ function advanceThingGravity(project, state, entity, levelGravity) {
   }
   const sector = sectorAt(state.sectors, entity.x, entity.y);
   const z = Number.isFinite(entity.z) ? entity.z : (sector?.floorHeight ?? 0) + (entity.elevation || 0);
-  const planes = entity.doomGroundChase ? doomBodyPlanes(state, entity.x, entity.y, entity.radius ?? actor.radius ?? 20) : null;
+  // The floor a body stands on is the highest one its **body box** touches — Doom's `floorz` from
+  // `P_CheckPosition`. A chasing walker needs it to take a step, and a shoved corpse needs it for
+  // the same reason: `slideDoomActor` lifts the body onto that floor as it slides, so gravity
+  // measuring from the floor under its *centre* instead pulled the body straight back down. That
+  // disagreement is what a corpse shoved onto a staircase did — up eight units, down eight units,
+  // for as long as the shove lasted.
+  const corpse = actorFlag(actor, 'CORPSE', entity);
+  const planes = entity.doomGroundChase || corpse
+    ? doomBodyPlanes(state, entity.x, entity.y, entity.radius ?? actor.radius ?? 20) : null;
   const ground = Math.max(sector ? floorHeightAt(sector, z) : 0, planes?.floor ?? -Infinity);
   const velocity = Number.isFinite(entity.vz) ? entity.vz / TIC_RATE : entity.fallSpeed || 0;
   if (z <= ground && velocity <= 0) {
