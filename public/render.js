@@ -3116,8 +3116,10 @@ export async function createPreview(canvas, project, state, { editor = false, on
         writeDataset('weaponFlash', flashId || '');
         const recoil = state.lastShot && state.time - state.lastShot.time < .12 ? 6 * (1 - (state.time - state.lastShot.time) / .12) : 0;
         // Doom swings the weapon with the player's speed: x on a cosine and y on a sine of the
-        // bob timer, in psprite pixels, so a walk rocks the gun the way GZDoom's does.
-        const swing = weaponBob(state.bob || 0, state.bobTimer || 0);
+        // bob timer, in psprite pixels, so a walk rocks the gun the way GZDoom's does. The bob
+        // comes from the blended pose, so the gun and the view rise and fall together.
+        const bobState = state.viewPose || state;
+        const swing = weaponBob(bobState.bob || 0, bobState.bobTimer || 0);
         for (const overlay of weaponOverlays.values()) {
           overlay.userData.restX ??= overlay.position.x;
           overlay.userData.restY ??= overlay.position.y;
@@ -3146,7 +3148,12 @@ export async function createPreview(canvas, project, state, { editor = false, on
         // box and a SecurityCamera films the scene, so rendering from the player showed
         // nothing at all.
         const spectator = cameraEntity;
-        const up = upVector(state.player.up);
+        // The player is simulated at Doom's 35 Hz, so `state.viewPose` is the last two tic poses
+        // blended for this drawn frame; without it the world repeats a picture and then jumps a
+        // whole tic's distance on any display faster than 35 Hz. A camera actor is advanced every
+        // frame already, so it is used as it stands.
+        const view = spectator ? null : (state.viewPose || state.player);
+        const up = upVector(view ? view.up : state.player.up);
         // A camera actor films from its own height above the floor: the map places it with a
         // UDMF `height`, and reading only `z` put the eye on the floor, inside the geometry it
         // was meant to look at.
@@ -3154,7 +3161,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
           ? [spectator.x, spectator.y,
             (spectator.z ?? (sectorOf(spectator)?.floorHeight ?? 0) + (spectator.elevation || 0)) +
               (state.viewCameraHeight ?? spectator.cameraHeight ?? 0)]
-          : eyePosition(state.player, state.player.z ?? sectorOf(state.player)?.floorHeight ?? 0);
+          : eyePosition(view, view.z ?? sectorOf(view)?.floorHeight ?? 0);
         // An object's angle is stored negated (Doom's Y axis is flipped for the world), so the
         // world-space heading is its negative — the same conversion the sprite facing uses.
         // `viewDirection` works in map space, where a thing's heading *is* its stored angle
@@ -3166,10 +3173,10 @@ export async function createPreview(canvas, project, state, { editor = false, on
             // radians function made any camera actor with a pitch look almost straight down.
             pitch: (spectator.cameraPitch || 0) * Math.PI / 180,
             up: [0, 0, 1] })
-          : viewDirection(state.player);
+          : viewDirection(view);
         // The view rises and falls as the player walks, which is half of what makes Doom's
         // movement read as movement rather than gliding. A camera does not bob.
-        if (!spectator) eye[2] += viewBob(state.bob || 0, state.bobTimer || 0);
+        if (!spectator) eye[2] += viewBob(view.bob || 0, view.bobTimer || 0);
         camera.position.set(eye[0], eye[2], eye[1]);
         // A title map films the scene from a camera actor; without this, the only clue that
         // the view is not the player's is the picture itself being wrong.

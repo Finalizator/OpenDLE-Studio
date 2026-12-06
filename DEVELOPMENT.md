@@ -6013,6 +6013,16 @@ only found by playing: momentum must be dropped when a wall stops the player *an
 frames the character controller simply had no substep to run, and Doom's weapon and view bob is
 part of what makes walking read as walking rather than gliding.
 
+Doom thinks at 35 Hz while the display draws at its own rate, so a frame that runs no tic would
+repeat the previous picture and the next tic would then jump the player a whole tic's distance —
+clearest on a 144 Hz screen, and on stairs and lifts where the eye changes height in one step.
+The renderer draws from `state.viewPose` (GZDoom's `R_InterpolateView`): the pose at the start of
+the last player tic blended with the pose it produced by the fraction of the next tic already
+elapsed. Only position and bob are blended — heading and pitch stay live, one-to-one with the
+mouse — and a move of more than 64 units in a frame is a teleport, which snaps instead of sliding.
+The pose is derived every frame, so it is in the save format's `omitted` list, and
+`state.player` is untouched: it is still what gameplay and the GZDoom comparison read per tic.
+
 The same harness measures **animation**, which is how the classic actor table stopped being a
 guess. `npm run gzdoom:measure` summons each classic monster, reads back its state table
 (`State.Frame` and `State.Tics` per label, walked through `NextState`) and writes

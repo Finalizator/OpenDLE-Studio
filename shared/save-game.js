@@ -65,6 +65,10 @@ const omitted = new Set(['physics', 'scripts', 'saveSlots', 'saveStatus', 'pendi
   // What the movement keys asked for this tic, which `GetPlayerInput` reports: the next step
   // writes it again, and a save carries the keys it was taken with, not their translation.
   'moveInput',
+  // The pose the renderer blends between the last two tics, and the pose the last tic started
+  // from. Both are derived from the player and rewritten every frame; a save is where the
+  // player is, not where their camera happened to be drawn.
+  'viewPose', 'viewBefore',
   // What a crushing ceiling touched this tic, before it is turned into damage: a moment, not state.
   'crushHits',
   // The array store a script's `acsarray()` makes the first time it is touched. It is part of the

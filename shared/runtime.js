@@ -54,6 +54,13 @@ const BULLET_MARK = { assetId: 'builtin:bullethole', width: 12, limit: 160 };
 /** The most player tics a single frame may run, so a stall cannot teleport the player. */
 const MAX_PLAYER_TICS = 4;
 
+/**
+ * A player move longer than this in one frame is a teleport, not a step, and must not be
+ * blended: interpolating across it would slide the view through the level for a frame. Doom's
+ * fastest possible step is about 17 units a tic, and a blast adds a few more.
+ */
+const VIEW_TELEPORT_SNAP = 64;
+
 /** The shortest move, in map units, that can count as being stopped by a wall. */
 const BLOCKED_STEP = 1;
 
@@ -1182,6 +1189,13 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
     grounded = state.physics.grounded;
   }
   for (let tic = 0; tic < tics; tic++) {
+    // The pose this tic starts from. The renderer blends it with the pose the tic produces, so a
+    // 35 Hz simulation is drawn smoothly on a 60 or 144 Hz display (GZDoom's `R_InterpolateView`).
+    // Only the last tic's start matters, so every tic overwrites this.
+    const viewBefore = state.viewBefore ||= { x: 0, y: 0, z: null, bob: 0, bobTimer: 0 };
+    viewBefore.x = player.x; viewBefore.y = player.y;
+    viewBefore.z = Number.isFinite(player.z) ? player.z : null;
+    viewBefore.bob = state.bob || 0; viewBefore.bobTimer = state.bobTimer || 0;
     if (turnBam) {
       const radians = state.scriptedInput
         ? Math.sign(turnBam) * Math.abs(turnBam) * (state.turnHeld < SLOW_TURN_TICS ? SLOW_TURN_RATIO : 1) * 2 * Math.PI / 65536
@@ -1337,6 +1351,30 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
   runRules('afterPhysics');
   dispatchSignals('afterPhysics');
   stage('afterRules');
+  // The pose the renderer draws from. Doom thinks at 35 Hz while the display draws at its own
+  // rate, so a frame that ran no tic would repeat the last picture and then the next tic would
+  // jump a whole tic's distance. Blend the start and end of the last tic by how much of the next
+  // one has already passed — movement only: heading and pitch stay live so mouse look remains
+  // one-to-one.
+  const previousView = state.viewBefore;
+  // A teleport must not be blended: it would slide the view across the level for a frame.
+  const snap = !previousView ||
+    Math.hypot(player.x - previousView.x, player.y - previousView.y) > VIEW_TELEPORT_SNAP;
+  const blend = snap ? 1 : Math.max(0, Math.min(1, state.playerClock || 0));
+  const viewPose = state.viewPose ||= { x: 0, y: 0, z: 0, bob: 0, bobTimer: 0, angle: 0, pitch: 0, up: [...WORLD_UP] };
+  const mix = (from, to) => snap ? to : from + (to - from) * blend;
+  viewPose.x = mix(previousView?.x ?? player.x, player.x);
+  viewPose.y = mix(previousView?.y ?? player.y, player.y);
+  // A height that was not known last tic (a spawn before physics placed the player, or a project
+  // with no collision world) has nothing to blend from: take it as it is.
+  const feet = Number.isFinite(player.z) ? player.z : previousView?.z;
+  viewPose.z = Number.isFinite(previousView?.z) && Number.isFinite(feet)
+    ? mix(previousView.z, feet) : (feet ?? viewPose.z);
+  viewPose.bob = mix(previousView?.bob ?? (state.bob || 0), state.bob || 0);
+  viewPose.bobTimer = mix(previousView?.bobTimer ?? (state.bobTimer || 0), state.bobTimer || 0);
+  viewPose.angle = player.angle;
+  viewPose.pitch = player.pitch || 0;
+  viewPose.up = player.up;
   if (state.gameScreen !== 'playing') { hud.clicked.clear(); return; }
   // Imported actor definitions (DECORATE/ZScript) drive enemy and weapon state
   // machines; they run at Doom's 35 Hz tic rate next to the frame update.

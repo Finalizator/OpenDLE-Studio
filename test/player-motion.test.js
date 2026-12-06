@@ -166,3 +166,61 @@ test('a player walking into a wall keeps a momentum object that can be written t
     assert.equal(Object.isFrozen(state.momentum), false, `momentum writable on frame ${frame}`);
   }
 });
+
+/** A 512-unit square room with the player at one end: walking east is free for a second. */
+function walkingRoom() {
+  const project = createProject();
+  project.events = [];
+  project.map.vertices = [[-256, -256], [256, -256], [256, 256], [-256, 256]]
+    .map(([x, y], index) => ({ id: `v${index}`, x, y }));
+  const side = { sectorId: 's', offsetX: 0, offsetY: 0 };
+  project.map.walls = [['v0', 'v1'], ['v1', 'v2'], ['v2', 'v3'], ['v3', 'v0']].map(([a, b], index) => ({
+    id: `w${index}`, a, b, right: side, left: null, solid: true, height: 128, color: '#888888' }));
+  project.map.sectors = [{ id: 's', floorHeight: 0, ceilingHeight: 128, light: 255, sky: false }];
+  project.map.entities = [{ id: 'player', type: 'player', name: 'Player', x: -240, y: 0, angle: 0 }];
+  return project;
+}
+
+test('the drawn view blends between tics, so walking is smooth above Doom\'s 35 Hz', () => {
+  const project = walkingRoom(), state = createRuntime(project), keys = new Set(['KeyW']);
+  const drawn = [], simulated = [];
+  let previous = null;
+  // 144 Hz: most frames run no tic at all, which used to hold the previous picture and then jump
+  // a whole tic (8 units) at once.
+  for (let frame = 0; frame < 216; frame++) {
+    stepRuntime(project, state, 1 / 144, keys, new Set());
+    if (previous) {
+      drawn.push(state.viewPose.x - previous[0]);
+      simulated.push(state.player.x - previous[1]);
+    }
+    previous = [state.viewPose.x, state.player.x];
+  }
+  const spread = values => {
+    const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+    return Math.sqrt(values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length);
+  };
+  const steady = values => values.slice(72);
+  assert.ok(state.speed > 200, `the walk is at speed: ${state.speed}`);
+  assert.ok(steady(drawn).every(delta => delta > 0), 'the view moves on every drawn frame');
+  assert.ok(spread(steady(drawn)) < spread(steady(simulated)) * .2,
+    `drawn ${spread(steady(drawn)).toFixed(3)} vs simulated ${spread(steady(simulated)).toFixed(3)}`);
+});
+
+test('the drawn view follows the simulation only, never the pose it is blended with', () => {
+  const project = walkingRoom(), state = createRuntime(project), keys = new Set(['KeyW']);
+  for (let frame = 0; frame < 12; frame++) stepRuntime(project, state, 1 / 60, keys, new Set());
+  // The blended pose trails the player by at most one tic, and converges as the next tic nears.
+  const lag = Math.abs(state.player.x - state.viewPose.x);
+  assert.ok(lag > 0 && lag < 8.4, `one tic of lag at most: ${lag}`);
+  assert.ok(state.viewPose.x <= state.player.x + 1e-9, 'and never ahead of the simulation');
+});
+
+test('a teleport snaps the drawn view instead of sliding it across the level', () => {
+  const project = walkingRoom(), state = createRuntime(project);
+  for (let frame = 0; frame < 12; frame++) stepRuntime(project, state, 1 / 60, new Set(['KeyW']), new Set());
+  const before = state.viewPose.x;
+  state.player.x = 200;
+  stepRuntime(project, state, 1 / 144, new Set(), new Set());
+  assert.ok(before < 190, `the walk really moved first: ${before}`);
+  assert.equal(state.viewPose.x, state.player.x, 'the drawn pose follows a teleport at once');
+});
