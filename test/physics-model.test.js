@@ -476,3 +476,71 @@ test('a model can be tilted or stood on its head without changing its facing', (
   assert.ok(render.includes('quaternion: modelOrientation(entity)'),
     'the selection box follows the tilt');
 });
+
+// --- Round-two hunt: the Rapier path has to behave like the model it is standing in for ---
+
+/** A flat room, optionally with one dynamic crate, driven straight through the physics API. */
+function flatRoom(t, withCrate) {
+  return scene(t, built => {
+    if (withCrate) {
+      Object.assign(built.map.entities[1], { physics: config, x: 800, y: 800, z: 0 });
+    }
+  });
+}
+
+test('a jump rises 36 units with a physics body in the level, as Doom does', t => {
+  // The Rapier path took its move from the already-decremented speed, so every jump reached 28
+  // units instead of Doom's 8+7+…+1 = 36, and a 32-unit ledge became unreachable in any level
+  // that happened to contain a physics object.
+  for (const withCrate of [false, true]) {
+    const { state } = flatRoom(t, withCrate);
+    const body = state.physics.bodies.get('player');
+    const tic = options => state.physics.step(1 / 35, { x: 0, y: 0, z: 0, tic: true, up: [0, 0, 1], ...options });
+    for (let settle = 0; settle < 10; settle++) tic({});
+    const floor = body.translation().y * 64;
+    let apex = 0;
+    tic({ jump: true });
+    for (let step = 0; step < 12; step++) {
+      apex = Math.max(apex, body.translation().y * 64 - floor);
+      tic({});
+    }
+    assert.ok(apex > 35 && apex < 37,
+      `a Doom jump peaks at 36 units with${withCrate ? '' : 'out'} a physics body, peaked at ${apex}`);
+  }
+});
+
+test('applyForce reaches the solver under the Half-Life movement model too', t => {
+  // The force pass only ran in `step`, so under Half-Life movement every `applyForce` rule and
+  // every water volume's buoyancy silently did nothing.
+  const { state, tick } = scene(t, project => {
+    Object.assign(project.map.entities[1], { physics: config, x: 0, y: 0, z: 8 });
+  });
+  state.motionModel = 'source';
+  tick(6);
+  const crate = state.entities[1], body = state.physics.bodies.get(crate.id);
+  const before = body.translation().y * 64;
+  for (let frame = 0; frame < 35; frame++) {
+    // Forces are authored in map axes: z is up.
+    state.physics.force(crate.id, { x: 0, y: 0, z: 320 });
+    tick(1);
+  }
+  const lifted = body.translation().y * 64 - before;
+  assert.ok(lifted > 8, `the crate was pushed up, ${before} -> ${body.translation().y * 64}`);
+});
+
+test('a hinge keeps to the degrees its editor limit names', t => {
+  // Rapier's descriptor carries limits for a slider only, and its unit-joint limits are metres
+  // (or radians) from the first anchor, so an authored ±45 degree hinge swung freely.
+  const { project, state } = scene(t, built => {
+    Object.assign(built.map.entities[1], { physics: { ...config, lockRotation: false }, x: 0, y: 0, z: 8 });
+  });
+  project.map.joints = [{ id: 'hinge', type: 'revolute', a: null, b: project.map.entities[1].id,
+    anchor: { x: 0, y: 0, z: 8 }, axis: { x: 0, y: 0, z: 1 }, limits: { min: -45, max: 45 } }];
+  state.physics.dispose();
+  state.physics = createPhysics(project, state, R, triangulate);
+  state.physics.velocity(project.map.entities[1].id, { x: 0, y: 600, z: 0 });
+  for (let step = 0; step < 120; step++) state.physics.step(1 / 60, { worldOnly: true });
+  const body = state.physics.bodies.get(project.map.entities[1].id);
+  const turn = Math.abs(body.rotation().y) * 2 * 180 / Math.PI;
+  assert.ok(turn <= 50, `the hinge stays within its 45 degree limit, turned ${turn.toFixed(1)}`);
+});

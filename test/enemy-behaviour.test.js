@@ -171,7 +171,9 @@ test('damage from one monster makes the victim fight back instead of the player'
   // Doom leaves a corpse at negative health, because `health < -SpawnHealth()` is what picks the
   // gib state; going nine past zero is what a 10-damage hit on 1 health leaves.
   assert.equal(guard.health, -9);
-  assert.equal(guard.solid, false);
+  // GZDoom unblocks a corpse from its own Death state (`A_NoBlocking` is on the fourth frame of
+  // the Imp's), not at the moment of death, so death has to enter that state instead.
+  assert.equal(guard.actorFlags?.CORPSE, true, 'the victim is a corpse, not a live target');
 });
 
 test('retaliation threshold refreshes, expires on chase, and clears for a dead target', () => {

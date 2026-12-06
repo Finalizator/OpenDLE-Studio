@@ -112,8 +112,10 @@ export const DOOM_SPECIAL_BEHAVIOUR = new Map([
   [141, crushAndRaise('cross', true, 35)], [73, crushAndRaise('cross', false, 35)],
   [49, crushAndRaise('use', true, 35)],
   // `Ceiling_LowerAndCrush (tag, C_SLOW, 0, 2)`: C_SLOW is one unit a tic, the same as every other
-  // ceiling here; only line 6's crusher is fast.
-  [44, { mode: 'cross', once: true, effect: { kind: 'ceiling', target: 'floor', speed: 35 } }],
+  // ceiling here; only line 6's crusher is fast. The xlat's crush is 0, so it presses without
+  // hurting — but it does press, and without the number it backed off the first thing it met.
+  [44, { mode: 'cross', once: true, effect: { kind: 'ceiling', target: 'floor', speed: 35, crush: 0 } }],
+  [72, { mode: 'cross', once: false, effect: { kind: 'ceiling', target: 'floor', speed: 35, crush: 0 } }],
   // Floors that rise to a neighbouring height.
   // `Plat_RaiseAndStayTx0 (tag, P_SLOW/2)` and `Plat_UpByValueStayTx (tag, P_SLOW/2, 4)`: P_SLOW is
   // one unit a tic, so half of it is half that — 17.5 units a second, not the 35 of a plain floor.

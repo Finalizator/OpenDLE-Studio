@@ -149,7 +149,9 @@ test('A_FireCustomMissile fires the class the mod names, with its own offsets an
   assert.equal(shot.speed, 35 * 35, 'speed comes from the actor definition');
   assert.ok(shot.clipId, 'the projectile draws the actor frames');
   const floor = 0;
-  assert.ok(Math.abs(shot.z - (floor + 40 - 4)) < 1.5, `spawnheight lowers the spawn (z ${shot.z})`);
+  // `P_SpawnPlayerMissile` spawns at `Center + AttackOffset(-4)` = 32 above the feet, and
+  // `spawnheight` shifts from there; 40 put every missile eight units too high.
+  assert.ok(Math.abs(shot.z - (floor + 32 - 4)) < 1.5, `spawnheight lowers the spawn (z ${shot.z})`);
   assert.equal(shot.radius, 0, 'no invented splash radius');
 });
 

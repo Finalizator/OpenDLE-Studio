@@ -142,6 +142,11 @@ export function parseMenuDefinitions(source, label = 'MENUDEF', resolve, game = 
     const readBlock = () => {
       const out = [];
       let depth = 1;
+      // Whether the conditional just read contributed rows. An `else` is that conditional's
+      // *alternative*, so it must not add a second copy of them: the stock main menu's
+      // `ifOption(SwapMenu) { Load Save Options } else { Options Load Save }` produced two of
+      // every row, which pushed the last one off the bottom of the screen.
+      let keptConditional = false;
       while (i < tokens.length && depth) {
         const token = tokens[i++];
         if (token === '\n') continue;
@@ -159,12 +164,21 @@ export function parseMenuDefinitions(source, label = 'MENUDEF', resolve, game = 
           const games = args.join(' ').split(/[\s,]+/).filter(Boolean).map(item => item.toLowerCase());
           sawGameBlock = true;
           // The branch that names this game wins.
-          if (games.includes(target) || !games.length) { out.push(...(block || [])); keptGameBlock = true; }
-          else fallbackBlock ??= block || [];
+          if (games.includes(target) || !games.length) { out.push(...(block || [])); keptGameBlock = true; keptConditional = true; }
+          else { fallbackBlock ??= block || []; keptConditional = false; }
           continue;
         }
-        if (type === 'else') { note('Else'); out.push(...(block || [])); continue; }
-        if (type === 'ifoption') { note('IfOption'); out.push(...(block || [])); continue; }
+        if (type === 'else') {
+          note('Else');
+          // Rows of the branch that was kept stand; an `else` after a branch that did *not* name
+          // this game is the stand-in for it.
+          if (keptConditional) continue;
+          // The `else` is written for exactly this case, so it beats the branch of another game.
+          fallbackBlock = block || [];
+          continue;
+        }
+        if (type === 'ifoption') { note('IfOption'); out.push(...(block || [])); keptConditional = true; continue; }
+        keptConditional = false;
         if (block) { warnings.push(`${label}/${name}: nested directive ${token} requires further translation`); continue; }
         out.push({ type, args });
       }
@@ -257,12 +271,26 @@ export function installGameMenu(project, assets, definitions = [], warnings = []
   rule('Show menu letterbox on menu screens', { type: 'gameScreen', screen: 'playing', inverted: true },
     [{ type: 'setHUDVisible', elementId: backdrop.id, visible: 'yes' }]);
   function element(page, type, name, x, y, width, height, extra = {}) {
-    const item = { ...hudElement(id(), type, name.slice(0, 100)), x: x * sx, y: y * sy, width: width * sx, height: height * sy,
+    // A directive with a missing argument (`StaticText "x", 0` — no y) reaches here with no name,
+    // and `null.slice` took the whole map import down instead of leaving one menu row out.
+    const text = String(name ?? '');
+    // A row with no position cannot be placed: GZDoom reports the line and carries on, so the
+    // numbers fall back to zero and the menu keeps the rest of its rows instead of the whole
+    // map import failing on one malformed directive.
+    const place = value => {
+      const number = Number(value);
+      if (Number.isFinite(number)) return number;
+      warnings.push(`${page}: a ${type} row has no position; it was placed at 0,0`);
+      return 0;
+    };
+    x = place(x); y = place(y); width = Number.isFinite(Number(width)) ? Number(width) : 200;
+    height = Number.isFinite(Number(height)) ? Number(height) : 12;
+    const item = { ...hudElement(id(), type, text.slice(0, 100)), x: x * sx, y: y * sy, width: width * sx, height: height * sy,
       parentId: frame.id, fontSize: (menuFont?.cellHeight || 8) * sy, z: 9000, visible: false,
       ...(menuFont && ['text', 'button'].includes(type) ? { fontId: menuFont.id } : {}), ...extra };
     hud.elements.push(item);
-    rule(`Show ${name} on ${page}`, { type: 'always' }, [{ type: 'setHUDVisible', elementId: item.id, visible: 'no' }]);
-    rule(`Display ${name}`, screen(page), [{ type: 'setHUDVisible', elementId: item.id, visible: 'yes' }]);
+    rule(`Show ${text} on ${page}`, { type: 'always' }, [{ type: 'setHUDVisible', elementId: item.id, visible: 'no' }]);
+    rule(`Display ${text}`, screen(page), [{ type: 'setHUDVisible', elementId: item.id, visible: 'yes' }]);
     return item;
   }
   function art(name) {
@@ -627,7 +655,9 @@ export function installGameMenu(project, assets, definitions = [], warnings = []
           } else if (['staticpatch', 'staticpatchcentered', 'statictext', 'statictextcentered'].includes(type)) {
             const image = type.startsWith('staticpatch') && art(args[2]);
             if (type.startsWith('staticpatch') && !image) { warnings.push(`${definition.name}/${menu.name}: missing patch ${args[2]}`); continue; }
-            const text = type.startsWith('staticpatch') ? args[2] : label(args[2]);
+            // A directive missing its string (`StaticText 34, 24` with no third argument) leaves
+            // nothing to draw; an empty row keeps the rest of the menu and the import alive.
+            const text = type.startsWith('staticpatch') ? args[2] : label(args[2]) || '';
             applyFont(element(pageName, image ? 'image' : 'text', text, Number(args[0]) - (type === 'staticpatchcentered' ? image.width / 2 : type === 'statictextcentered' ? 100 : 0), Number(args[1]),
               image?.width || 200, image?.height || 12, { text: image ? '' : text,
                 align: type === 'statictextcentered' ? 'center' : 'left', ...(image ? { assetId: image.id } : {}) }));

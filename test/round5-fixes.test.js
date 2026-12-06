@@ -5,7 +5,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createProject, validateProject } from '../shared/project.js';
 import { createRuntime, runtimeEntities } from '../shared/runtime.js';
 import { installEngineScripts } from '../shared/engine-script.js';
@@ -16,6 +16,7 @@ import { switchPairs, wallSwitchRepeats } from '../shared/switches.js';
 import { createMapScripts } from '../shared/map-scripts.js';
 import { doomSpecialBehaviour } from '../shared/doom-specials.js';
 import { installWorldScripts } from '../shared/world-motion.js';
+import { importWad } from '../server/import.js';
 
 test('a stimpack says it is a stimpack', () => {
   const rules = new Map(doomPickups());
@@ -156,4 +157,19 @@ test('classic secret exit switch 51 uses USE, as GZDoom xlat/base.txt specifies'
   const rule = project.events.find(event => event.name.startsWith('Exit level'));
   assert.equal(rule.condition.mode, 'use');
   assert.equal(rule.actions[0].exit, 'secret');
+});
+
+// --- Round-two hunt: the pairs the import declares have to arrive with both pictures ---
+
+test('a switch pair reaches the level with both of its pictures', { skip: !existsSync(new URL('../Projects/Doom2.wad', import.meta.url)) }, () => {
+  // A switch's "on" picture is never placed on a line — it only appears once the switch is
+  // pressed — so importing only the pictures the map names left every pair half-present:
+  // pressing two of MAP01's three switch types changed nothing on the wall.
+  const buffer = readFileSync(new URL('../Projects/Doom2.wad', import.meta.url));
+  const { project } = importWad(buffer, 'MAP01');
+  const names = new Set(project.assets.map(asset => String(asset.name || '').toUpperCase()));
+  for (const off of ['SW1BRCOM', 'SW1BRNGN', 'SW1COMP']) {
+    assert.ok(names.has(`SW2${off.slice(3)}`), `${off} imports with its ${`SW2${off.slice(3)}`} partner`);
+  }
+  assert.ok(switchPairs(project).on.size >= 3, `the runtime knows ${switchPairs(project).on.size} pair(s)`);
 });

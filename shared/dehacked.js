@@ -13,8 +13,8 @@
 
 const SECTION = /^\[([A-Za-z0-9_]+)\]\s*$/;
 
-function splitKeyValue(line) {
-  const match = /^\s*([A-Za-z][^=]*?)\s*=\s*(.*?)\s*$/.exec(line);
+function splitKeyValue(line, anyKey = false) {
+  const match = (anyKey ? /^\s*([^=]*?)\s*=\s*(.*?)\s*$/ : /^\s*([A-Za-z][^=]*?)\s*=\s*(.*?)\s*$/).exec(line);
   return match ? [match[1], match[2]] : null;
 }
 
@@ -31,12 +31,12 @@ function stripComment(line) {
  *
  * @returns {{version: object, texts: object, things: object, frames: object,
  *   weapons: object, ammo: object, misc: object, sprites: object,
- *   sounds: object, codePointers: object, par: object, warnings: string[]}}
+ *   sounds: object, music: object, codePointers: object, par: object, warnings: string[]}}
  */
 export function parseDehacked(text) {
   const lines = String(text).split(/\r?\n/);
   const patch = { version: {}, texts: {}, things: {}, frames: {}, weapons: {}, ammo: {}, misc: {},
-    sprites: {}, sounds: {}, codePointers: {}, par: {}, strings: {}, warnings: [] };
+    sprites: {}, sounds: {}, music: {}, codePointers: {}, par: {}, strings: {}, warnings: [] };
   let mode = 'header';
   let target = null;
   for (let index = 0; index < lines.length; index++) {
@@ -51,12 +51,26 @@ export function parseDehacked(text) {
       if (assignment) { patch.codePointers[Number(assignment[1])] = { name: assignment[2], frame: Number(assignment[1]) }; continue; }
     }
     if ((mode === 'strings' || mode === 'pars') && line.includes('=')) {
-      const [key, value] = splitKeyValue(line);
+      const pair = splitKeyValue(line, true);
+      // A BEX string key need not start with a letter (`_MYKEY = value`), and `splitKeyValue`
+      // matched only those. Destructuring its `null` threw and took the whole WAD import down.
+      if (!pair) { patch.warnings.push(`Unreadable [${mode}] line: ${line.slice(0, 60)}`); continue; }
+      const [key, value] = pair;
       patch.strings[key] = value;
       continue;
     }
     if (mode === 'strings' && !line.includes('=')) {
       // CONTINUED strings and bare banner text carry no gameplay meaning.
+      continue;
+    }
+    // BEX renames are `OLD = NEW` inside `[SPRITES]`, `[SOUNDS]` and `[MUSIC]`. They reached the
+    // generic key=value branch, which has no block to write to, so every rename was dropped with
+    // a "Value outside a block" warning and the maps stayed empty.
+    if ((mode === 'sprites' || mode === 'sounds' || mode === 'music') && !/^(sprite|sound)\s/i.test(line)) {
+      const pair = splitKeyValue(line);
+      const rename = pair || /^([A-Za-z0-9_]{2,8})\s+([A-Za-z0-9_]{2,8})\s*$/.exec(line)?.slice(1);
+      if (!rename) { patch.warnings.push(`Unreadable [${mode}] line: ${line.slice(0, 60)}`); continue; }
+      patch[mode][rename[0].toUpperCase()] = rename[1].toUpperCase();
       continue;
     }
     // `Frame N = ActionName` is a code-pointer assignment, not a frame block.
@@ -253,7 +267,7 @@ export function dehackedChanges(patch) {
     if (pointer?.name) pointers.set(Number(frame), pointer.name);
   }
   return { things, frames, weapons, ammo, misc, pointers, par: { ...patch.par }, sprites: { ...patch.sprites },
-    sounds: { ...patch.sounds }, texts: { ...patch.texts }, strings: { ...patch.strings } };
+    sounds: { ...patch.sounds }, music: { ...patch.music }, texts: { ...patch.texts }, strings: { ...patch.strings } };
 }
 
 /**
@@ -262,11 +276,14 @@ export function dehackedChanges(patch) {
  */
 export function mergeDehackedPatches(patches) {
   const merged = { things: new Map(), frames: new Map(), weapons: new Map(), ammo: new Map(), misc: {},
-    pointers: new Map(), par: {}, sprites: {}, sounds: {}, sources: [] };
+    pointers: new Map(), par: {}, sprites: {}, sounds: {}, music: {}, sources: [] };
   for (const { name, patch } of patches) {
     const changes = dehackedChanges(patch);
     merged.sources.push(name);
-    for (const map of ['things', 'frames', 'weapons', 'ammo', 'pointers']) {
+    // `pointers` holds one action name per frame, not a field set: wrapping it in `{action}`
+    // made the unbound-pointer warning print `[object Object]` instead of the action names.
+    for (const [frame, action] of changes.pointers) merged.pointers.set(frame, action);
+    for (const map of ['things', 'frames', 'weapons', 'ammo']) {
       for (const [key, value] of changes[map]) {
         merged[map].set(key, { ...(merged[map].get(key) || {}), ...(typeof value === 'string' ? { action: value } : value) });
       }
@@ -275,6 +292,7 @@ export function mergeDehackedPatches(patches) {
     Object.assign(merged.par, changes.par);
     Object.assign(merged.sprites, changes.sprites);
     Object.assign(merged.sounds, changes.sounds);
+    Object.assign(merged.music, changes.music);
   }
   return merged;
 }

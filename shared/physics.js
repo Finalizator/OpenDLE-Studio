@@ -472,6 +472,22 @@ export function createPhysics(project, state, R, triangulate) {
       collisionMesh(project, triangulate, { sectors: state.sectors, moving: movableSectors, dynamic: true }));
     return added;
   }
+  /**
+   * Pushes the forces authored for this tick onto their bodies and lets water lift what floats.
+   *
+   * Both movement models run it: the Doom one before its substeps and the Half-Life one before
+   * each world step, or an `applyForce` rule and a water volume's buoyancy do nothing there.
+   */
+  function applyBodyForces() {
+    for (const [id, body] of bodies) {
+      if (!body.isDynamic()) continue;
+      body.resetForces(true);
+      const force = forces.get(id);
+      if (force) body.addForce({ x: force.x, y: force.z, z: force.y }, true);
+      floatInWater(body);
+    }
+    forces.clear();
+  }
   const active = new Set(), forces = new Map();
   // Colliders taken out of the world while their body lives on (a monster that died). A
   // disabled collider still stops the character controller, so "not blocking" means detached.
@@ -778,6 +794,21 @@ export function createPhysics(project, state, R, triangulate) {
   }
 
   /**
+   * A joint's limits in the units the solver uses: radians for a hinge (the editor writes
+   * degrees) and metres for a slider (the editor writes map units). A joint pinned to the world
+   * has the world as its *first* body, so its slider travel runs the other way and the range is
+   * mirrored — otherwise an authored 0…64 lift could not move at all.
+   */
+  function jointLimits(joint, pinnedFirst) {
+    if (!joint?.limits) return null;
+    let [low, high] = [Number(joint.limits.min) || 0, Number(joint.limits.max) || 0];
+    if (low > high) [low, high] = [high, low];
+    if (joint.type === 'revolute') return [low * Math.PI / 180, high * Math.PI / 180];
+    [low, high] = [low / PHYSICS_SCALE, high / PHYSICS_SCALE];
+    return pinnedFirst ? [-high, -low] : [low, high];
+  }
+
+  /**
    * Builds the level's joints. A joint with one open side is pinned to the world, which
    * is how a swinging door or a hanging lamp is made, so that side becomes a fixed body
    * standing exactly at the anchor.
@@ -811,12 +842,13 @@ export function createPhysics(project, state, R, triangulate) {
             firstAnchor, secondAnchor);
         }
         if (!data) continue;
-        // Limits and motors are read from the descriptor when the joint is built.
-        if (joint.limits) {
-          data.limitsEnabled = true;
-          data.limits = [joint.limits.min, joint.limits.max];
-        }
+        // Limits are *not* taken from the descriptor: this Rapier build only carries them for a
+        // prismatic joint, and a unit joint measures along the axis from its first anchor to its
+        // second — while a one-sided joint is pinned as the second body. They are converted here
+        // and set on the handle instead, which is what the solver reads.
+        const limits = jointLimits(joint, !bodyA);
         const handle = world.createImpulseJoint(data, first, second, true);
+        if (limits && typeof handle.setLimits === 'function') handle.setLimits(limits[0], limits[1]);
         if (joint.motor && typeof handle.configureMotorVelocity === 'function') {
           handle.configureMotorVelocity(joint.motor.target, joint.motor.stiffness ?? 100);
         }
@@ -1118,13 +1150,7 @@ export function createPhysics(project, state, R, triangulate) {
       // swim model's business, so it does not also impulse the capsule.
       if (movement.jump && grounded && swimVertical === null) { verticalSpeed = jumpSpeed; grounded = false; jumping = true; ledgeFallen = true; }
       while (remaining + 1e-9 >= step) {
-        for (const [id, body] of bodies) if (!movement.tic && body.isDynamic()) {
-          body.resetForces(true);
-          const force = forces.get(id);
-          if (force) body.addForce({ x: force.x, y: force.z, z: force.y }, true);
-          floatInWater(body);
-        }
-        if (!movement.tic) forces.clear();
+        if (!movement.tic) applyBodyForces();
         const body = bodies.get(playerId), collider = colliders.get(playerId);
         if (!movement.worldOnly) {
           const classic = movement.tic && classicPlanes && axis.y > .999 && !swim;
@@ -1140,15 +1166,20 @@ export function createPhysics(project, state, R, triangulate) {
           // 0.005 m offset before pushing back out, so the capsule oscillated by 0.4 units every
           // substep — which reads as the whole view jiggling while walking. This is a twentieth of
           // that, well inside the offset, so the press is absorbed instead of answered.
+          // Doom moves with the speed it had and applies gravity afterwards (`P_ZMovement`), which
+          // is what gives a jump its 8+7+…+1 = 36 units; taking the move from the already-decremented
+          // speed cost every jump one unit a tic (28 units) whenever a physics object was in the level.
+          let fallSpeed = verticalSpeed;
           if (swimVertical !== null) {
             const waterDrag = Math.min(1, Math.max(.1, Number(swim.settings.drag) || 3) * step);
             verticalSpeed += (swimVertical - verticalSpeed) * waterDrag;
+            fallSpeed = verticalSpeed;
           } else if (!classic) {
             verticalSpeed = grounded ? GGROUND_PRESS
               : Math.max(-50, verticalSpeed - gravity / PHYSICS_SCALE * step * (fell ? LEDGE_GRAVITY : 1));
           }
           const oldBottom = (classicPosition || body.translation()).y * PHYSICS_SCALE - PLAYER_CYLINDER.halfHeight;
-          const fall = classic ? 0 : verticalSpeed * step;
+          const fall = classic ? 0 : fallSpeed * step;
           // Snap-to-ground keeps a walking player glued to a step-down instead of bouncing off
           // it, but it also swallows a jump: it pulls the character back down over up to
           // GROUND_SNAP units of the move, so a jump whose first substep rises less than that is
@@ -1329,6 +1360,9 @@ export function createPhysics(project, state, R, triangulate) {
       // everything else in the world has to advance in real time, whichever clock asked for it.
       accumulator = Math.min(accumulator + dt, FIXED_STEP * 8);
       while (accumulator + 1e-9 >= FIXED_STEP) {
+        // `applyForce` and a water volume's buoyancy have to reach the solver on this path too:
+        // they only ran in `step`, so under Half-Life movement every authored force was ignored.
+        applyBodyForces();
         world.step(events);
         // The same contact bookkeeping `step` does, so `collisionStarted` and friends still answer
         // under Half-Life movement: `tryPlayerMove` never asks the world which colliders it met.

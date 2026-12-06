@@ -449,6 +449,15 @@ export function importWadMap(wad, mapName, { encodeImage, images, sounds = new M
   const switches = (assets ? importSurfaceAnimationFrames(assets, animDefsSources, wad) : [])
     .concat(switchesFromLump(wad)).slice(0, 512)
     .map(pair => ({ off: String(pair.off).toUpperCase(), on: String(pair.on).toUpperCase() }));
+  // A Boom `SWITCHES` lump only names its pictures, so the pair is dead unless both are imported.
+  for (const pair of switches) {
+    for (const name of [pair.off, pair.on]) {
+      if (!assets?.has(name)) continue;
+      for (const kind of ['texture', 'flat']) {
+        try { assets.get(name, kind); break; } catch { /* the other namespace may have it */ }
+      }
+    }
+  }
   // ACS: the compiled BEHAVIOR lump is executed natively at Doom's 35 Hz, together
   // with every LOADACS library the game ships.
   const behaviorLump = mapLumps.find(lump => lump.name === 'BEHAVIOR');
@@ -478,7 +487,14 @@ export function importWadMap(wad, mapName, { encodeImage, images, sounds = new M
     }
   }
 
-  const material = (name, kind) => assets?.get(name, kind) || null;
+  const material = (name, kind) => {
+    // A switch's "on" picture is never placed on a line — it only appears once the switch is
+    // pressed — so importing only the pictures the map names left every `SW1…`/`SW2…` pair
+    // half-present and pressing a switch changed nothing on the wall.
+    const off = kind === 'texture' ? /^SW1(.+)$/.exec(String(name || '').toUpperCase()) : null;
+    if (off) { try { assets?.get(`SW2${off[1]}`, kind); } catch { /* this WAD has no partner */ } }
+    return assets?.get(name, kind) || null;
+  };
   const project = createProject();
   project.title = `${mapName} - imported WAD`;
   if (source) project.importSource = { format: 'udmf', mapName, ...source };
@@ -624,10 +640,12 @@ export function importWadMap(wad, mapName, { encodeImage, images, sounds = new M
         'playercross', 'playeruse', 'playeruseback', 'impact', 'missilecross'],
       sidedef: ['sector', 'offsetx', 'offsety', 'texturetop', 'texturebottom', 'texturemiddle',
         'offsetx_top', 'offsety_top', 'offsetx_mid', 'offsety_mid', 'offsetx_bottom', 'offsety_bottom',
-        'scalex_mid', 'scaley_mid', 'scalex', 'scalex_top', 'scaley_top', 'scalex_bottom', 'scaley_bottom'],
-      sector: ['heightfloor', 'heightceiling', 'texturefloor', 'textureceiling', 'lightlevel', 'special', 'gravity'],
+        'scalex', 'scaley', 'scalex_mid', 'scaley_mid', 'scalex_top', 'scaley_top',
+        'scalex_bottom', 'scaley_bottom'],
+      sector: ['heightfloor', 'heightceiling', 'texturefloor', 'textureceiling', 'lightlevel', 'special', 'gravity',
+        'id', 'xscalefloor', 'yscalefloor', 'xscaleceiling', 'yscaleceiling'],
       thing: ['x', 'y', 'angle', 'height', 'type', 'skill1', 'skill2', 'skill3', 'skill4', 'skill5', 'single', 'coop', 'dm',
-        'ambush', 'id'],
+        'ambush', 'id', 'gravity', 'scalex', 'scaley'],
     };
     for (const block of source.blocks) for (const key of Object.keys(block.properties)) {
       if (!supported[block.type]?.includes(key)) unsupported.add(`${block.type}.${key}`);
@@ -763,7 +781,10 @@ export function importWadMap(wad, mapName, { encodeImage, images, sounds = new M
   if (generatedSounds) warnings.push(`${generatedSounds} missing standard combat sounds use generated OpenDLE fallback effects, editable as sound assets.`);
   const hudSource = lump => {
     if (lump.size > 1024 * 1024) throw new Error(`Interface resource ${lump.name} exceeds 1 MiB`);
-    return { name: `WAD:${lump.name}`, source: new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(wad.buffer, lump.start, lump.size)) };
+    // Every other text lump in a WAD is read as latin-1, because that is what Doom's own fonts and
+    // strings use. A fatal UTF-8 decoder here refused the whole map import over one accented
+    // character in a menu title, and GZDoom reads these lumps as bytes whatever they hold.
+    return { name: `WAD:${lump.name}`, source: new TextDecoder('latin1').decode(new Uint8Array(wad.buffer, lump.start, lump.size)) };
   };
   const resolveHUD = name => {
     const lump = wad.lumps.findLast(lump => lump.name === name.toUpperCase());

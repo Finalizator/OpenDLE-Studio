@@ -16,6 +16,8 @@ import { scriptSteps } from '../shared/world-motion.js';
 import { importWadMap, readWad } from '../shared/wad.js';
 import { captureGameSave, restoreGameSave } from '../shared/save-game.js';
 import { decompileCoverage, decompileScript } from '../shared/acs-decompile.js';
+import { compileAcsSource } from '../shared/acs-source.js';
+import { buildAcsModule } from '../shared/acs-module.js';
 import { readAcsArray } from '../shared/acs-state.js';
 import { installWorldScripts } from '../shared/world-motion.js';
 
@@ -25,7 +27,7 @@ const P = Object.fromEntries(PCODE_NAMES.map((name, code) => [name, code]));
  * Minimal ACS assembler for tests: real ACC output is a header, a code block and
  * named chunks, which is exactly what this writes.
  */
-function behavior({ code = [], scripts = [], strings = [], mapVars = [], functions = [], requiredLibraries = [] }) {
+function behavior({ code = [], scripts = [], strings = [], mapVars = [], functions = [], requiredLibraries = [], jumps = [] }) {
   const bytes = [];
   const word = value => bytes.push(value & 0xff, (value >> 8) & 0xff, (value >> 16) & 0xff, (value >> 24) & 0xff);
   const chars = text => bytes.push(...[...text].map(char => char.charCodeAt(0)));
@@ -63,6 +65,7 @@ function behavior({ code = [], scripts = [], strings = [], mapVars = [], functio
     }
     chunk('FUNC', data);
   }
+  if (jumps.length) chunk('JUMP', jumps.flatMap(wordBytes));
   if (requiredLibraries.length) chunk('LOAD', [...requiredLibraries.join('\0'), '\0'].map(char => char.charCodeAt(0)));
   if (mapVars.length) {
     chunk('MINI', [...wordBytes(0), ...mapVars.flatMap(wordBytes)]);
@@ -1566,4 +1569,135 @@ test('a script that replaces a texture swaps the surfaces a rule swaps too', () 
   assert.equal(state.walls.find(wall => wall.id === 'w0').right.middle, 'tex_brick', 'the wall changed');
   assert.equal(state.sectors.find(sector => sector.id === 's0').floorAsset, 'flat_stone', 'the flag left the floor alone');
   assert.equal(state.sectors.find(sector => sector.id === 's0').ceilingAsset, 'flat_brick', 'and replaced the ceiling');
+});
+
+// --- Round-two hunt: the compiler and the decompiler have to agree with GZDoom's numbers ---
+
+/** Compiles ACS source into a BEHAVIOR module the way the importer does, and loads the level. */
+export function hostWithSource(text) {
+  const compiled = compileAcsSource(text, { baseAddress: 8 });
+  const bytes = buildAcsModule({
+    data: compiled.code,
+    scripts: compiled.scripts.map((script, index) => ({ number: script.number ?? -(index + 1),
+      type: script.type, argCount: script.argCount, address: script.address, varCount: script.varCount })),
+    functions: compiled.functions.map(fn => ({ argCount: fn.argCount, localCount: fn.localCount,
+      returns: fn.returns, address: fn.address, importNum: 0 })),
+    functionNames: compiled.functionNames,
+    strings: compiled.strings,
+  });
+  const described = describeMapScripts(bytes);
+  const project = room(0, [], { withScripts: described.mapScripts });
+  validateProject(project);
+  return { project, state: createRuntime(project), program: programFor({ mapScripts: described.mapScripts }) };
+}
+
+test('ACS constants carry GZDoom\'s values, so APROP_Health addresses health', () => {
+  // The `APROP_*` block started at 1 and invented members from `APROP_Damage` on, so
+  // `SetActorProperty(0, APROP_Health, 25)` wrote `Speed` and every health check read it.
+  const named = compileAcsSource('script 1 OPEN { SetActorProperty(0, APROP_Health, 25); }', { baseAddress: 8 });
+  const literal = compileAcsSource('script 1 OPEN { SetActorProperty(0, 0, 25); }', { baseAddress: 8 });
+  assert.deepEqual(named.code, literal.code, 'APROP_Health compiles to property 0');
+  const height = compileAcsSource('script 1 OPEN { SetActorProperty(0, APROP_Height, 25); }', { baseAddress: 8 });
+  const heightLiteral = compileAcsSource('script 1 OPEN { SetActorProperty(0, 35, 25); }', { baseAddress: 8 });
+  assert.deepEqual(height.code, heightLiteral.code, 'APROP_Height compiles to 35');
+});
+
+test('a script that sets APROP_Health through the real host sets health', () => {
+  const { project, state } = hostWithSource('script 1 OPEN { SetActorProperty(0, APROP_Health, 25); }');
+  for (let tic = 0; tic < 4; tic++) stepRuntime(project, state, 1 / 35, new Set());
+  assert.equal(state.playerStats.health, 25);
+});
+
+test('HUDMSG_LOG is a flag on the message type, not a style', () => {
+  // `p_acs.cpp` defines HUDMSG_LOG as 0x80000000 and HUDMSG_COLORSTRING as 0x40000000; 4 and 5 are
+  // not message styles at all.
+  const compiled = compileAcsSource('script 1 OPEN { HudMessage(s:"logged", 0, 0, CR_WHITE, 0.5, 0.5, 3.0, HUDMSG_LOG); }',
+    { baseAddress: 8 });
+  const literal = compileAcsSource('script 1 OPEN { HudMessage(s:"logged", 0, 0, CR_WHITE, 0.5, 0.5, 3.0, 2147483648); }',
+    { baseAddress: 8 });
+  assert.deepEqual(compiled.code, literal.code);
+});
+
+test('a decompiled FadeRange keeps the colours a plain 0..255 call names', () => {
+  // GZDoom divides the colours by 255 and only the amounts and the seconds by 65536, so a
+  // decompiled range read every colour as zero and the rule faded black to black.
+  const asm = emitter();
+  asm.pushBytes(255, 0, 0).push(65536).push(0).push(0).push(255).push(65536).push(131072)
+    .ins('FADERANGE');
+  asm.ins('TERMINATE');
+  const described = describeMapScripts(behavior({ code: asm.code, scripts: [{ number: 1, type: 1, args: 0, address: 8 }] }));
+  const program = programFor({ mapScripts: described.mapScripts });
+  const rules = acsScriptStepRules(program, program.scripts[0], { sheetId: 'sheet', groupId: 'group' });
+  const fade = rules[0].actions.find(action => action.type === 'fadeRange');
+  assert.deepEqual(fade, { type: 'fadeRange', redFrom: 255, greenFrom: 0, blueFrom: 0, amountFrom: 1,
+    red: 0, green: 0, blue: 255, amount: 1, seconds: 2 });
+});
+
+test('#if compiles the branch it chooses and drops the other one', () => {
+  // Every preprocessor directive used to be a comment, so both branches compiled and both ran.
+  const { project, state } = hostWithSource(`#define DEBUG 0
+script 1 OPEN {
+#if DEBUG
+  Print(s:"debug on");
+#else
+  Print(s:"debug off");
+#endif
+}`);
+  for (let tic = 0; tic < 4; tic++) stepRuntime(project, state, 1 / 35, new Set());
+  assert.equal(state.message.trim(), 'debug off');
+});
+
+test('a skipped #if block does not compile at all', () => {
+  assert.doesNotThrow(() => compileAcsSource(`script 1 OPEN {
+#if 0
+  this is not ACS at all
+#endif
+  Print(s:"kept");
+}`, { baseAddress: 8 }));
+  assert.throws(() => compileAcsSource(`script 1 OPEN {
+#if 1
+  this is not ACS at all
+#endif
+}`, { baseAddress: 8 }), /not a builtin|Unexpected|Expected/);
+});
+
+test('an unterminated or unbalanced preprocessor conditional stops the compile', () => {
+  assert.throws(() => compileAcsSource('script 1 OPEN {\n#if 1\n}', { baseAddress: 8 }), /#if without #endif/);
+  assert.throws(() => compileAcsSource('script 1 OPEN {\n#else\n}', { baseAddress: 8 }), /#else without #if/);
+});
+
+test('ACS builtins are spelled the way ACS spells them', () => {
+  assert.doesNotThrow(() => compileAcsSource('script 1 OPEN { Thing_Damage2(1, 5, "Normal"); }', { baseAddress: 8 }));
+  assert.doesNotThrow(() => compileAcsSource('script 1 OPEN { LocalAmbientSound("amb", 100); }', { baseAddress: 8 }));
+  assert.throws(() => compileAcsSource('script 1 OPEN { ThingDamage2(1, 5, "x"); }', { baseAddress: 8 }),
+    /not a builtin/);
+});
+
+test('a delay the compiler writes in its byte form still becomes steps', () => {
+  // `delay(35)` is the canonical ACS wait and compiles to DELAYDIRECTB, which the decompiler did
+  // not treat as a wait, so the whole script collapsed into one unreadable `runScript` rule.
+  const compiled = compileAcsSource('script 1 OPEN { Print(s:"a"); delay(35); Print(s:"b"); }', { baseAddress: 8 });
+  const described = describeMapScripts(behavior({ code: compiled.code,
+    scripts: compiled.scripts.map((script, index) => ({ number: script.number ?? -(index + 1), type: script.type,
+      args: script.argCount, address: script.address })), strings: compiled.strings }));
+  const program = programFor({ mapScripts: described.mapScripts });
+  const rules = acsScriptStepRules(program, program.scripts[0], { sheetId: 'sheet', groupId: 'group' });
+  assert.equal(rules.length, 2, 'the print before the delay and the one after are separate steps');
+  assert.deepEqual(rules[0].actions.find(action => action.type === 'startTimer'),
+    { type: 'startTimer', timer: 'acs_1_step1', seconds: 1 });
+});
+
+test('the instruction scan does not stop at a GOTOSTACK jump target', () => {
+  // JUMP entries name instruction addresses, so listing one as a target said nothing about it
+  // being data — the scan skipped it, left the offset unchanged and ended there, hiding the
+  // unsupported instruction it exists to report.
+  const asm = emitter();
+  asm.pushBytes(0);
+  const target = asm.at();
+  asm.byte(0xf0).byte(400 - 240);
+  asm.ins('TERMINATE');
+  const parsed = parseBehavior(behavior({ code: asm.code, scripts: [{ number: 1, type: 1, args: 0, address: 8 }],
+    jumps: [target] }));
+  const scanned = scanBehavior(createProgram([{ name: 'BEHAVIOR', module: parsed }]));
+  assert.deepEqual(scanned.unsupported, ['#400']);
 });

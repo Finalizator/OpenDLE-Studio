@@ -55,17 +55,29 @@ const CONSTANTS = {
   CR_OLIVE: 12, CR_PURPLE: 13, CR_DARKRED: 14, CR_DARKBROWN: 15, CR_DARKGREEN: 16, CR_DARKGRAY: 17,
   CR_DARKGREY: 17, CR_CREAM: 18, CR_DARKBLUE: 19, CR_DARKORANGE: 20, CR_DARKYELLOW: 21,
   CR_DARKOLIVE: 22, CR_DARKPURPLE: 23, CR_DARKCYAN: 24, CR_ICE: 25, CR_FIRE: 26, CR_SAPPHIRE: 27,
-  CR_TEAL: 28, HUDMSG_PLAIN: 0, HUDMSG_FADEOUT: 1, HUDMSG_TYPEON: 2, HUDMSG_FADEINOUT: 3,
-  HUDMSG_LOG: 4, HUDMSG_COLORSTRING: 5, BLINKMASK: 8,
-  OBJSTATE_DEAD: 0, OBJSTATE_NORMAL: 1, APROP_Health: 1, APROP_Speed: 2, APROP_Damage: 3,
-  APROP_Alpha: 4, APROP_RenderStyle: 5, APROP_SeeSound: 6, APROP_AttackSound: 7, APROP_PainSound: 8,
-  APROP_ActiveSound: 9, APROP_Ambush: 10, APROP_Invulnerable: 11, APROP_Friendly: 12, APROP_Score: 13,
-  APROP_Notarget: 14, APROP_AttackZRange: 15, APROP_AttackDelay: 16, APROP_StencilColor: 17,
-  APROP_Gravity: 18, APROP_Friction: 19, APROP_Accuracy: 20, APROP_Stamina: 21, APROP_Height: 22,
-  APROP_Radius: 23, APROP_ReactionTime: 24, APROP_MeleeRange: 25, APROP_ViewHeight: 26,
-  APROP_AttackSound2: 27, APROP_JumpZ: 28, APROP_Spread: 29, APROP_ForcedPainChance: 30,
-  APROP_MaxTargetRange: 31, APROP_DamageMultiplier: 32, APROP_DamageType: 33, APROP_VisibleInMap: 34,
-  APROP_ViewAngle: 35, APROP_WaterLevel: 36, APROP_TargetName: 37, APROP_HealthCap: 38,
+  CR_TEAL: 28,
+  // `p_acs.cpp` defines the two flags in the high bits of the message type, so a logged message is
+  // still a plain one. They used to be 4 and 5, which is not a message style at all.
+  HUDMSG_PLAIN: 0, HUDMSG_FADEOUT: 1, HUDMSG_TYPEON: 2, HUDMSG_FADEINOUT: 3,
+  HUDMSG_LOG: 0x80000000, HUDMSG_COLORSTRING: 0x40000000, BLINKMASK: 8,
+  OBJSTATE_DEAD: 0, OBJSTATE_NORMAL: 1,
+  // `APROP_*`, in GZDoom's order (`p_acs.cpp`, the `enum` above `DoGetActorProperty`). The block
+  // used to start at 1 and carried invented members (`APROP_AttackZRange`, `APROP_AttackDelay`,
+  // `APROP_AttackSound2`, `APROP_Spread`, `APROP_ForcedPainChance`, `APROP_MaxTargetRange`,
+  // `APROP_VisibleInMap`, `APROP_ViewAngle`, `APROP_HealthCap`), so `APROP_Health` — the property
+  // every script uses to heal or to check a monster's health — addressed `Speed` instead.
+  APROP_Health: 0, APROP_Speed: 1, APROP_Damage: 2, APROP_Alpha: 3, APROP_RenderStyle: 4,
+  APROP_SeeSound: 5, APROP_AttackSound: 6, APROP_PainSound: 7, APROP_DeathSound: 8,
+  APROP_ActiveSound: 9, APROP_Ambush: 10, APROP_Invulnerable: 11, APROP_JumpZ: 12,
+  APROP_ChaseGoal: 13, APROP_Frightened: 14, APROP_Gravity: 15, APROP_Friendly: 16,
+  APROP_SpawnHealth: 17, APROP_Dropped: 18, APROP_Notarget: 19, APROP_Species: 20, APROP_NameTag: 21,
+  APROP_Score: 22, APROP_Notrigger: 23, APROP_DamageFactor: 24, APROP_MasterTID: 25,
+  APROP_TargetTID: 26, APROP_TracerTID: 27, APROP_WaterLevel: 28, APROP_ScaleX: 29, APROP_ScaleY: 30,
+  APROP_Dormant: 31, APROP_Mass: 32, APROP_Accuracy: 33, APROP_Stamina: 34, APROP_Height: 35,
+  APROP_Radius: 36, APROP_ReactionTime: 37, APROP_MeleeRange: 38, APROP_ViewHeight: 39,
+  APROP_AttackZOffset: 40, APROP_StencilColor: 41, APROP_Friction: 42, APROP_DamageMultiplier: 43,
+  APROP_MaxStepHeight: 44, APROP_MaxDropOffHeight: 45, APROP_DamageType: 46, APROP_SoundClass: 47,
+  APROP_FriendlySeeBlocks: 48, APROP_WaterDepth: 49,
 };
 
 const SCRIPT_TYPES = {
@@ -177,6 +189,82 @@ function tokenize(text) {
 }
 
 /**
+ * Evaluates a `#if` / `#elif` condition: integers, `defined(NAME)`, `!`, comparisons, `&&`/`||`
+ * and the four arithmetic operators. An identifier is its macro's value, or zero when it has
+ * none, which is what ACC does. Anything else stops the compile with the line instead of
+ * guessing, the same policy function-like macros follow.
+ */
+function evaluatePreprocessorCondition(expression, macros, line) {
+  const tokens = String(expression || '').match(/0[xX][0-9a-fA-F]+|\d+|[A-Za-z_]\w*|&&|\|\||==|!=|[!()<>]=?|[-+*/%]/g) || [];
+  let at = 0;
+  const depth = { level: 0 };
+  const peek = () => tokens[at];
+  const fail = () => { throw new AcsSourceError(`cannot read the #if condition "${expression.trim()}"`, line, 1); };
+  const binary = [['||'], ['&&'], ['==', '=', '!=', '<', '>', '<=', '>='], ['+', '-'], ['*', '/', '%']];
+  const parse = level => {
+    if (level >= binary.length) return unary();
+    let value = parse(level + 1);
+    for (;;) {
+      const token = peek();
+      const matches = binary[level].some(operator => token === operator || (operator === '=' && token === '=='));
+      if (!matches) break;
+      at++;
+      const right = parse(level + 1);
+      if (token === '||') value = value || right ? 1 : 0;
+      else if (token === '&&') value = value && right ? 1 : 0;
+      else if (token === '==' || token === '=') value = value === right ? 1 : 0;
+      else if (token === '!=') value = value !== right ? 1 : 0;
+      else if (token === '<') value = value < right ? 1 : 0;
+      else if (token === '>') value = value > right ? 1 : 0;
+      else if (token === '<=') value = value <= right ? 1 : 0;
+      else if (token === '>=') value = value >= right ? 1 : 0;
+      else if (token === '+') value += right;
+      else if (token === '-') value -= right;
+      else if (token === '*') value *= right;
+      else if (token === '/') value = right === 0 ? 0 : Math.trunc(value / right);
+      else value = right === 0 ? 0 : ((value % right) + right) % right;
+    }
+    return value;
+  };
+  const unary = () => {
+    const token = peek();
+    if (token === '!') { at++; return unary() ? 0 : 1; }
+    if (token === '-') { at++; return -unary(); }
+    if (token === '+') { at++; return unary(); }
+    return primary();
+  };
+  const primary = () => {
+    const token = peek();
+    if (token === '(') { at++; const value = parse(0); if (peek() !== ')') fail(); at++; return value; }
+    if (token === undefined) fail();
+    if (/^0[xX]/.test(token)) { at++; return parseInt(token, 16) | 0; }
+    if (/^\d/.test(token)) { at++; return parseInt(token, 10) | 0; }
+    if (/^[A-Za-z_]/.test(token)) {
+      at++;
+      if (token === 'defined') {
+        const paren = peek() === '(';
+        if (paren) at++;
+        const name = tokens[at++] || '';
+        if (paren) { if (peek() !== ')') fail(); at++; }
+        return macros.has(name) ? 1 : 0;
+      }
+      // A macro's body is an expression of its own, so it is evaluated the same way.
+      if (macros.has(token) && depth.level < 16) {
+        depth.level++;
+        const value = evaluatePreprocessorCondition(macros.get(token) || '0', macros, line);
+        depth.level--;
+        return value;
+      }
+      return 0;
+    }
+    fail();
+  };
+  const value = parse(0);
+  if (at < tokens.length) fail();
+  return value;
+}
+
+/**
  * `#define` and friends.
  *
  * Only object-like macros are expanded: a function-like macro stops the compile with its line
@@ -186,8 +274,49 @@ function tokenize(text) {
 function preprocess(text, warnings) {
   const macros = new Map();
   const kept = [];
+  // `#if` is how a script switches between ZDoom/Hexen behaviour or disables a block, so the
+  // skipped branch must not compile: every directive was a comment here, which compiled *both*
+  // branches — `#if DEBUG Print("on") #else Print("off") #endif` printed both.
+  const conditions = [];
+  const active = () => conditions.every(entry => entry.active);
+  const evaluate = (expression, line) => evaluatePreprocessorCondition(expression, macros, line);
   for (const [number, line] of text.split('\n').entries()) {
     const trimmed = line.trim();
+    if (trimmed.startsWith('#')) {
+      const directive = trimmed.match(/^#\s*(\w+)\s*(.*)$/);
+      if (!directive) { kept.push(active() ? line : ''); continue; }
+      const [, name, rest] = directive;
+      if (name === 'if' || name === 'ifdef' || name === 'ifndef') {
+        const parent = active();
+        const value = name === 'ifdef' ? macros.has(rest.trim().split(/\s+/)[0] || '')
+          : name === 'ifndef' ? !macros.has(rest.trim().split(/\s+/)[0] || '')
+          : parent ? evaluate(rest, number + 1) : 0;
+        conditions.push({ parent, active: parent && value !== 0, taken: value !== 0 });
+        kept.push('');
+        continue;
+      }
+      if (name === 'elif' || name === 'else') {
+        const top = conditions.at(-1);
+        if (!top) throw new AcsSourceError(`#${name} without #if`, number + 1, 1);
+        const value = name === 'else' ? 1 : !top.taken && top.parent ? evaluate(rest, number + 1) : 0;
+        top.active = top.parent && !top.taken && value !== 0;
+        top.taken = top.taken || value !== 0;
+        kept.push('');
+        continue;
+      }
+      if (name === 'endif') {
+        if (!conditions.length) throw new AcsSourceError('#endif without #if', number + 1, 1);
+        conditions.pop();
+        kept.push('');
+        continue;
+      }
+      if (name === 'error') {
+        if (active()) throw new AcsSourceError(`#error ${rest.trim()}`.trim(), number + 1, 1);
+        kept.push('');
+        continue;
+      }
+    }
+    if (!active()) { kept.push(''); continue; }
     if (!trimmed.startsWith('#')) { kept.push(line); continue; }
     const directive = trimmed.match(/^#\s*(\w+)\s*(.*)$/);
     if (!directive) { kept.push(line); continue; }
@@ -207,6 +336,7 @@ function preprocess(text, warnings) {
     }
     kept.push(''); // #region, #wadauthor and the rest are comments to a compiler
   }
+  if (conditions.length) throw new AcsSourceError('#if without #endif', text.split('\n').length, 1);
   const tokens = tokenize(stripComments(kept.join('\n')));
   if (!macros.size) return tokens;
   const expand = (list, depth) => list.flatMap(token => {
@@ -507,7 +637,7 @@ export function parseAcsSource(text) {
 /** The builtins that leave an answer on the stack; everything else is used as a statement. */
 const VALUE_BUILTINS = new Set([
   'checkinventory', 'checkweapon', 'setweapon', 'spawn', 'spawnspot', 'spawnspotfacing',
-  'thingdamage2', 'getactorproperty', 'acs_executewithresult', 'acs_executealwayswithresult', 'getactorx', 'getactory', 'getactorz', 'getactorangle', 'getactorpitch',
+  'thing_damage2', 'thingdamage2', 'getactorproperty', 'acs_executewithresult', 'acs_executealwayswithresult', 'getactorx', 'getactory', 'getactorz', 'getactorangle', 'getactorpitch',
   'getactorfloorz', 'getactorceilingz', 'getactorlightlevel', 'getsectorfloorz', 'getsectorceilingz',
   'getsectorlightlevel', 'thingcount', 'thingcountname', 'timer', 'random', 'getcvar', 'sin', 'cos',
   'vectorangle', 'fixedmul', 'fixeddiv', 'playernumber', 'activatortid', 'playercount', 'gametype',
@@ -596,7 +726,9 @@ const PLAIN = {
   getactorlightlevel: ['GETACTORLIGHTLEVEL', 1, 1],
   getsectorfloorz: ['GETSECTORFLOORZ', 3, 3], getsectorceilingz: ['GETSECTORCEILINGZ', 3, 3],
   getsectorlightlevel: ['GETSECTORLIGHTLEVEL', 1, 1],
-  thingdamage2: ['THINGDAMAGE2', 2, 3, [null, null, 0]],
+  // ACS spells it `Thing_Damage2` (the opcode is PCD_THINGDAMAGE2); the invented run-together
+  // spelling meant the real name was rejected as "not a builtin".
+  thing_damage2: ['THINGDAMAGE2', 2, 3, [null, null, 0]],
   sectordamage: ['SECTORDAMAGE', 2, 5, [null, null, 0, 0, 0]],
   fadeto: ['FADETO', 5, 5], fade: ['FADETO', 5, 5], faderange: ['FADERANGE', 9, 9],
   giveinventory: ['GIVEINVENTORY', 1, 2, [null, 1]], takeinventory: ['TAKEINVENTORY', 1, 2, [null, 1]],
@@ -605,7 +737,7 @@ const PLAIN = {
   spawn: ['SPAWN', 6, 6], spawnspot: ['SPAWNSPOT', 3, 4, [null, null, null, 0]],
   spawnspotfacing: ['SPAWNSPOTFACING', 3, 3], spawnprojectile: ['SPAWNPROJECTILE', 7, 7],
   thingsound: ['THINGSOUND', 3, 3], ambientsound: ['AMBIENTSOUND', 2, 2],
-  localsound: ['LOCALAMBIENTSOUND', 2, 2], sectorsound: ['SECTORSOUND', 2, 2],
+  localambientsound: ['LOCALAMBIENTSOUND', 2, 2], localsound: ['LOCALAMBIENTSOUND', 2, 2], sectorsound: ['SECTORSOUND', 2, 2],
   activatorsound: ['ACTIVATORSOUND', 2, 2],
   changefloor: ['CHANGEFLOOR', 2, 2], changeceiling: ['CHANGECEILING', 2, 2],
   setlinetexture: ['SETLINETEXTURE', 4, 4], setlineblocking: ['SETLINEBLOCKING', 2, 2],

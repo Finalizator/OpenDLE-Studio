@@ -593,7 +593,7 @@ export function doomBodyPlanes(state, x, y, radius) {
   return { floor, dropOff, ceiling };
 }
 
-export function doomWallBlocksBody(state, wall, x, y, radius, bottom, height, monsters = false) {
+export function doomWallBlocksBody(state, wall, x, y, radius, bottom, height, monsters = false, maxStep = 24) {
   const interval = segmentBoxInterval(wall.start, wall.end, x, y, radius);
   if (!interval) return false;
   if (wall.openings?.length && wallOpeningCoversBody(wall.openings, (interval[0] + interval[1]) / 2,
@@ -603,7 +603,10 @@ export function doomWallBlocksBody(state, wall, x, y, radius, bottom, height, mo
   const front = sectors.get(wall.right?.sectorId), back = sectors.get(wall.left?.sectorId);
   if (!front || !back) return false;
   const floor = Math.max(front.floorHeight, back.floorHeight), ceiling = Math.min(front.ceilingHeight, back.ceilingHeight);
-  return floor - bottom > 24 || ceiling - bottom < height || ceiling - floor < height;
+  // `maxStep` is a walker's step allowance (`MaxStepHeight`, 24). A missile gets none: GZDoom's
+  // `P_TryMove` sends a `MF_MISSILE` that would climb a step to the impact path instead, so a
+  // rocket detonates on the riser rather than inside the platform above it.
+  return floor - bottom > maxStep || ceiling - bottom < height || ceiling - floor < height;
 }
 
 /**
@@ -866,7 +869,9 @@ export function launchProjectile(state, action, owner) {
   const facing = owner ? Math.atan2(state.player.y - owner.y, state.player.x - owner.x) : state.player.angle;
   const side = facing - Math.PI / 2;
   const x = origin.x + Math.cos(side) * spawnOffset, y = origin.y + Math.sin(side) * spawnOffset;
-  const z = floorAt(state, origin) + (owner ? 32 : 40) + spawnHeight;
+  // `P_SpawnPlayerMissile` puts a shot at `Center + AttackOffset(-4)` = 32 units above the feet,
+  // the same height a monster's missile leaves at — 40 cleared ledges a Doom rocket hits.
+  const z = floorAt(state, origin) + 32 + spawnHeight;
   const aim = owner ? facing : state.player.angle;
   const angle = angleOffset ? aim + angleOffset * Math.PI / 180 : aim;
   const pitch = owner
@@ -917,7 +922,7 @@ function moveDoomProjectile(state, projectile, dt, targets, canCollide) {
       if (Math.abs(entity.x - x) < reach && Math.abs(entity.y - y) < reach &&
           projectile.z <= bottom + entityHeight(entity) && projectile.z + height >= bottom) return { target: entity, collided: true };
     }
-    if (state.walls.some(wall => doomWallBlocksBody(state, wall, x, y, radius, projectile.z, height))) {
+    if (state.walls.some(wall => doomWallBlocksBody(state, wall, x, y, radius, projectile.z, height, false, 0))) {
       return { target: null, collided: true };
     }
     projectile.x = x; projectile.y = y;
@@ -994,7 +999,10 @@ export function advanceProjectiles(state, dt, onDeath, onDamage, canDamage = () 
           const direction = { x: (entity.x - projectile.x) / (distance || 1), y: (entity.y - projectile.y) / (distance || 1), z: (z - projectile.z) / (distance || 1) };
           const start = { x: projectile.x - projectile.dx * .1, y: projectile.y - projectile.dy * .1, z: projectile.z - projectile.dz * .1 };
           if (geometryDistance(state, start, direction, distance + .1) < distance) continue;
-          const amount = Math.max(0, Math.round(projectile.radius - distance));
+          // GZDoom's `P_RadiusAttack`: `points = bombdamage * (1 - len / bombdistance)`. The
+          // radius is how far the blast reaches, never how hard it hits — using it as the damage
+          // made a "damage 20, radius 128" rocket deal up to 128 in the splash.
+          const amount = Math.max(0, Math.round(projectile.damage * (projectile.radius - distance) / projectile.radius));
           hurt(entity, amount, source, projectile.damageType);
         }
       }

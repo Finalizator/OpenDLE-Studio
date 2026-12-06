@@ -573,7 +573,13 @@ test('hunt 90: a monster killed by a special stops blocking like one shot dead',
   // Doom leaves a corpse at negative health (`health < -SpawnHealth()` is what picks the gib
   // state), so 50 damage on 20 health leaves -30, exactly as a shot would.
   assert.equal(imp.health, -30);
-  assert.equal(imp.solid, false);
+  // A corpse does not stop blocking when it dies: `A_NoBlocking` sits on the fourth death frame
+  // (`TROO L 6 A_NoBlocking` in gzdoom.pk3's doomimp.zs), so a monster killed by a special keeps
+  // blocking until its own death animation reaches it, exactly like one that was shot. Clearing
+  // `solid` at death instead moved a Pain Elemental 57 units away from where GZDoom puts it
+  // (`npm run gzdoom:monsters`), so what a special kill has to match is the death path itself.
+  assert.equal(imp.actorFlags?.CORPSE, true, 'the death state is entered');
+  assert.equal(imp.actorFlags?.SHOOTABLE, false, 'a corpse cannot be shot again');
 });
 
 test('hunt 91: A_JumpIfCloser measures the distance to the actor target', () => {

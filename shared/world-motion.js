@@ -18,6 +18,9 @@ function intersection(a, b, wall) {
 // grown by 64 units can be activated, not just the line straight ahead.
 const USE_REACH = 64;
 
+/** Doom's tic rate, and the most crush tics one drawn frame may apply after a stall. */
+const TIC = 35, MAX_CRUSH_TICS = 4;
+
 function segmentDistance(point, wall) {
   const dx = wall.end.x - wall.start.x, dy = wall.end.y - wall.start.y;
   const lengthSq = dx * dx + dy * dy;
@@ -125,7 +128,13 @@ export function moveSector(state, action, { authoredDoor = false, authoredElevat
   if (action.surface === 'floorHeight' && sector?.elevator?.moveCeiling) action = { ...action, moveCeiling: true };
   const existing = state.sectorMotions.get(key);
   if (existing) {
-    if (action.surface === 'ceilingHeight' && existing.direction === 'return') existing.direction = 'out';
+    if (existing.surface === 'ceilingHeight') {
+      // A door waiting at the top closes the moment it is used again (`DDoor::Activate` sends a
+      // parked door's direction to -1); flipping it back to "opening" instead restarted the full
+      // 150-tic wait, so pressing use on an open door did nothing visible for five seconds.
+      if (existing.direction === 'return' && existing.waiting > 0) existing.waiting = 0;
+      else if (existing.direction === 'return') existing.direction = 'out';
+    }
     return;
   }
   if (!sector) throw new Error(`Unknown moving sector ${action.sectorId}`);
@@ -137,6 +146,12 @@ export function moveSector(state, action, { authoredDoor = false, authoredElevat
 }
 
 export function advanceSectors(state, dt) {
+  // A crushing ceiling hurts once a tic, the way `DCeiling::Tick` does. Charging the damage per
+  // drawn frame made the same crusher four times as deadly at 144 fps as at 35.
+  state.crushClock = (state.crushClock || 0) + dt * TIC;
+  const wholeCrushTics = Math.floor(state.crushClock + 1e-6);
+  const crushTics = Math.min(wholeCrushTics, MAX_CRUSH_TICS);
+  state.crushClock -= wholeCrushTics;
   for (const [key, motion] of state.sectorMotions) {
     const sector = state.sectors.find(sector => sector.id === motion.sectorId);
     let remaining = dt;
@@ -158,20 +173,33 @@ export function advanceSectors(state, dt) {
     const occupants = [...state.entities.filter(entity => entity.type === 'enemy' && entity.health > 0), state.player]
       .filter(entity => sectorAt(state.sectors, entity.x, entity.y)?.id === sector.id);
     if (motion.surface === 'ceilingHeight' && next < old && occupants.some(entity => floorAt(state, entity) + entityHeight(entity) > next)) {
-      if (!(motion.crush > 0)) { motion.direction = motion.direction === 'out' ? 'return' : 'out'; continue; }
-      // A crushing ceiling does not back out of the way: GZDoom keeps the plane where it is and
-      // damages whatever it is pressing on (`dsectoreffect.cpp` returns "crushed" instead of
-      // blocking). Backing out stopped every piston at the first monster's head and killed nobody.
-      const damage = motion.crush;
-      for (const entity of occupants) {
-        if (!(floorAt(state, entity) + entityHeight(entity) > next)) continue;
-        state.crushHits ||= [];
-        state.crushHits.push({ ...(entity === state.player || entity.type === 'player' ? { player: true } : { entityId: entity.id }), amount: damage });
+      // Any `crush` number — zero included — is a crusher that keeps pressing; only a plane with
+      // no crush number backs off. GZDoom keeps the plane where it is and damages whatever it is
+      // pressing on (`dsectoreffect.cpp` returns "crushed" instead of blocking).
+      if (!(motion.crush >= 0)) { motion.direction = motion.direction === 'out' ? 'return' : 'out'; continue; }
+      for (let tic = 0; tic < crushTics; tic++) {
+        for (const entity of occupants) {
+          if (!(floorAt(state, entity) + entityHeight(entity) > next)) continue;
+          if (!(motion.crush > 0)) continue;
+          state.crushHits ||= [];
+          state.crushHits.push({ ...(entity === state.player || entity.type === 'player' ? { player: true } : { entityId: entity.id }), amount: motion.crush });
+        }
       }
     }
     const ceiling = sector.ceilingHeight + (motion.moveCeiling ? next - old : 0);
-    if (motion.surface === 'floorHeight' && next > old && occupants.some(entity => Math.max(floorAt(state, entity), next) + entityHeight(entity) > ceiling)) {
-      motion.direction = motion.direction === 'out' ? 'return' : 'out'; continue;
+    if (motion.surface === 'floorHeight' && next > old) {
+      const pressed = occupants.filter(entity => Math.max(floorAt(state, entity), next) + entityHeight(entity) > ceiling);
+      if (pressed.length) {
+        // A floor crusher (`Floor_RaiseAndCrush`) presses like a ceiling one instead of stopping
+        // under the first thing it meets; only a floor with no crush number backs off.
+        if (!(motion.crush >= 0)) { motion.direction = motion.direction === 'out' ? 'return' : 'out'; continue; }
+        if (motion.crush > 0) for (let tic = 0; tic < crushTics; tic++) {
+          for (const entity of pressed) {
+            state.crushHits ||= [];
+            state.crushHits.push({ ...(entity === state.player || entity.type === 'player' ? { player: true } : { entityId: entity.id }), amount: motion.crush });
+          }
+        }
+      }
     }
     sector[motion.surface] = next;
     if (motion.moveCeiling && motion.surface === 'floorHeight') sector.ceilingHeight = ceiling;
@@ -420,8 +448,30 @@ export function installWorldScripts(project, warnings) {
         height = Math.max(...neighbors.map(sector => sector.floorHeight));
         if ([36, 70, 71, 98].includes(special) && height !== sector.floorHeight) height += 8;
       }
-      if (raise && [5, 56, 64, 65, 101, 94].includes(special)) height = Math.min(...neighbors.map(s => s.ceilingHeight), sector.ceilingHeight);
+      // `Floor_RaiseToLowestCeiling` in all its trigger flavours: 24 (G1) and 91 (WR) were missing
+      // from the list, so those lines raised nothing and warned "no neighboring height".
+      if (raise && [5, 24, 64, 91, 101].includes(special)) {
+        height = Math.min(...neighbors.map(s => s.ceilingHeight), sector.ceilingHeight);
+      }
+      // `Floor_RaiseAndCrushDoom` (56/65/94) stops eight units short of the lowest ceiling and
+      // presses what it meets; going to the ceiling itself sealed the sector and never crushed.
+      if (raise && [56, 65, 94].includes(special)) {
+        height = Math.min(...neighbors.map(s => s.ceilingHeight), sector.ceilingHeight) - 8;
+      }
       if (raise && [58, 59, 92, 93].includes(special)) height = sector.floorHeight + 24;
+      // `Floor_RaiseByTexture` (30/96) rises by the shortest lower texture on the lines around the
+      // sector. Routed through the raise-to-nearest table it moved the floor to an arbitrary
+      // neighbouring floor — or nowhere, when no neighbour is higher, which is what MAP15 and
+      // MAP17's copies of the line did.
+      if (raise && [30, 96].includes(special)) {
+        const textures = project.map.walls.filter(wall => wall.left && wall.right &&
+          (wall.left.sectorId === sector.id || wall.right.sectorId === sector.id))
+          .flatMap(wall => [wall.left.lower, wall.right.lower]);
+        const artwork = project.assets || [];
+        const heights = artwork.filter(asset => textures.includes(asset.id) && asset.height > 0).map(asset => asset.height);
+        height = sector.floorHeight + (heights.length ? Math.min(...heights)
+          : artwork.find(asset => asset.height > 0)?.height ?? 0);
+      }
       if (!Number.isFinite(height)) { warnings.push(`Linedef ${wall.id}: no neighboring height for special ${special}.`); continue; }
       actions.push({ type: 'moveSector', sectorId: sector.id, surface: ceiling ? 'ceilingHeight' : 'floorHeight', height,
         speed: classicPlaneSpeed(special, Boolean(ceiling)),
@@ -429,6 +479,7 @@ export function installWorldScripts(project, warnings) {
         returnMode: perpetual ? 'cycle'
           : lift || closeOpen || local && [1, 26, 27, 28, 117].includes(special) || door?.[1] === 'return' ? 'return' : 'stay',
         ...(perpetual ? { returnHeight: Math.max(sector.floorHeight, ...neighbors.map(s => s.floorHeight)) } : {}),
+        ...(raise && [56, 65, 94].includes(special) ? { crush: 10 } : {}),
         sound: ceiling ? 'DSDOROPN' : 'DSPSTART' });
     }
     if (!actions.length) continue;
@@ -520,7 +571,10 @@ function classicActions(project, wall, behaviour, targets, warnings) {
         ...(effect.cycle ? { returnSpeed: (effect.speed || 35) / 2 } : {}),
         ...(effect.cycle ? { returnHeight: Math.max(sector.ceilingHeight, ...heights.map(s => s.ceilingHeight)) } : {}),
         ...(effect.bottomWait !== undefined ? { bottomWait: effect.bottomWait } : {}),
-        ...(effect.crush ? { crush: effect.crush } : {}),
+        // `crush: 0` is a crusher that presses without damage (classic 44/72), so the number's
+        // presence decides, not its truthiness — a truthy test dropped it and those ceilings backed
+        // off the first thing they met.
+        ...(effect.crush !== undefined ? { crush: effect.crush } : {}),
         sound: 'DSDOROPN' });
     }
     if (effect.kind === 'floor' || effect.kind === 'ceilingThenFloor') {
@@ -542,11 +596,36 @@ export function stairDistance(project, wall, sector) {
   const a = project.map.vertices.find(vertex => vertex.id === wall?.a);
   const b = project.map.vertices.find(vertex => vertex.id === wall?.b);
   if (!a || !b) return 0;
-  const bounds = sector.bounds;
-  const cx = bounds ? (bounds.minX + bounds.maxX) / 2 : 0;
-  const cy = bounds ? (bounds.minY + bounds.maxY) / 2 : 0;
+  const centre = sectorCentre(project, sector);
   const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-  return Math.hypot(cx - mx, cy - my);
+  return Math.hypot(centre.x - mx, centre.y - my);
+}
+
+/** A sector's middle, from the vertices of the lines that bound it.
+ *
+ * `sector.bounds` exists only on the copies the running level builds, so measuring from it put
+ * every project sector at (0,0): the sort above was a no-op and a staircase rose in project-array
+ * order, which on MAP27's two-step stair made the second step lower than the first.
+ */
+const sectorCentres = new WeakMap();
+function sectorCentre(project, sector) {
+  let cache = sectorCentres.get(project.map);
+  if (!cache) { cache = new Map(); sectorCentres.set(project.map, cache); }
+  const known = cache.get(sector.id);
+  if (known) return known;
+  const vertices = new Map((project.map.vertices || []).map(vertex => [vertex.id, vertex]));
+  let sumX = 0, sumY = 0, count = 0;
+  for (const wall of project.map.walls || []) {
+    if (wall.right?.sectorId !== sector.id && wall.left?.sectorId !== sector.id) continue;
+    for (const id of [wall.a, wall.b]) {
+      const vertex = vertices.get(id);
+      if (!vertex) continue;
+      sumX += vertex.x; sumY += vertex.y; count++;
+    }
+  }
+  const centre = count ? { x: sumX / count, y: sumY / count } : { x: 0, y: 0 };
+  cache.set(sector.id, centre);
+  return centre;
 }
 
 /** Sectors sharing a two-sided line with this one. */

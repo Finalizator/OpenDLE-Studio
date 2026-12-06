@@ -148,7 +148,8 @@ function planeHeights(state, project, sector, surface) {
 }
 
 /** Starts a plane motion, converting Doom's units-per-tic into the engine's per-second speed. */
-function movePlane(state, sector, surface, target, speedTics, { wait = 0, returnMode = 'stay', sound, startDelay = 0 } = {}) {
+function movePlane(state, sector, surface, target, speedTics,
+  { wait = 0, returnMode = 'stay', sound, startDelay = 0, returnSpeedTics, crush } = {}) {
   const current = sector[surface];
   if (!Number.isFinite(target) || Math.abs(target - current) < 0.5) return false;
   // SPEED(a) in GZDoom is `a/8` units a tic with no floor: a speed of 0 builds a plane that never
@@ -157,6 +158,11 @@ function movePlane(state, sector, surface, target, speedTics, { wait = 0, return
   moveSector(state, {
     sectorId: sector.id, surface, height: target, speed: speedTics * TIC,
     wait, returnMode, sound, returnHeight: current, ...(startDelay ? { startDelay } : {}),
+    ...(returnSpeedTics > 0 ? { returnSpeed: returnSpeedTics * TIC } : {}),
+    // A crusher is a plane that presses instead of backing off, and zero is a crusher that
+    // presses without hurting (`Ceiling_CrushAndRaise(tag, speed, 0)`), which is why the presence
+    // of the number decides rather than its truthiness.
+    ...(Number.isFinite(crush) ? { crush: Math.max(0, crush) } : {}),
   });
   return true;
 }
@@ -338,11 +344,11 @@ export function executeSpecial(project, state, special, rawArgs = [], options = 
   const waitTics = value => Math.max(0, value || 0) / TIC;
   const waitOctics = value => Math.max(0, value || 0) / 8;
   const speed = doorSpeed;
-  const floorToCeilings = target => {
+  const floorToCeilings = (target, extra = {}) => {
     let moved = 0;
     for (const sector of sectors) {
       const height = target(sector, planeHeights(state, project, sector, 'ceilingHeight'));
-      if (Number.isFinite(height) && movePlane(state, sector, 'floorHeight', height, planeSpeed, { sound: 'DSPSTART' })) moved++;
+      if (Number.isFinite(height) && movePlane(state, sector, 'floorHeight', height, planeSpeed, { sound: 'DSPSTART', ...extra })) moved++;
     }
     return moved;
   };
@@ -402,8 +408,17 @@ export function executeSpecial(project, state, special, rawArgs = [], options = 
         const textures = state.walls.filter(wall => wall.left && wall.right &&
           (wall.left.sectorId === sector.id || wall.right.sectorId === sector.id))
           .flatMap(wall => [wall.left.lower, wall.right.lower]);
-        const height = Math.min(32000, ...project.assets.filter(asset => textures.includes(asset.id) && asset.height > 0)
-          .map(asset => asset.height));
+        // The shortest surrounding lower texture; GZDoom falls back to the display height of the
+        // first texture when the sector has none. `Math.min(32000, ...[])` is 32000, which threw
+        // the floor through the ceiling of any sector without one.
+        // A project with no artwork at all has no `assets` array, and reaching into it aborted
+        // the whole frame the first time a map used this special.
+        const assets = project.assets || [];
+        const heights = assets.filter(asset => textures.includes(asset.id) && asset.height > 0)
+          .map(asset => asset.height);
+        const height = heights.length ? Math.min(...heights)
+          : assets.find(asset => asset.height > 0)?.height ?? 0;
+        if (!(height > 0)) continue;
         if (movePlane(state, sector, 'floorHeight', sector.floorHeight + height, planeSpeed, { sound: 'DSPSTART' })) moved++;
       }
       return moved;
@@ -416,11 +431,12 @@ export function executeSpecial(project, state, special, rawArgs = [], options = 
       return planes('byValue', 'floorHeight', special === 35 ? arg3 * 8 : arg3, { sound: 'DSPSTART' });
     case 24: // Floor_RaiseToHighest
       return planes('toHighest', 'floorHeight', 0, { sound: 'DSPSTART' });
-    case 238: case 99: { // Floor_RaiseToLowestCeiling / Floor_RaiseAndCrushDoom
+    case 238: case 99: { // Floor_RaiseToLowestCeiling / Floor_RaiseAndCrushDoom (tag, speed, change, crush)
       // The lowest surrounding ceiling, never through the sector's own; the crusher stops 8 short.
       const gap = special === 99 ? 8 : 0;
       return floorToCeilings((sector, ceilings) =>
-        Math.min(ceilings.length ? Math.min(...ceilings) : sector.ceilingHeight, sector.ceilingHeight) - gap);
+        Math.min(ceilings.length ? Math.min(...ceilings) : sector.ceilingHeight, sector.ceilingHeight) - gap,
+        { crush: zdoom ? Math.max(0, Math.round(arg4)) : 10 });
     }
     case 25: // Floor_RaiseToNearest
       return planes('toNearestUp', 'floorHeight', 0, { sound: 'DSPSTART' });
@@ -428,14 +444,16 @@ export function executeSpecial(project, state, special, rawArgs = [], options = 
       let moved = 0;
       for (const sector of sectors) {
         const target = targetFor('toLowest', sector, 'floorHeight', planeHeights(state, project, sector, 'floorHeight'), 0);
-        if (movePlane(state, sector, 'floorHeight', target, 2, { sound: 'DSPSTART' })) moved++;
+        if (movePlane(state, sector, 'floorHeight', target, 2,
+          { sound: 'DSPSTART', crush: zdoom ? Math.max(0, Math.round(arg3)) : 10 })) moved++;
       }
       return moved;
     }
     case 259: // Floor_RaiseToCeiling (tag, speed, change, crush, gap)
       return floorToCeilings(sector => sector.ceilingHeight - Math.max(0, arg5));
-    case 28: // Floor_RaiseAndCrush — up to 8 below its own ceiling; the third argument is damage
-      return floorToCeilings(sector => sector.ceilingHeight - 8);
+    case 28: // Floor_RaiseAndCrush (tag, speed, crush, crushmode) — up to 8 below its own ceiling
+      return floorToCeilings(sector => sector.ceilingHeight - 8,
+        { crush: zdoom ? Math.max(0, Math.round(arg3)) : 10 });
     case 37: case 68: // Floor_MoveToValue(Times8)
       return planes('absolute', 'floorHeight', arg4 ? -arg3 * (special === 68 ? 8 : 1) : arg3 * (special === 68 ? 8 : 1), { sound: 'DSPSTART' });
     case 66: case 67: { // Floor_LowerInstant / RaiseInstant (tag, unused, height × 8)
@@ -454,7 +472,8 @@ export function executeSpecial(project, state, special, rawArgs = [], options = 
     case 254: { // Ceiling_LowerToFloor (tag, speed, change, crush, gap)
       let moved = 0;
       for (const sector of sectors)
-        if (movePlane(state, sector, 'ceilingHeight', sector.floorHeight + Math.max(0, arg5), planeSpeed, { sound: 'DSCNSTRT' })) moved++;
+        if (movePlane(state, sector, 'ceilingHeight', sector.floorHeight + Math.max(0, arg5), planeSpeed,
+          { sound: 'DSCNSTRT', crush: zdoom ? Math.max(0, Math.round(arg4)) : 10 })) moved++;
       return moved;
     }
     case 192: { // Ceiling_LowerToHighestFloor (tag, speed, change, crush, gap)
@@ -468,7 +487,8 @@ export function executeSpecial(project, state, special, rawArgs = [], options = 
           if (target > sector.ceilingHeight) { sector.ceilingHeight = target; state.worldRevision++; moved++; }
           continue;
         }
-        if (movePlane(state, sector, 'ceilingHeight', target, planeSpeed, { sound: 'DSCNSTRT' })) moved++;
+        if (movePlane(state, sector, 'ceilingHeight', target, planeSpeed,
+          { sound: 'DSCNSTRT', crush: zdoom ? Math.max(0, Math.round(arg4)) : 10 })) moved++;
       }
       return moved;
     }
@@ -485,19 +505,28 @@ export function executeSpecial(project, state, special, rawArgs = [], options = 
         // off, which is why a piston used to stop at the first monster's head and hurt nobody.
         moveSector(state, { sectorId: sector.id, surface: 'ceilingHeight', height: sector.floorHeight + 8,
           speed: speed * TIC, returnSpeed: speed * TIC / 2, wait: 0, bottomWait: 0, returnMode: 'cycle',
-          returnHeight: sector.ceilingHeight, crush: Math.max(0, Math.round(arg2)) || 10, sound: 'DSCNSTRT' });
+          returnHeight: sector.ceilingHeight,
+          // (tag, speed, crush, crushtype): the third argument is the damage a tic. Reading the
+          // speed as the damage made the piston hurt for 8 instead of the 100 the map asked for.
+          crush: zdoom ? Math.max(0, Math.round(arg3)) : 10, sound: 'DSCNSTRT' });
       }
       return 1;
-    case 43: // Ceiling_LowerAndCrush
-      for (const sector of sectors) movePlane(state, sector, 'ceilingHeight', sector.floorHeight + 8, speed, { sound: 'DSCNSTRT' });
+    case 43: // Ceiling_LowerAndCrush (tag, speed, crush, crushtype)
+      // Without the crush number the ceiling backed away from the first monster instead of
+      // pressing on it, so a map's crusher never hurt anybody.
+      for (const sector of sectors) movePlane(state, sector, 'ceilingHeight', sector.floorHeight + 8, speed,
+        { sound: 'DSCNSTRT', crush: zdoom ? Math.max(0, Math.round(arg3)) : 10 });
       return 1;
     case 44: // Ceiling_CrushStop
       for (const sector of sectors) state.sectorMotions.delete(`${sector.id}:ceilingHeight`);
       return 1;
-    case 45: case 195: case 255: // Ceiling_CrushRaiseAndStay(A/SilA)
+    case 45: case 195: case 255: // Ceiling_CrushRaiseAndStay(A/SilA) (tag, speed, crush, crushtype)
       // Crushes down to 8 above the floor once, then rises back to where it started and stays.
+      // It presses like the other crushers, and rises at half the speed as `DCeiling` does.
       for (const sector of sectors) {
-        movePlane(state, sector, 'ceilingHeight', sector.floorHeight + 8, speed, { returnMode: 'return', sound: 'DSCNSTRT' });
+        movePlane(state, sector, 'ceilingHeight', sector.floorHeight + 8, speed,
+          { returnMode: 'return', returnSpeedTics: speed / 2, sound: 'DSCNSTRT',
+            crush: zdoom ? Math.max(0, Math.round(arg3)) : 10 });
       }
       return 1;
     case 47: case 69: // Ceiling_MoveToValue(Times8) (tag, speed, height, negative)

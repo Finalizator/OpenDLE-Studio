@@ -291,11 +291,29 @@ function parseStates(lines, start, { zscript = false } = {}) {
       line.slice(0, 4).every(token => token.kind === 'punct' && token.value === '-')) {
       line = [{ ...line[0], kind: 'word', value: '----' }, ...line.slice(4)];
     }
-    const first = line[0];
-    if (first.kind === 'punct' && first.value === '}') break;
+    let first = line[0];
+    // A frame body can open on the line after the frame (`TROO A 10` then `{ A_Look; }`). It used
+    // to be read as a stray statement, and the `}` that closed it ended the whole states block, so
+    // every frame after the first body vanished from the animation without a warning.
+    if (pendingBlock === 'next') {
+      if (first.kind === 'punct' && first.value === '{') {
+        pendingBlock = { tokens: [], line: first.line, depth: 1 };
+        line = line.slice(1);
+        first = line[0];
+      } else pendingBlock = null;
+    }
+    if (!pendingBlock && first.kind === 'punct' && first.value === '}') break;
     // ZScript frame bodies span multiple lines and were captured while reading.
     if (pendingBlock) {
-      const closing = line.findIndex(token => token.kind === 'punct' && token.value === '}');
+      // Nested blocks are counted: a body holding `if (target) { A_Scream; }` used to end at the
+      // inner brace, and the leftover `}` then closed the states block and dropped the frames
+      // after it.
+      let closing = -1;
+      for (const [at, token] of line.entries()) {
+        if (token.kind !== 'punct') continue;
+        if (token.value === '{') pendingBlock.depth++;
+        else if (token.value === '}' && --pendingBlock.depth === 0) { closing = at; break; }
+      }
       if (closing < 0) { pendingBlock.tokens.push(...line); index++; continue; }
       pendingBlock.tokens.push(...line.slice(0, closing));
       states.at(-1).frames.at(-1).body = {
@@ -303,8 +321,11 @@ function parseStates(lines, start, { zscript = false } = {}) {
         line: pendingBlock.line,
       };
       pendingBlock = null;
-      // A `}` closing the frame body can also be followed by the states `}`.
-      if (line.slice(closing + 1).some(token => token.kind === 'punct' && token.value === '}')) break;
+      const after = line.slice(closing + 1);
+      // A `}` closing the frame body can also be followed by the states `}` (the actor ends there)
+      // or by another frame on the same line — `{ A_Pain; } TROO B 3` — which used to be dropped.
+      if (after.some(token => token.kind === 'punct' && token.value === '}')) break;
+      if (after.length) { lines[index] = after; continue; }
       index++; continue;
     }
     if (first.kind === 'word' && line[1]?.kind === 'punct' && line[1].value === ':') {
@@ -348,7 +369,7 @@ function parseStates(lines, start, { zscript = false } = {}) {
     for (; cursor < line.length; cursor++) {
       const token = line[cursor];
       if (token.kind === 'punct' && token.value === '{') {
-        pendingBlock = { tokens: [], line: token.line };
+        pendingBlock = { tokens: [], line: token.line, depth: 1 };
         break;
       }
       if (token.kind === 'word') {
@@ -366,12 +387,17 @@ function parseStates(lines, start, { zscript = false } = {}) {
     // — but a label and its frames can share one line (`Spawn: TROO A 2 A_Look Loop`), and the
     // keyword after a frame belongs to the next statement. Without this the `Loop` was swallowed and
     // the animation simply ended after its first frame.
-    const consumed = action ? afterAction(line, cursor) : cursor;
+    // When the loop stopped on a `{`, the block it opened is already pending, so the re-read of the
+    // line has to start after the brace — counting it twice left the body open past its own `}`.
+    const opened = line[cursor]?.kind === 'punct' && line[cursor].value === '{';
+    const consumed = action ? afterAction(line, cursor) : opened ? cursor + 1 : cursor;
     const rest = consumed > 0 && consumed < line.length ? line.slice(consumed) : null;
     if (rest && rest.some(token => !(token.kind === 'punct' && token.value === '}'))) {
       lines[index] = rest;
       continue;
     }
+    // Nothing after the frame here, so its body — if it has one — starts on a later line.
+    if (!pendingBlock) pendingBlock = 'next';
     index++;
   }
   return { states, index };

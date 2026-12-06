@@ -12,8 +12,12 @@ function check(condition, message) {
   if (!condition) throw new Error(message);
 }
 function image(width, height) {
+  // The ceiling is the project's own image limit, not a private 2048: `textureDefinitionsFromText`
+  // accepts a 4096-wide picture and the project schema validates it, so a 4096-wide wall texture
+  // composed here was refused by the same module that had just accepted its definition.
   check(Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0 &&
-    width <= 2048 && height <= 2048, 'Doom image dimensions exceed 2048x2048');
+    width <= LIMITS.imageSize && height <= LIMITS.imageSize,
+  `Doom image dimensions exceed ${LIMITS.imageSize}x${LIMITS.imageSize}`);
   return { width, height, pixels: new Uint8Array(width * height * 4), offsetX: 0, offsetY: 0 };
 }
 function pixel(target, index, palette, color) {
@@ -91,7 +95,8 @@ export function textureDefinitions(bytes, names) {
     const offset = view.getUint32(4 + index * 4, true);
     check(offset >= 4 + count * 4 && offset + 22 <= bytes.length, 'Texture offset is out of bounds');
     const width = view.getUint16(offset + 12, true), height = view.getUint16(offset + 14, true);
-    check(width > 0 && height > 0 && width <= 2048 && height <= 2048, 'Invalid texture dimensions');
+    check(width > 0 && height > 0 && width <= LIMITS.imageSize && height <= LIMITS.imageSize,
+      'Invalid texture dimensions');
     const patchCount = view.getUint16(offset + 20, true);
     check(patchCount <= 1024 && offset + 22 + patchCount * 10 <= bytes.length, 'Invalid texture patch count');
     const patches = Array.from({ length: patchCount }, (_, i) => {
@@ -346,11 +351,15 @@ export function createDoomAssets(wad, encodeImage, images = new Map(), fontResou
     if (lump) {
       const bytes = data(lump), view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       for (let offset = 0; offset < bytes.length && bytes[offset] !== 255; offset += 23) {
-        check(offset + 23 <= bytes.length, 'Truncated ANIMATED record');
+        // A truncated tail is the end of the lump, not a reason to refuse the WAD.
+        if (offset + 23 > bytes.length) break;
         const kind = bytes[offset] & 1 ? 'texture' : 'flat';
         const end = doomName(bytes.subarray(offset + 1, offset + 10)), start = doomName(bytes.subarray(offset + 10, offset + 19));
         const tics = view.getUint32(offset + 19, true);
-        check(tics > 0 && tics <= 2100, 'Invalid ANIMATED frame duration');
+        // GZDoom reads a duration above 65535 as the SMMU "swirly" marker
+        // (`animations.cpp`) and ignores a record whose pictures it cannot resolve, so one such
+        // record used to abort the entire map import with "Invalid ANIMATED frame duration".
+        if (tics <= 0 || tics > 65535) continue;
         sequences.push({ start, end, kind, seconds: tics / 35 });
       }
     }
@@ -485,15 +494,25 @@ export function createDoomAssets(wad, encodeImage, images = new Map(), fontResou
     const { lookup, unsupported } = translationLookup(specs, colors);
     if (unsupported.length) warnings.add(`Translation ${unsupported.join(', ')} uses unsupported syntax; those colours are unchanged.`);
     if (!lookup.size) { translations.set(cacheKey, null); return null; }
+    // Every view angle of the sprite has to be translated, not just the one facing the viewer:
+    // copying only the base picture left `rotations` off the copy, so a recoloured monster was
+    // drawn from the same frame from every direction — staring at the player from behind.
+    const views = Array.isArray(original.rotations) && original.rotations.length
+      ? original.rotations.map(view => (view?.assetId && view.assetId !== assetId
+        ? { assetId: translate(view.assetId, key, specs) || view.assetId, flip: Boolean(view.flip) }
+        : null))
+      : null;
     const decoded = original.kind === 'flat' ? decodeFlat(data(lumpMap.get(original.name)), colors) : patch(original.name);
     const pixels = applyTranslation(decoded.pixels, lookup);
     totalPixels += decoded.width * decoded.height;
     check(totalPixels <= LIMITS.assetPixels && assets.length < LIMITS.assets, 'WAD asset budget exceeded');
     const id = `asset_t${assets.length}_${original.kind}`;
-    assets.push({ id, name: `${original.name} (translated)`.slice(0, 100), kind: original.kind,
+    const copy = { id, name: `${original.name} (translated)`.slice(0, 100), kind: original.kind,
       width: decoded.width, height: decoded.height,
       offsetX: decoded.offsetX ?? original.offsetX, offsetY: decoded.offsetY ?? original.offsetY,
-      src: encodeImage({ ...decoded, pixels }) });
+      src: encodeImage({ ...decoded, pixels }) };
+    assets.push(copy);
+    if (views) copy.rotations = views.map((view, index) => view || { assetId: id, flip: Boolean(original.rotations[index]?.flip) });
     translations.set(cacheKey, id);
     return id;
   }

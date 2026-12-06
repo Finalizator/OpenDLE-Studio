@@ -510,3 +510,22 @@ test('a MENUDEF that gates every main-menu row behind IfGame still fills the tit
   assert.equal(project.gameMenus.game, 'doom');
   assert.ok(project.hud.elements.some(item => item.name === 'M_NGAME'));
 });
+
+test('a MENUDEF else is the alternative to the branch kept, not a second copy of its rows', () => {
+  // The stock main menu writes `ifOption(SwapMenu) { Load Save Options } else { Options Load Save }`:
+  // every row of the kept branch plus every row of the `else` doubled the title screen and pushed
+  // the last row off a 200-unit canvas.
+  const project = installGameMenu(installEngineScripts(createProject()), null, [{ name: 'MENUDEF', source: `
+LISTMENU "MainMenu"
+{
+  Position 97, 72
+  IfOption(SwapMenu) { PatchItem "M_LOADG", "l", "LoadMenu" } Else { PatchItem "M_SAVEG", "s", "SaveMenu" }
+  PatchItem "M_QUITG", "q", "Quit"
+}
+` }]);
+  const count = name => project.hud.elements.filter(item => project.gameMenus.elementIds.includes(item.id) &&
+    item.name === name).length;
+  assert.equal(count('M_LOADG'), 1, 'the kept branch keeps its one row');
+  assert.equal(count('M_SAVEG'), 0, 'the else branch does not add a second copy');
+  assert.equal(count('M_QUITG'), 1);
+});

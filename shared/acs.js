@@ -595,7 +595,9 @@ export function scanBehavior(program) {
     const seen = new Set();
     while (offset >= 0 && offset < behavior.dataSize && !seen.has(offset)) {
       seen.add(offset);
-      if (offset % 4 === 0 && behavior.jumps.includes(offset) && offset !== script.address) continue;
+      // The JUMP chunk names instruction addresses (`GOTOSTACK` jumps to them), so an offset being
+      // listed there says nothing about it not being code. Skipping it left `offset` unchanged and
+      // the seen-guard then ended the scan, hiding every unsupported instruction after it.
       const instruction = instructionAt(behavior, offset);
       if (!instruction) break;
       instructions++;

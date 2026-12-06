@@ -12,7 +12,7 @@ import { createProject, validateProject } from '../shared/project.js';
 import { createRuntime } from '../shared/runtime.js';
 import { brushVolumes, createBoxBrush } from '../shared/brushes.js';
 import { volumeDistance } from '../shared/brush-trace.js';
-import { advanceProjectiles, canSeePlayer, geometryDistance, launchProjectile, moveEnemy, SIGHT_RANGE } from '../shared/combat.js';
+import { advanceProjectiles, canSeePlayer, doomWallBlocksBody, geometryDistance, launchProjectile, moveEnemy, SIGHT_RANGE } from '../shared/combat.js';
 import { collisionMesh } from '../shared/physics.js';
 
 const triangulate = (outer, holes) => ShapeUtils.triangulateShape(outer.map(point => new Vector2(point.x, point.y)),
@@ -134,4 +134,49 @@ test('an invisible brush is a collider, not a piece of scenery', () => {
   const stepped = runtimeOf(invisible.project);
   for (let step = 0; step < 240; step++) moveEnemy(stepped.state, stepped.monster, 200, 1 / 60, stepped.state.player);
   assert.ok(stepped.monster.x < -16, `a monster cannot walk through it (x = ${stepped.monster.x})`);
+});
+
+// --- Round-two hunt: a player missile's height and what a blast is worth ---
+
+test('a player missile leaves 32 units above the floor, the Doom height', () => {
+  // `P_SpawnPlayerMissile` spawns at `Center + AttackOffset(-4)` = 32, so a 40-unit shot cleared
+  // ledges (and low ceilings) a Doom rocket hits.
+  const { state } = runtimeOf(room().project);
+  launchProjectile(state, { speed: 2000, damage: 20, diceSides: 1, radius: 0, color: '#66bbff' });
+  assert.equal(state.projectiles.at(-1).z, 32);
+});
+
+test('a missile is stopped by a step a walker climbs', () => {
+  // GZDoom's `P_TryMove` refuses to let a `MF_MISSILE` climb a step; the 24-unit walker allowance
+  // let a fireball pass the riser and detonate inside the platform above it.
+  const { project, state } = (() => {
+    const built = room();
+    built.project.map.vertices.push({ id: 'v4', x: 16, y: -100 }, { id: 'v5', x: 16, y: 100 });
+    built.project.map.sectors.push({ id: 's1', floorHeight: 32, ceilingHeight: 128, light: 255, sky: false, tag: 0 });
+    built.project.map.walls.push({ id: 'step', a: 'v4', b: 'v5', right: { sectorId: 's1', offsetX: 0, offsetY: 0 },
+      left: { sectorId: 's0', offsetX: 0, offsetY: 0 }, solid: false, height: 128, color: '#888888', special: 0, tag: 0 });
+    validateProject(built.project);
+    return { project: built.project, state: createRuntime(built.project) };
+  })();
+  const step = state.walls.find(wall => wall.id === 'step');
+  assert.equal(doomWallBlocksBody(state, step, 20, 0, 6, 10, 40), false, 'a walker climbs the 22-unit rise');
+  assert.equal(doomWallBlocksBody(state, step, 20, 0, 6, 10, 40, false, 0), true, 'a missile does not');
+  void project;
+});
+
+test('a blast hurts for its damage, less with distance, not for its radius', () => {
+  // `P_RadiusAttack` scales the *explosion damage* by the falloff: a "damage 20, radius 128"
+  // rocket dealt up to 128 to anything standing in the splash.
+  const { project } = room();
+  // Off the line of fire, so what it takes is the splash and not the direct hit as well.
+  project.map.entities.push({ id: 'victim', type: 'enemy', name: 'DoomImp', doomType: 3001, x: 190, y: 60, angle: 0, health: 1000 });
+  validateProject(project);
+  const state = createRuntime(project);
+  state.player.angle = 0;
+  launchProjectile(state, { speed: 2000, damage: 20, diceSides: 1, radius: 128, color: '#66bbff' });
+  for (let step = 0; step < 20 && state.projectiles.length; step++) advanceProjectiles(state, .05);
+  const victim = state.entities.find(entity => entity.id === 'victim');
+  const dealt = 1000 - victim.health;
+  assert.ok(dealt > 0, 'the blast reached the victim');
+  assert.ok(dealt <= 20, `a 20-damage blast cannot deal more than 20, dealt ${dealt}`);
 });

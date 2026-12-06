@@ -126,6 +126,36 @@ function parseDefaultEntry(statement, properties, flags) {
   }
 }
 
+/**
+ * Reads the `{ ... }` action body of a state frame. `chunk` is the text holding the opening
+ * brace (the rest of the frame line, or a later line); reading continues on the lines after
+ * `startIndex` until the brace that closes it, counting nested blocks so a body that contains
+ * an `if (...) { ... }` is not cut in half.
+ */
+function collectStateBody(lines, chunk, startIndex) {
+  const collected = chunk.slice(chunk.indexOf('{') + 1);
+  let depth = 1, index = startIndex;
+  const take = text => {
+    let kept = '';
+    for (const char of text) {
+      if (char === '{') depth++;
+      else if (char === '}' && --depth === 0) return { text: kept, closed: true };
+      kept += char;
+    }
+    return { text: kept, closed: false };
+  };
+  const head = take(collected);
+  if (head.closed) return { source: head.text.trim(), rest: collected.slice(head.text.length + 1), end: index };
+  const parts = [collected];
+  while (index + 1 < lines.length) {
+    index++;
+    const step = take(lines[index]);
+    parts.push(step.text);
+    if (step.closed) return { source: parts.join('\n').trim(), rest: lines[index].slice(step.text.length + 1).trim(), end: index };
+  }
+  return { source: parts.join('\n').trim(), rest: '', end: index };
+}
+
 // A label may share its line with the first frame: `Ready: SHTG A 1 A_WeaponReady;`.
 const STATE_LABEL = /^([A-Za-z_]\w*)\s*:/;
 
@@ -170,21 +200,20 @@ function parseStates(body) {
       const frame = /^([A-Za-z0-9_#-]{1,5})\s+([A-Za-z#-]+)\s+(-?[0-9.]+)/.exec(line);
       if (!frame) { line = ''; break; }
       let rest = line.slice(frame[0].length);
-      // A frame body may open here and continue on following lines.
+      // A frame body may open here and continue on following lines, or open on the line after
+      // the frame (`FRAM A 4` then `{ A_Look(); }`), which is how gzdoom.pk3 writes a body whose
+      // statements are long. Reading that body as a statement dropped its actions without a word.
       let source = null;
       if (rest.includes('{')) {
-        const collected = [rest.slice(rest.indexOf('{') + 1)];
-        let resolved = false;
-        const firstClose = collected[0].indexOf('}');
-        if (firstClose >= 0) { source = collected[0].slice(0, firstClose).trim(); rest = collected[0].slice(firstClose + 1); resolved = true; }
-        while (!resolved && index + 1 < lines.length) {
-          index++;
-          const next = lines[index];
-          const close = next.indexOf('}');
-          if (close >= 0) { collected.push(next.slice(0, close)); source = collected.join('\n').trim(); rest = next.slice(close + 1).trim(); resolved = true; break; }
-          collected.push(next);
+        const body = collectStateBody(lines, rest, index);
+        source = body.source; rest = body.rest; index = body.end;
+      } else if (!rest.replace(/;/g, '').trim()) {
+        let opening = index + 1;
+        while (opening < lines.length && !lines[opening].trim()) opening++;
+        if (opening < lines.length && lines[opening].trim().startsWith('{')) {
+          const body = collectStateBody(lines, lines[opening].trim(), opening);
+          source = body.source; rest = body.rest; index = body.end;
         }
-        if (!resolved) { source = collected.join('\n').trim(); rest = ''; }
       }
       const entry = { type: 'frame', sprite: frame[1].toUpperCase(), letters: frame[2],
         duration: Number(frame[3]), flags: [], action: null };

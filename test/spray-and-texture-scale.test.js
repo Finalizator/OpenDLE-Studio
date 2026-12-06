@@ -56,13 +56,16 @@ test('texture scale is validated per sector and per wall side', () => {
 test('UDMF x/y texture scales import as one uniform surface scale', () => {
   const document = parseUDMF([
     'namespace = "zdoom";',
-    'sector { texturefloor = "FLOOR1"; xscale = 2.0; yscale = 2.0; }',
+    // `xscale`/`yscale` are not UDMF sector keys; a flat is scaled per plane.
+    'sector { texturefloor = "FLOOR1"; xscalefloor = 2.0; yscalefloor = 2.0; }',
     'sector { texturefloor = "FLOOR1"; }',
+    'sector { texturefloor = "FLOOR1"; xscaleceiling = 0.25; yscaleceiling = 0.25; }',
     'sidedef { sector = 0; texturemiddle = "WALL1"; scalex_mid = 0.5; scaley_mid = 0.5; }',
   ].join('\n'));
   const records = udmfRecords(document);
   assert.equal(records.sectors[0].textureScale, 2);
   assert.equal(records.sectors[1].textureScale, undefined, 'a default scale stays unset');
+  assert.equal(records.sectors[2].textureScale, 0.25, 'a scaled ceiling imports when the floor is not scaled');
   assert.equal(records.sides[0].textureScale, .5);
 });
 

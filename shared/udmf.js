@@ -170,7 +170,11 @@ export function udmfRecords(document) {
       // how a mod makes a shower of stars fall slowly instead of dropping like stones.
       gravity: number(p, 'gravity', 1, { min: 0, max: 10 }),
       special: number(p, 'special', 0, { integer: true, min: 0 }), tag: number(p, 'id', 0, { integer: true, min: 0 }),
-      textureScale: scale(p, 'xscale', 'yscale'),
+      // UDMF scales each flat on its own: `xscalefloor`/`yscalefloor` and `xscaleceiling`/
+      // `yscaleceiling` (specs/udmf_zdoom.txt). A project sector carries one scale for both
+      // surfaces, so the floor's wins and the ceiling's is used only when it is the one scaled.
+      // Reading `xscale`/`yscale` matched no key any map writes, so every scaled flat imported flat.
+      textureScale: scale(p, 'xscalefloor', 'yscalefloor') ?? scale(p, 'xscaleceiling', 'yscaleceiling'),
     })),
     sides: byType('sidedef').map(p => ({ sector: index(p, 'sector'),
       offsetX: number(p, 'offsetx', 0), offsetY: number(p, 'offsety', 0),

@@ -36,7 +36,8 @@ const FOLDS = { ADD: '+', SUBTRACT: '-', MULTIPLY: '*', DIVIDE: '/', MODULUS: '%
 const MIRROR = { '=': '=', '!=': '!=', '<': '>', '>': '<', '<=': '>=', '>=': '<=' };
 const NEGATED = { '=': '!=', '!=': '=', '<': '>=', '>=': '<', '>': '<=', '<=': '>' };
 const ENDS = /^(TERMINATE|SUSPEND|RETURNVOID|RETURNVAL|END)$/;
-const WAITS = /^(DELAY|DELAYDIRECT|TAGWAIT|TAGWAITDIRECT)$/;
+// `DELAYDIRECTB` is the byte form the compiler emits for a short `delay(35)`, the ACS idiom.
+const WAITS = /^(DELAY|DELAYDIRECT|DELAYDIRECTB|TAGWAIT|TAGWAITDIRECT)$/;
 
 /**
  * The actions one script performs, or null when its body uses anything this cannot read.
@@ -128,11 +129,14 @@ export function decompileScript(program, selector, { args = [], report = null } 
         if (!waits) return null;
         // `DELAY` and `TAGWAIT` take their number off the stack; anything else left on it is
         // a value the next step would have needed, which a step boundary cannot carry.
-        const raw = name === 'DELAY' || name === 'TAGWAIT' ? resolveLocal(pop()) : null;
+        // The `…DIRECT` forms carry their number as an operand; `DELAY`/`TAGWAIT` and the byte
+        // form `DELAYDIRECTB` (what the compiler emits for `delay(35)`) push it on the stack.
+        const fromStack = name === 'DELAY' || name === 'TAGWAIT' || name === 'DELAYDIRECTB';
+        const raw = fromStack ? resolveLocal(pop()) : null;
         const operand = raw ? (raw.kind === 'number' ? Number(raw.value) || 0 : NaN) : Number(operands[0]);
         if (stack.length) return null;
         let wait;
-        if (name === 'DELAY' || name === 'DELAYDIRECT') {
+        if (name === 'DELAY' || name === 'DELAYDIRECT' || name === 'DELAYDIRECTB') {
           if (!Number.isFinite(operand)) return null;
           wait = { kind: 'delay', seconds: operand / 35 };
         } else if (Number.isFinite(operand)) {
@@ -859,7 +863,10 @@ const BUILTINS = {
   // `FadeRange(r1, g1, b1, a1, r2, g2, b2, a2, seconds)`: the same fixed point as `FadeTo`,
   // twice — where the tint starts and where it ends.
   FADERANGE: { count: 9, action: ([r1, g1, b1, a1, r2, g2, b2, a2, seconds]) => {
-    const colour = entry => fixed(entry, 255, value => Math.round(value / 65536 || value));
+    // The colours are 0..255 integers, exactly as in `FadeTo`; only the amounts and the seconds
+    // are 16.16. Dividing by 65536 made every colour of a decompiled `FadeRange` zero, so a map's
+    // fade-in became a full-strength black wash that never lifted.
+    const colour = entry => fixed(entry, 255, value => Math.round(value));
     const amount = entry => fixed(entry, 1, value => value / 65536);
     const from = [colour(r1), colour(g1), colour(b1), amount(a1)];
     const to = [colour(r2), colour(g2), colour(b2), amount(a2)];

@@ -351,13 +351,23 @@ export function runActions(project, state, entity, actor, actions, context = {})
   }
 }
 
-const arg = (ctx, index, fallback = undefined) => {
+/**
+ * One action argument.
+ *
+ * ZScript calls may name arguments and skip the ones before them
+ * (`A_StartSound(Step, flags: CHANF_OVERLAP, volume: 0.2)`), so an action that knows its
+ * parameter's name passes it and the key is matched exactly. Matching the *ordinal* of the
+ * named list instead — the only thing possible without a name — bound `volume` to whichever
+ * name came first, which read `flags` as the slot and dropped the authored volume.
+ */
+const arg = (ctx, index, fallback = undefined, name = null) => {
   const value = ctx.args[index];
-  if (value === undefined) return ctx.named[Object.keys(ctx.named)[index]] ?? fallback;
-  return value;
+  if (value !== undefined) return value;
+  if (name !== null && ctx.named && ctx.named[name] !== undefined) return ctx.named[name];
+  return ctx.named?.[Object.keys(ctx.named)[index]] ?? fallback;
 };
-const numArg = (ctx, index, fallback = 0) => {
-  const value = arg(ctx, index, fallback);
+const numArg = (ctx, index, fallback = 0, name = null) => {
+  const value = arg(ctx, index, fallback, name);
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
 };
@@ -422,8 +432,13 @@ function tracerTarget(state, entity) {
  * One homing step, ported from GZDoom's A_Tracer2: turn the missile's angle toward
  * its target by at most `turn` degrees and slew its climb by an eighth of a unit per
  * tic, so a revenant tracer curves in instead of snapping onto the target.
+ *
+ * `thresh` switches to P_SeekerMissile's rule, which `A_SeekerMissile` uses: a turn
+ * larger than `thresh` degrees is halved before `turn` caps it, and a smaller one is
+ * taken whole. Passing the threshold as the turn rate spun every seeker missile at the
+ * wrong speed — Heretic's mummy turned 10° a step instead of up to 20°.
  */
-function tracerStep(ctx, turn) {
+function tracerStep(ctx, turn, { thresh = null } = {}) {
   const { project, state, entity } = ctx;
   if (!entity || !(entity.speed > 0)) return;
   const target = tracerTarget(state, entity);
@@ -434,7 +449,10 @@ function tracerStep(ctx, turn) {
   const current = Math.atan2(entity.dy, entity.dx);
   const exact = Math.atan2(target.y - entity.y, target.x - entity.x);
   const off = wrapRadians(exact - current);
-  const step = turn * Math.PI / 180;
+  const offDegrees = Math.abs(off) * 180 / Math.PI;
+  const stepDegrees = thresh === null ? turn
+    : offDegrees > thresh ? Math.min(offDegrees / 2, turn) : offDegrees;
+  const step = stepDegrees * Math.PI / 180;
   let heading = current;
   if (off < 0) {
     heading = current - step;
@@ -895,7 +913,7 @@ export function bfgSpray(project, state, entity, { spray: sprayType = 'BFGExtra'
  *
  * GZDoom turns 16.875 degrees every fourth tic and leaves a smoke puff behind the tracer.
  */
-export function homeMissile(project, state, missile, { turn = 16.875, everyTics = 4 } = {}) {
+export function homeMissile(project, state, missile, { turn = 16.875, everyTics = 4, thresh = null } = {}) {
   const tic = Math.floor((state.time || 0) * TIC_RATE + 1e-6);
   if (missile.lastHomingTic === tic || tic <= missile.spawnTic || (everyTics > 1 && tic % everyTics)) return false;
   missile.lastHomingTic = tic;
@@ -903,7 +921,7 @@ export function homeMissile(project, state, missile, { turn = 16.875, everyTics 
   spawnEffect(project, state, 'RevenantTracerSmoke', {
     x: missile.x - missile.dx * missile.speed / TIC_RATE,
     y: missile.y - missile.dy * missile.speed / TIC_RATE, z: missile.z, vz: 1 });
-  return tracerStep({ project, state, entity: missile }, turn);
+  return tracerStep({ project, state, entity: missile }, turn, { thresh });
 }
 
 /**
@@ -1190,8 +1208,13 @@ export function dropItems(project, state, entity, actor) {
     // that placed no item of this kind gets its template made on the spot, and that template is not
     // in any save. Recording the *item* is what lets a loader build the same template again from the
     // project's actor table — without it a save taken after one monster died could not be loaded.
-    const dropped = { ...structuredClone(template), id, x: entity.x, y: entity.y, z: floorAt(state, entity),
-      elevation: 0, spawnedFrom: template.id, droppedFrom: String(drop.item), variables: { ...(template.variables || {}) } };
+    // A drop cloned from the *project* record of an item the level also places has no
+    // `actorState`/`stateLabel`, which is the shape the runtime gives every object it holds — so a
+    // save taken after the first kill was refused as "an addon changed the runtime state" and never
+    // recovered. The runtime's own copy of the same template carries that shape, so clone it.
+    const source = state.entities.find(candidate => candidate.id === template.id) || template;
+    const dropped = { ...structuredClone(source), id, x: entity.x, y: entity.y, z: floorAt(state, entity),
+      elevation: 0, spawnedFrom: template.id, droppedFrom: String(drop.item), variables: { ...(source.variables || {}) } };
     state.entities.push(dropped);
     state.worldRevision++;
     spawned++;
@@ -1827,8 +1850,8 @@ export const ACTIONS = {
     entity.reflective = false;
     setActorState(project, entity, 'Melee');
   },
-  A_PlaySound(ctx) { saySound(ctx.state, String(arg(ctx, 0) || ''), ctx.entity, numArg(ctx, 1, 127)); },
-  A_StartSound(ctx) { saySound(ctx.state, String(arg(ctx, 0) || ''), ctx.entity, numArg(ctx, 1, 127)); },
+  A_PlaySound(ctx) { saySound(ctx.state, String(arg(ctx, 0) || ''), ctx.entity, soundVolume(ctx, 2)); },
+  A_StartSound(ctx) { saySound(ctx.state, String(arg(ctx, 0) || ''), ctx.entity, soundVolume(ctx, 3)); },
   A_StopSound() {},
   // Doom's own damage profiles, from p_enemy.c: `((P_Random()%N)+1)*base` is `base` damage with N
   // sides. Several were written the other way round (5 with 3 sides for the Zombieman's 3 with 5),
@@ -1990,7 +2013,11 @@ export const ACTIONS = {
   // The derived engines' homing, with their own turn rate and step (Heretic's mummy and the
   // wraith's rod): unanswered, their missiles flew straight while the same actors' attacks expect
   // them to follow.
-  A_SeekerMissile(ctx) { homeMissile(ctx.project, ctx.state, ctx.entity, { turn: numArg(ctx, 0, 16.875), everyTics: 1 }); },
+  // `A_SeekerMissile(threshold, turnmax)`: the first argument is the turn size that gets halved,
+  // the second is the cap. Using the threshold as the cap ignored turnmax entirely.
+  A_SeekerMissile(ctx) {
+    homeMissile(ctx.project, ctx.state, ctx.entity, { thresh: numArg(ctx, 0, 0), turn: numArg(ctx, 1, 16.875), everyTics: 1 });
+  },
   // Strife's flame missiles burn out: `A_Countdown` counts the object down and kills it. Left
   // unanswered a flame crossed the map and stayed there.
   A_Countdown(ctx) {
@@ -2250,11 +2277,15 @@ export const ACTIONS = {
   // own defaults are 128 damage over a 128-unit radius. A missile's Death state is
   // where this now runs, so a rocket's blast comes from its definition.
   A_Explode(ctx) {
-    explodeAt(ctx.project, ctx.state, ctx.entity, numArg(ctx, 0, 128), numArg(ctx, 1, 128), ctx.actor?.damageType || null);
+    explodeAt(ctx.project, ctx.state, ctx.entity, numArg(ctx, 0, 128, 'damage'), numArg(ctx, 1, 128, 'distance'),
+      ctx.actor?.damageType || null);
   },
   A_RadiusDamage(ctx) {
+    // (damage, distance): `attacks.zs` implements this as `A_Explode(dam, dist)`, so reading the
+    // first argument as the radius gave every `A_RadiusDamage(5, 64)` sixty-four damage in five
+    // units instead of the other way round.
     const { project, state, entity } = ctx;
-    const radius = numArg(ctx, 0, 128), damage = numArg(ctx, 1, 0);
+    const damage = numArg(ctx, 0, 0), radius = numArg(ctx, 1, 128);
     if (Math.hypot(state.player.x - entity.x, state.player.y - entity.y) < radius) damagePlayer(state, damage);
     for (const other of state.entities) {
       if (other === entity || other.type !== 'enemy' || other.health <= 0) continue;
@@ -2353,14 +2384,23 @@ export const ACTIONS = {
   A_ClearTarget(ctx) { setActorTarget(ctx.entity, null); },
   A_SetScale(ctx) { ctx.entity.scale = numArg(ctx, 0, 1); },
   A_ChangeFlag(ctx) {
-    const flag = String(arg(ctx, 0) || '').toUpperCase();
-    const value = arg(ctx, 1, true);
+    const flag = String(arg(ctx, 0, undefined, 'flag') || '').toUpperCase();
+    const value = arg(ctx, 1, true, 'value');
     ctx.entity.actorFlags ||= {};
     ctx.entity.actorFlags[flag] = typeof value === 'boolean' ? value : Number(value) !== 0;
   },
   A_SetAngle(ctx) { ctx.entity.angle = numArg(ctx, 0, ctx.entity.angle); },
   A_SetSpeed(ctx) { ctx.entity.actorSpeed = numArg(ctx, 0, 0); },
-  A_Recoil(ctx) { ctx.entity.recoil = numArg(ctx, 0, 0); },
+  // A_Recoil(xyvel): `P_ThrustMobj` along the actor's facing turned 180 degrees, in units a tic.
+  A_Recoil(ctx) {
+    const { entity } = ctx;
+    const speed = numArg(ctx, 0, 0);
+    if (!(speed > 0)) return;
+    // `recoil` was written here and read nowhere: the action did nothing at all.
+    const angle = facingOf(entity) * Math.PI / 180 + Math.PI;
+    entity.vx = (entity.vx || 0) + Math.cos(angle) * speed * TIC_RATE;
+    entity.vy = (entity.vy || 0) + Math.sin(angle) * speed * TIC_RATE;
+  },
   A_CustomMissile(ctx) {
     const { state, entity } = ctx;
     spawnActorProjectile(ctx.project, state, entity, String(arg(ctx, 0) || ''), { speed: numArg(ctx, 1, 0), damage: null });
@@ -2733,6 +2773,20 @@ function enemyShot(state, entity, damage, diceSides, spread = 0) {
 }
 
 /** Plays a sound through the runtime's sound list, resolving Doom aliases. */
+/**
+ * The volume an action's arguments carry, on `saySound`'s 0..127 scale.
+ *
+ * Both sound actions take a 0..1 fraction, in third position for
+ * `A_PlaySound(sound, channel, volume)` and fourth for
+ * `A_StartSound(sound, slot, flags, volume)`. Reading argument 1 read the *channel*, so
+ * `A_PlaySound("imp/sight", CHAN_VOICE, 1.0)` played at 4% volume and every ZScript
+ * `A_StartSound(..., 0, 0, 1.0)` came out silent.
+ */
+function soundVolume(ctx, index) {
+  const value = numArg(ctx, index, 1, 'volume');
+  return Math.max(0, Math.min(1, value)) * 127;
+}
+
 export function saySound(state, name, entity, volume = 127) {
   if (!name) return;
   // The name is kept verbatim: it may be a logical alias (`grunt/sight`) or a lump
