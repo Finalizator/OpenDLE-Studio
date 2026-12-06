@@ -862,11 +862,12 @@ export function importActors({ sources = [], dehacked = [], editorNumbers = null
       warnings.push(`${filled.missing.length} vanilla actors this mod inherits were filled from built-in classic Doom data. Import the game\'s own gzdoom.pk3 to use GZDoom\'s definitions instead.`);
     }
   }
-  if (dehacked.length) {
-    const patches = dehacked.filter(entry => entry?.text).map(entry => ({ name: entry.name, patch: parseDehacked(entry.text) }));
-    applyDehacked(actors, mergeDehackedPatches(patches), warnings);
-  }
-  return { actors: dedupeActors(actors), records: known, usedBuiltIn, warnings };
+  // A patch also renames text, and the caller needs that as well as the actor changes.
+  const patches = dehacked.filter(entry => entry?.text).map(entry => ({ name: entry.name, patch: parseDehacked(entry.text) }));
+  const merged = patches.length ? mergeDehackedPatches(patches) : { strings: {}, texts: {} };
+  if (dehacked.length) applyDehacked(actors, merged, warnings);
+  return { actors: dedupeActors(actors), records: known, usedBuiltIn, warnings,
+    strings: merged.strings, texts: merged.texts };
 }
 
 function dedupeActors(actors) {

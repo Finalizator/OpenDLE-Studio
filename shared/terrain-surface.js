@@ -32,8 +32,12 @@ function indexTriangles(positions, indices, { offsetX, offsetY, scale, angle = 0
   const order = indices?.length ? indices : null;
   const count = order ? order.length : Math.floor(positions.length / 3);
   // The renderer and the collider both turn an object by its angle (about the map's up axis), so
-  // the ground the engine stands on has to turn with them.
-  const yaw = -(Number(angle) || 0) * Math.PI / 180, cos = Math.cos(yaw), sin = Math.sin(yaw);
+  // the ground the engine stands on has to turn with them. They do it with a negative rotation
+  // about the *renderer's* up axis to express a positive turn in map space; this code turns map
+  // coordinates directly, so the angle is used as it is. Negating it here as well mirrored the walk
+  // surface about the object's origin: for an object at angle 90 the hill a monster stood on was
+  // the one behind the drawn one.
+  const yaw = (Number(angle) || 0) * Math.PI / 180, cos = Math.cos(yaw), sin = Math.sin(yaw);
   const turn = (x, y) => (yaw ? [x * cos - y * sin, x * sin + y * cos] : [x, y]);
   for (let corner = 0; corner + 2 < count; corner += 3) {
     const at = (order ? order[corner] : corner) * 3, mid = (order ? order[corner + 1] : corner + 1) * 3,

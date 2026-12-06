@@ -114,25 +114,39 @@ function csvRows(text) {
 /**
  * A `language.csv` table: `default, Identifier, Remarks, Filter, <language columns…>`.
  *
- * Column 0 is the string itself and column 1 the `$KEYWORD` other files refer to; the rest are
- * per-language translations, which this engine has no selector for, so the default text is what a
- * keyword resolves to.
+ * The columns are found by their header names, as `FStringTable::ParseLanguageCSV` does, rather
+ * than by position: a table that leaves `Remarks` out used to shift every value by one.
+ *
+ * A row's `Filter` names the games the row belongs to (`heretic strife`). The importer has no game
+ * identity to compare against, so a filtered row is skipped: that is what GZDoom does when the
+ * filter names a game it is not running, and keeping the rows anyway put Strife's "Choose
+ * Campaign" and Chex's "Mini Zorch Charge" into a Doom game's menu and ammo names.
  */
 function parseLanguageCsv(text) {
   const strings = {};
   const rows = csvRows(text);
+  const header = (rows[0] || []).map(cell => String(cell ?? '').trim().toLowerCase());
+  const column = name => header.indexOf(name);
+  const labelAt = column('identifier'), filterAt = column('filter'), defaultAt = column('default');
   for (const row of rows.slice(1)) {
-    const identifier = String(row[1] ?? '').trim().replace(/^\$/, '');
+    const identifier = String(row[labelAt >= 0 ? labelAt : 1] ?? '').trim().replace(/^\$/, '');
     if (!/^[A-Za-z0-9_]+$/.test(identifier)) continue;
-    const value = row[0];
+    if (filterAt >= 0 && String(row[filterAt] ?? '').trim()) continue;
+    const value = row[defaultAt >= 0 ? defaultAt : 0];
     if (value === undefined || value === '') continue;
     strings[identifier] = value;
   }
   return strings;
 }
 
-/** True when a value is a `$KEYWORD` reference rather than literal text. */
-export const isKeyword = value => typeof value === 'string' && /^\$[A-Za-z0-9_]/.test(value.trim());
+/**
+ * True when a value is a `$KEYWORD` reference rather than literal text.
+ *
+ * `$$NAME` is a reference too: GZDoom's `FStringTable::CheckString` strips the first `$` and
+ * resolves the rest, and its own `language.def` uses that for every menu title. Rejecting the
+ * double-dollar form drew `$$OPTMNU_PLAYER` on the menu row instead of "Player Setup".
+ */
+export const isKeyword = value => typeof value === 'string' && /^\$+[A-Za-z0-9_(]/.test(value.trim());
 
 /**
  * Resolves a `$KEYWORD` against the project string table, falling back to the
@@ -141,7 +155,8 @@ export const isKeyword = value => typeof value === 'string' && /^\$[A-Za-z0-9_]/
 export function resolveString(strings, value, fallback = null) {
   if (typeof value !== 'string') return value ?? fallback;
   if (!isKeyword(value)) return value;
-  let key = value.trim().slice(1);
+  // One `$` marks a reference; a second one is the alias form and is dropped on the next hop.
+  let key = value.trim().replace(/^\$+/, '');
   // A language entry may itself be a reference (`A = $B;`), which GZDoom follows. Returning the
   // reference's own text put a literal `$B` on a menu row; the chain is followed instead, with a
   // bound so a pair that points at each other cannot spin.
@@ -154,7 +169,7 @@ export function resolveString(strings, value, fallback = null) {
       if (next !== undefined) return next;
       break;
     }
-    key = next.trim().slice(1);
+    key = next.trim().replace(/^\$+/, '');
   }
   const found = strings?.[key] ?? strings?.[key.toUpperCase()];
   if (found !== undefined) return found;

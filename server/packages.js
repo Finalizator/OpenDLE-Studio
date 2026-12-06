@@ -187,6 +187,9 @@ function mapsIn(files) {
   const maps = [];
   for (const [path, file] of files) {
     if (!/^maps\/[^/]+\.wad$/i.test(path)) continue;
+    // An entry the archive reader could not decompress (LZMA, encrypted) is kept by name and size
+    // alone; reading it as a WAD threw a bare TypeError out of the inspection.
+    if (!file.data) continue;
     const source = wad(file.data);
     for (const marker of source.maps) {
       const index = source.lumps.findIndex(lump => lump.name === marker);
@@ -268,7 +271,7 @@ export function inspectPackage(files) {
   const formats = images.filter(name => ['.jpg', '.jpeg', '.webp', '.dds', '.tga', '.pcx'].includes(extname(name)));
   if (formats.length) warnings.push(`${formats.length} images use unsupported JPEG/WebP/DDS/TGA/PCX package formats; selecting these reports an error. PNG and palette-based Doom patches/flats are supported.`);
   if (skippedEntries.length) {
-    warnings.push(`${skippedEntries.length} archive entr${skippedEntries.length === 1 ? 'y' : 'ies'} could not be read and were skipped `
+    warnings.push(`${skippedEntries.length} archive ${skippedEntries.length === 1 ? 'entry was' : 'entries were'} skipped `
       + `(bzip2/LZMA compression and encryption are not supported): ${skippedEntries.slice(0, 10).join(', ')}`
       + `${skippedEntries.length > 10 ? ', ...' : ''}.`);
   }
@@ -472,7 +475,10 @@ export function importPackage(files, { map, paths, baseBytes, fullGame = false, 
   const sources = base ? [base] : [];
   // WADs shipped inside the archive can sit at the root or in a subfolder (many mods
   // keep their resources in wads/), and each one may bring assets the map needs.
-  for (const [name, file] of files) if (/\.wad$/i.test(name) && name !== selected.path) sources.push(wad(file.data));
+  for (const [name, file] of files) {
+    if (!/\.wad$/i.test(name) || name === selected.path || !file.data) continue;
+    sources.push(wad(file.data));
+  }
   if (selected.path) sources.push(wad(files.get(selected.path).data));
   const combined = mergeWads(sources);
   const localPalette = files.get('playpal') || files.get('playpal.lmp');
@@ -611,7 +617,8 @@ export function importPackage(files, { map, paths, baseBytes, fullGame = false, 
       continue;
     } else if (/(^|\/)DEHACKED$/i.test(name) || /\.(deh|bex)$/i.test(name)) {
       dehackedSources.push({ name, text: Buffer.from(file.data).toString('latin1') });
-    } else if (/(^|\/)language(\.[a-z]{2,3}|\.csv)?(\.txt)?$/i.test(name) || /\.(enu|ita|deu|fra|spa)$/i.test(name)) {
+    } else if (!/^filter\//i.test(name) &&
+      (/(^|\/)language(\.[a-z]{2,3}|\.csv)?(\.txt)?$/i.test(name) || /\.(enu|ita|deu|fra|spa)$/i.test(name))) {
       languageSources.push({ name, text: Buffer.from(file.data).toString('latin1') });
     }
   }

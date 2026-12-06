@@ -3,6 +3,7 @@ import { axisField } from './gizmo-math.js';
 import { entityOrigin } from './entity-visuals.js';
 import { layoutSelection, sceneInstanceOf } from './entity-groups.js';
 import { transformSceneNodes } from './scene-nodes.js';
+import { translateJoints } from './joints.js';
 
 const wrapAngle = value => ((value % 360) + 540) % 360 - 180;
 
@@ -362,7 +363,12 @@ export function dragSelection(project, baseline, selection, mode, delta, grid) {
     const elevation = entityOrigin(origin, oldFloor)[1] - newFloor;
     item.elevation = delta.z ? snap(elevation + delta.z) : elevation;
     if (origin.z !== undefined) item.z = newFloor + item.elevation;
-    moveGroupBy(project, baseline, selection, { x: item.x - origin.x, y: item.y - origin.y,
-      z: entityOrigin(item, newFloor)[1] - entityOrigin(origin, oldFloor)[1] });
+    const shift = { x: item.x - origin.x, y: item.y - origin.y,
+      z: entityOrigin(item, newFloor)[1] - entityOrigin(origin, oldFloor)[1] };
+    moveGroupBy(project, baseline, selection, shift);
+    // The set moves by one shift, so its joints do too. Rotation and scaling go through
+    // `transformSceneNodes`, which derives the anchors from the pivot; a move is a translation.
+    translateJoints(project.map.joints, baseline?.map?.joints,
+      [selection.id, ...(selection.group || [])], shift);
   }
 }

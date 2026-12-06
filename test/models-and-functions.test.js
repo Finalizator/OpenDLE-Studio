@@ -357,3 +357,33 @@ test('a mesh in a frameless block and a framed block imports once, with no dangl
   assert.equal(framedFirst.actors[0].model.frames[0].assetId, framedFirst.assets[0].id);
   assert.equal(framedFirst.actors[1].model, undefined);
 });
+
+test('MODELDEF accumulates every block naming the same actor instead of keeping the last', () => {
+  const sources = [
+    `Model RotStar\n{\n\tModel 0 "a.obj"\n\tROTATING\n\tRotation-Speed 0.5\n\tFrameIndex PLAY A 0 0\n}`,
+    `Model RotStar\n{\n\tModel 0 "b.obj"\n\tFrameIndex PLAY B 0 0\n}`,
+  ];
+  const project = { assets: [], actors: [{ id: 'actor_rotstar', name: 'RotStar' }] };
+  importModelDefs(project, {
+    sources,
+    files: new Map([['a.obj', { data: Buffer.from(OBJ) }], ['b.obj', { data: Buffer.from(OBJ.replace('v -10 -10 0', 'v -90 -10 0')) }]]),
+  });
+  const model = project.actors[0].model;
+  assert.deepEqual(model.frames.map(frame => `${frame.sprite}${frame.letter}`), ['PLAYA', 'PLAYB']);
+  assert.equal(model.rotating, true, 'the movement fields of the first block still apply');
+  assert.equal(model.rotationSpeed, 0.5);
+  assert.notEqual(actorModelFor(project.actors[0], 'PLAY', 'A'), actorModelFor(project.actors[0], 'PLAY', 'B'));
+});
+
+test('MODELDEF Path qualifies the mesh name, whichever order the block states them in', () => {
+  const text = `Model RotStar\n{\n\tModel 0 "RotStar.obj"\n\tPath "models/props"\n\tFrameIndex PLAY A 0 0\n}`;
+  const project = { assets: [], actors: [{ id: 'actor_rotstar', name: 'RotStar' }] }, warnings = [];
+  const files = new Map([
+    ['models/other/rotstar.obj', { data: Buffer.from(OBJ.replace('v -10 -10 0', 'v -90 -10 0')) }],
+    ['models/props/rotstar.obj', { data: Buffer.from(OBJ) }],
+  ]);
+  importModelDefs(project, { sources: [text], files, warnings });
+  assert.deepEqual(warnings, []);
+  const { json } = readModel(Buffer.from(project.assets[0].src.split(',')[1], 'base64'), 'glb');
+  assert.equal(json.accessors[0].min[0], -10, 'the declared Path wins over the other same-named mesh');
+});

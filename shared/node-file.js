@@ -264,6 +264,12 @@ export function exportNodeFile(scene, nodeId, { name, assets = [], shaders = [],
       if (named) { assetIds.add(named.id); carriedSoundNames.add(command.sound); }
     }
   }
+  // A directional sprite is eight pictures: the asset a monster names is one of them, and the other
+  // seven are reachable only through `rotations`. Carrying the named one alone made a file the
+  // importer rejects with "Sprite rotation references an unknown asset".
+  for (const id of [...assetIds]) {
+    for (const view of assetById.get(id)?.rotations || []) if (view?.assetId) assetIds.add(view.assetId);
+  }
   const embeddedAssets = cloneProjectData((assets || []).filter(asset => assetIds.has(asset.id)));
   const missingAssets = [...assetIds].filter(id => !assetById.has(id));
   const embeddedShaders = cloneProjectData((shaders || []).filter(shader => shaderIds.has(shader.id)));
@@ -331,6 +337,13 @@ export function exportNodeFile(scene, nodeId, { name, assets = [], shaders = [],
   if (droppedGroups) warnings.push(`Its layout group was not included`);
   if (droppedTargets) warnings.push(`Its target was not included — it names an object outside this node`);
 
+  // A layout may hold far more rules than a node file does, and a file the importer refuses is
+  // worse than a refusal now: the user cannot open what they just wrote, and the file is already on
+  // disk by then.
+  if (keptEvents.length > MAX_SCENE_EVENTS) {
+    throw new Error(`This object's script has ${keptEvents.length} rules; a node file holds at most ${MAX_SCENE_EVENTS}. `
+      + 'Export the node without its rules, or split the script');
+  }
   return {
     format: NODE_FILE_FORMAT,
     version: NODE_FILE_VERSION,
@@ -672,6 +685,14 @@ export function planNodeFileInstall(document, { assets = [], shaders = [], sprit
     }
     addAssets.push(asset);
     if (incoming.kind === 'sound') { soundByName.set(asset.name, asset); soundBySource.set(asset.src, asset); }
+  }
+  // A directional sprite is eight assets, and any view that clashed in the destination got a fresh
+  // id: the parent has to point at the new ones or the imported sprite names artwork that is not
+  // there. Applied after the loop so a view that comes later in the file is already remapped.
+  for (const asset of addAssets) {
+    if (!Array.isArray(asset.rotations)) continue;
+    asset.rotations = asset.rotations.map(view =>
+      view?.assetId && assetRemap.has(view.assetId) ? { ...view, assetId: assetRemap.get(view.assetId) } : view);
   }
   const byShaderId = new Map(shaders.map(shader => [shader.id, shader]));
   for (const incoming of document.shaders || []) {

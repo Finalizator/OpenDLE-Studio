@@ -1,6 +1,7 @@
 import { sectorGeometry } from './sectors.js';
 import { LIMITS } from './limits.js';
 import { entityReferences, stripEntityReferences, rewriteEntityReferences, commandTargets } from './references.js';
+import { pruneGroups } from './entity-groups.js';
 import { decodeDataURI, readModel, validateModelDocument } from './gltf.js';
 import { CORE_ACTIONS, CORE_CONDITIONS, ENGINE_CONDITIONS, ENGINE_ACTIONS, INPUT_KEYS, engineCommand } from './engine-script.js';
 import { validateEventStructure, TRIGGER_CONDITIONS } from './events.js';
@@ -2350,6 +2351,10 @@ export function standInFor(original, id, { keepModel = false } = {}) {
   };
   if (original?.elevation) stand.elevation = original.elevation;
   if (original?.physics) stand.physics = cloneProjectData(original.physics);
+  // A stand-in takes the light with it: a `setLight` rule that survives the delete names the
+  // stand-in through its rewritten `entityId`, and validation refuses a light command whose
+  // object has no light, so dropping the component made "replace, keep rules" fail to commit.
+  if (original?.light) stand.light = cloneProjectData(original.light);
   if (original?.area) stand.area = cloneProjectData(original.area);
   if (original?.variables) stand.variables = cloneProjectData(original.variables);
   if (original?.signals || original?.terminal?.submitSignal) stand.signals = nodeSignals(original);
@@ -2403,14 +2408,10 @@ export function removeEntity(project, id) {
     sheet.cues = (sheet.cues || []).filter(cue => cue.ownerId !== id);
   }
   project.map.entities = project.map.entities.filter(item => item.id !== id);
-  // A group holds objects; when its last member is gone it is not a group any more.
-  if (project.map.entityGroups) {
-    const used = new Set(project.map.entities.map(item => item.groupId).filter(Boolean));
-    project.map.entityGroups = project.map.entityGroups.filter(group => used.has(group.id));
-    for (const group of project.map.entityGroups) {
-      if (group.kind === 'scene' && group.rootId === id) group.rootId = project.map.entities.find(item => item.groupId === group.id).id;
-    }
-  }
+  // A group holds objects; when its last member is gone it is not a group any more. The rule is
+  // `pruneGroups`'s, not a second copy of it: this one kept a plain group down to a single member
+  // and left that member still naming a group that no longer existed.
+  pruneGroups(project);
   // A joint cannot hold an object that is gone.
   if (project.map.joints) project.map.joints = project.map.joints.filter(joint => joint.a !== id && joint.b !== id);
 }

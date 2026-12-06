@@ -29,9 +29,13 @@ export function brushFaceRecord(brush, entry, { referenceWater = null } = {}) {
   const positions = [], uvs = [], indices = [];
   const plane = entry.plane;
   const face = brush.faces?.[entry.index] || {};
+  // Both grids work in renderer coordinates `[x, height, depth]`, while `brushFaceUv` works in the
+  // project's own axes `[x, depth, height]`. Handing it the swapped point unchanged gave a water
+  // top a constant U (the face's height) instead of a UV that spans it.
+  const uvAt = point => brushFaceUv(face, plane.normal, [point[0], point[2], point[1]]);
   if (referenceWater) {
     const grid = referenceWaterMesh(polygon.map(point => [point[0], point[2], point[1]]),
-      [plane.normal[0], plane.normal[2], plane.normal[1]], { uvAt: point => brushFaceUv(face, plane.normal, point) });
+      [plane.normal[0], plane.normal[2], plane.normal[1]], { uvAt });
     return { positions: grid.positions, uvs: grid.uvs, light: 1, indices: grid.index, frame: grid.frame,
       selection: { kind: 'brush', id: brush.id, face: entry.index } };
   }
@@ -39,7 +43,7 @@ export function brushFaceRecord(brush, entry, { referenceWater = null } = {}) {
   // surface that is not displaced has no reason to carry the extra vertices.
   if (isWaterBrush(brush) && plane.normal[2] > .5) {
     const grid = buildWaterSurface(polygon.map(point => [point[0], point[2], point[1]]),
-      { uvAt: point => brushFaceUv(face, plane.normal, point), water: waterSettings(brush) });
+      { uvAt, water: waterSettings(brush) });
     if (grid) {
       return { positions: grid.positions, uvs: grid.uvs, light: 1, indices: grid.index,
         selection: { kind: 'brush', id: brush.id, face: entry.index } };

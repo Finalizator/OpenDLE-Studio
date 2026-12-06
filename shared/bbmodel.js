@@ -638,7 +638,12 @@ export function bbmodelToGltf(model, { scale = 1 / BBMODEL_UNITS_PER_METRE, samp
       if (!keyframes[channel]) return;
       const points = Array.isArray(keyframe?.data_points) ? keyframe.data_points : [];
       if (!points.length) return;
-      keyframes[channel].push({ time: Number(keyframe.time) || 0, interpolation: keyframe.interpolation || 'linear', point: points[0] });
+      keyframes[channel].push({
+        time: Number(keyframe.time) || 0, interpolation: keyframe.interpolation || 'linear', point: points[0],
+        // Bezier keys carry their handles per axis, in (seconds, value) units around the key.
+        leftTime: keyframe.bezier_left_time, leftValue: keyframe.bezier_left_value,
+        rightTime: keyframe.bezier_right_time, rightValue: keyframe.bezier_right_value,
+      });
     };
     if (Array.isArray(animator.keyframes)) for (const keyframe of animator.keyframes) add(keyframe?.channel, keyframe);
     for (const channel of CHANNELS) {
@@ -647,6 +652,48 @@ export function bbmodelToGltf(model, { scale = 1 / BBMODEL_UNITS_PER_METRE, samp
     }
     for (const channel of CHANNELS) keyframes[channel].sort((left, right) => left.time - right.time);
     return keyframes;
+  }
+
+  /** Uniform Catmull-Rom through `from`->`to` with the neighbours as tangents. */
+  function catmullRomAt(before, from, to, after, amount) {
+    const t = amount, t2 = t * t, t3 = t2 * t;
+    return 0.5 * ((2 * from) + (after - before) * t
+      + (2 * before - 5 * from + 4 * to - after) * t2
+      + (-before + 3 * from - 3 * to + after) * t3);
+  }
+
+  /**
+   * Cubic Bezier segment in (time, value) space, using the outgoing handle of `from` and the
+   * incoming handle of `to`. Solved for the animation time on the time axis, then read off the
+   * value axis — that is what Blockbench's timeline does, and why the handles can slow the value
+   * down while the clock runs evenly.
+   */
+  function bezierAt(time, from, to, axis, fromValue, toValue) {
+    const handle = (frame, name) => {
+      const list = Array.isArray(frame[name]) ? frame[name] : [];
+      const value = Number(list[axis]);
+      return Number.isFinite(value) ? value : 0;
+    };
+    const x0 = from.time, x3 = to.time;
+    // Handles are clamped to the segment so the time axis stays monotone; a handle that reaches
+    // past the next key describes an overshoot the baked samples could not follow anyway.
+    const x1 = Math.min(Math.max(x0 + handle(from, 'rightTime'), x0), x3);
+    const x2 = Math.min(Math.max(x3 + handle(to, 'leftTime'), x0), x3);
+    const y0 = fromValue, y3 = toValue;
+    const y1 = y0 + handle(from, 'rightValue'), y2 = y3 + handle(to, 'leftValue');
+    const at = (p0, p1, p2, p3, u) => {
+      const v = 1 - u;
+      return v * v * v * p0 + 3 * v * v * u * p1 + 3 * v * u * u * p2 + u * u * u * p3;
+    };
+    const wanted = Math.min(Math.max(time, x0), x3);
+    let low = 0, high = 1, u = 0.5;
+    for (let step = 0; step < 32; step += 1) {
+      const x = at(x0, x1, x2, x3, u);
+      if (Math.abs(x - wanted) < 1e-6) break;
+      if (x < wanted) low = u; else high = u;
+      u = (low + high) / 2;
+    }
+    return at(y0, y1, y2, y3, u);
   }
 
   // Every channel is sampled on one shared timeline so expressions, Bezier and
@@ -687,7 +734,18 @@ export function bbmodelToGltf(model, { scale = 1 / BBMODEL_UNITS_PER_METRE, samp
       const end = read(next.point);
       const span = next.time - current.time;
       const amount = span > 0 ? Math.min(Math.max((time - current.time) / span, 0), 1) : 1;
-      values = start.map((value, axis) => value + (end[axis] - value) * amount);
+      const before = frames[index - 1], after = frames[index + 2];
+      if (current.interpolation === 'catmullrom') {
+        // Blockbench's own curve: the segment takes its tangents from the neighbouring keys, so
+        // it leaves and enters keys smoothly instead of bending at each one.
+        const previous = before ? read(before.point) : start;
+        const following = after ? read(after.point) : end;
+        values = start.map((value, axis) => catmullRomAt(previous[axis], value, end[axis], following[axis], amount));
+      } else if (current.interpolation === 'bezier') {
+        values = start.map((value, axis) => bezierAt(time, current, next, axis, value, end[axis]));
+      } else {
+        values = start.map((value, axis) => value + (end[axis] - value) * amount);
+      }
     }
     // Keyframes are offsets from the rest pose, exactly like Blockbench adds them.
     if (channel === 'rotation') {

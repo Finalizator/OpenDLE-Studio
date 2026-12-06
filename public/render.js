@@ -1673,8 +1673,11 @@ export async function createPreview(canvas, project, state, { editor = false, on
           const referenceWater = referenceWaterFor(shaderId);
           const record = referenceWater ? brushFaceRecord(brush, entry, { referenceWater }) : null;
           const piece = record ? { positions: record.positions, uvs: record.uvs, index: record.indices, frame: record.frame }
+            // The grid indexes renderer coordinates; `brushFaceUv` projects in the project's own
+            // axes, so the point goes back to `[x, depth, height]` before it is textured.
             : (moving && buildWaterSurface(entry.points.map(point => [point[0], point[2], point[1]]),
-              { uvAt: point => brushFaceUv(face, entry.plane.normal, point), water: waterSettings(brush) })) || flat();
+              { uvAt: point => brushFaceUv(face, entry.plane.normal, [point[0], point[2], point[1]]),
+                water: waterSettings(brush) })) || flat();
           // A water body's own colour and transparency are part of the look, so they join the
           // batch key: two pools of different blues are two draws, not one average.
           const water = isWaterBrush(brush) ? waterSettings(brush) : null;

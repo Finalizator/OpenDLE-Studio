@@ -150,6 +150,10 @@ export function validateModelDocument(json, binaryLength = 0) {
   // Every index inside the document must point at something, or the renderer, the
   // collider and the thumbnail code all crash on a file that validation said was fine.
   if (json.scene !== undefined) check(Number.isInteger(json.scene) && json.scenes?.[json.scene], 'Model scene index is out of range');
+  // A scene's root list is where the loader starts, so an index that points past the node array
+  // crashed the renderer instead of being reported as the broken file it is.
+  for (const scene of json.scenes || [])
+    for (const root of scene?.nodes || []) check(Number.isInteger(root) && json.nodes?.[root], 'Model scene references an invalid node');
   for (const node of json.nodes || []) {
     if (node.mesh !== undefined) check(Number.isInteger(node.mesh) && json.meshes?.[node.mesh], 'Model node references an invalid mesh');
     if (node.skin !== undefined) check(Number.isInteger(node.skin) && json.skins?.[node.skin], 'Model node references an invalid skin');
@@ -283,7 +287,12 @@ export async function bundleModel(file, files, id) {
   const { json, binary } = readModel(bytes, format);
   const warnings = [];
   if (format === 'gltf') {
-    const lookup = new Map(files.map(item => [(item.webkitRelativePath || item.name).replaceAll('\\', '/'), item]));
+    const entries = files.map(item => [(item.webkitRelativePath || item.name).replaceAll('\\', '/'), item]);
+    const lookup = new Map(entries);
+    // Exporters write `Textures/Skin.png` while the pack ships `textures/skin.png`; every other
+    // name the importer resolves ignores case, so these dependencies do too. An exact spelling
+    // still wins, so two files differing only in case stay distinguishable.
+    const folded = new Map(entries.map(([path, item]) => [path.toLowerCase(), [path, item]]));
     const sourcePath = (file.webkitRelativePath || file.name).replaceAll('\\', '/');
     const directory = sourcePath.slice(0, sourcePath.lastIndexOf('/') + 1);
     for (const resource of [...(json.buffers || []), ...(json.images || [])]) {
@@ -292,8 +301,11 @@ export async function bundleModel(file, files, id) {
       const decoded = decodeURIComponent(resource.uri).replaceAll('\\', '/');
       check(!decoded.split('/').includes('..'), 'Parent paths are not allowed in model resources');
       const uri = decoded.split('/').filter(part => part && part !== '.').join('/');
-      const exact = lookup.get(directory + uri);
-      const matches = exact ? [[directory + uri, exact]] : [...lookup.entries()].filter(([path]) => path === uri || path.endsWith(`/${uri}`));
+      const key = directory + uri;
+      const exact = lookup.has(key) ? [key, lookup.get(key)] : folded.get(key.toLowerCase());
+      const wanted = key.toLowerCase();
+      const matches = exact ? [exact]
+        : entries.filter(([path]) => path.toLowerCase() === wanted || path.toLowerCase().endsWith(`/${wanted}`));
       check(matches.length === 1, `Select the exact dependency ${uri} with the .gltf (or use embedded GLB)`);
       const dependency = matches[0][1];
       check(dependency.size <= 16 * 1024 * 1024, `Model dependency ${uri} exceeds 16 MiB`);

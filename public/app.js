@@ -90,6 +90,7 @@ import { suggestedArea, ZONE_AREA } from '/shared/areas.js';
 import { captureScene, placeSceneInstance, sceneIsEmpty, newScene } from '/shared/scenes.js';
 import { layoutEntityIds, layoutSelection, sceneInstanceOf, upgradeSceneInstances } from '/shared/entity-groups.js';
 import { transformSelection } from '/shared/scene-edit.js';
+import { translateJoints } from '/shared/joints.js';
 import { createSceneObjectEditor } from './scene-object-editor.js';
 import { contextMenu, closeContextMenu } from './context-menu.js';
 import { applyNodeFile, parseNodeFile, planNodeFileInstall, exportNodeFile, layoutContainer, nodeFileName } from '/shared/node-file.js';
@@ -6850,11 +6851,15 @@ function finishMapDrag(event, preview = false) {
         return;
       }
       const ids = group.length > 1 && group.includes(id) ? group : [id];
+      // Read the anchors before moving anything: a joint that hangs off the moved set has to
+      // travel with it, or physics builds the constraint where the object used to be.
+      const joints = structuredClone(next.map.joints || []);
       for (const target of ids) {
         const item = (kind === 'entity' ? next.map.entities : next.map.vertices).find(value => value.id === target);
         if (!item) throw new Error('That point is no longer part of the map');
         item.x += shift.x; item.y += shift.y;
       }
+      if (kind === 'entity') translateJoints(next.map.joints, joints, ids, shift);
     }, kind === 'pathPoint' ? 'Waypoint moved'
       : kind === 'path' ? `${Math.max(1, selectedPathIds().length)} route${selectedPathIds().length > 1 ? 's' : ''} moved`
       : group.length > 1 ? `${group.length} objects moved` : 'Object moved');

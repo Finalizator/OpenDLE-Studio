@@ -84,6 +84,7 @@ function parseModelBlock(name, body) {
     name, models: [], frames: [], rotating: false,
     rotationVector: [...DEFAULT_ROTATION_VECTOR], rotationSpeed: 1, rollOffset: 0, pitchOffset: 0,
     angleOffset: 0, scale: [1, 1, 1], offset: [0, 0, 0], useActorPitch: false, useActorRoll: false,
+    path: '',
   };
   for (const rawLine of body.replace(STATEMENT_KEYWORD, '\n').split(/[\r\n;]/)) {
     const line = rawLine.trim();
@@ -94,6 +95,11 @@ function parseModelBlock(name, body) {
     switch (keyword.toLowerCase()) {
       case 'model':
         if (args.length >= 2) record.models.push({ index: Number(args[0]) || 0, file: args[1] });
+        break;
+      // Path prefixes every mesh name in the block (`r_data/models.cpp`). Kept as its own field
+      // rather than glued onto the files seen so far: model lines often come before it.
+      case 'path':
+        if (args.length >= 1) record.path = String(args[0]).replace(/\\/g, '/').replace(/\/+$/, '');
         break;
       case 'frameindex':
         // FrameIndex <sprite> <letters> <model index> <frame number>: one frame per letter, so

@@ -27,6 +27,33 @@ export const REFERENCE_FIELDS = Object.freeze(['entityId', 'otherId', 'templateI
 
 const isObjectId = value => typeof value === 'string' && value.length > 0 && !value.startsWith('$');
 
+/**
+ * Fields on an object itself — not on a rule — that name another object.
+ *
+ * A camera names what it follows in `cameraFollow`, and the camera runtime resolves that string as
+ * an id *or* a name, because the editor's picker offers the name. Neither field was ever scanned,
+ * so the delete guard let the object go and `validateProject` then refused to commit the result.
+ */
+export const OBJECT_REFERENCE_FIELDS = Object.freeze(['cameraFollow', 'targetId']);
+
+/** The objects a reference can name, indexed by id and by name. */
+function objectLookup(project, scene) {
+  const nodes = (scene ? scene.nodes : project?.map?.entities) || [];
+  const byId = new Map(), byName = new Map();
+  for (const node of nodes) {
+    if (!node?.id) continue;
+    byId.set(node.id, node);
+    if (typeof node.name === 'string' && node.name && !byName.has(node.name)) byName.set(node.name, node);
+  }
+  return { nodes, byId, byName };
+}
+
+/** The object a reference string points at: an id first, then a name. */
+function objectNamed(lookup, value) {
+  if (!isObjectId(value)) return null;
+  return lookup.byId.get(value) || lookup.byName.get(value) || null;
+}
+
 /** Every object a command names, with the field each name came from. */
 export function commandTargets(command) {
   const found = [];
@@ -57,12 +84,16 @@ export function eventNamesAny(event, ids) {
  */
 export function entityReferences(project, ids, { scene = null } = {}) {
   const wanted = ids instanceof Set ? ids : new Set([].concat(ids));
+  const lookup = objectLookup(project, scene);
+  // A target written as a name points at exactly the object that name belongs to.
+  const wantedTarget = target => wanted.has(target.id)
+    || wanted.has(objectNamed(lookup, target.id)?.id);
   const found = [];
   const events = scene ? scene.events || [] : project?.events || [];
   for (const event of events) {
     const owned = Boolean(event.ownerId && wanted.has(event.ownerId));
     const commands = eventCommands(event);
-    const named = commands.flatMap(command => commandTargets(command)).filter(target => wanted.has(target.id));
+    const named = commands.flatMap(command => commandTargets(command)).filter(wantedTarget);
     if (!owned && !named.length) continue;
     found.push({
       source: 'event', id: event.id, name: event.name || event.id,
@@ -71,11 +102,22 @@ export function entityReferences(project, ids, { scene = null } = {}) {
       scene: Boolean(scene),
     });
   }
+  // An object can also be named by another object rather than by a rule.
+  for (const node of lookup.nodes) {
+    if (wanted.has(node.id)) continue;
+    for (const field of OBJECT_REFERENCE_FIELDS) {
+      const target = objectNamed(lookup, node[field]);
+      if (target && wanted.has(target.id)) {
+        found.push({ source: 'object', id: node.id, name: node.name || node.id, field,
+          ownerId: null, owned: false, fields: [field], scene: Boolean(scene) });
+      }
+    }
+  }
   if (scene) return found;
   for (const sheet of project?.timesheets || []) {
     for (const cue of sheet.cues || []) {
       const owned = Boolean(cue.ownerId && wanted.has(cue.ownerId));
-      const named = (cue.actions || []).flatMap(action => commandTargets(action)).filter(target => wanted.has(target.id));
+      const named = (cue.actions || []).flatMap(action => commandTargets(action)).filter(wantedTarget);
       if (!owned && !named.length) continue;
       found.push({
         source: 'cue', id: cue.id, name: cue.name || cue.id,
@@ -102,11 +144,24 @@ export function hasEntityReferences(project, ids, options = {}) {
  */
 export function stripEntityReferences(project, ids, { scene = null } = {}) {
   const wanted = ids instanceof Set ? ids : new Set([].concat(ids));
-  const removed = { events: 0, commands: 0, cues: 0, actions: 0 };
+  const lookup = objectLookup(project, scene);
+  const namesWanted = command => commandTargets(command).some(target => wanted.has(target.id)
+    || wanted.has(objectNamed(lookup, target.id)?.id));
+  // An object's own fields are cleared before anything else, so a camera that followed the
+  // deleted object stops following instead of keeping a name nothing answers to.
+  const clearObjectFields = () => {
+    for (const node of lookup.nodes) {
+      for (const field of OBJECT_REFERENCE_FIELDS) {
+        const target = objectNamed(lookup, node[field]);
+        if (target && wanted.has(target.id)) { delete node[field]; removed.fields += 1; }
+      }
+    }
+  };
+  const removed = { events: 0, commands: 0, cues: 0, actions: 0, fields: 0 };
   const events = (scene || project).events || [];
   const parents = new Set(events.map(event => event.parentId).filter(Boolean));
   const clean = (list, counter) => list.filter(command => {
-    const named = commandTargets(command).some(target => wanted.has(target.id));
+    const named = namesWanted(command);
     if (named) removed[counter] += 1;
     return !named;
   });
@@ -118,7 +173,7 @@ export function stripEntityReferences(project, ids, { scene = null } = {}) {
     }
     if (event.ownerId && wanted.has(event.ownerId)) { dropped.add(event.id); removed.events += 1; return false; }
     const conditionsBefore = [event.condition, ...(event.conditions || [])].filter(Boolean);
-    if (conditionsBefore.some(condition => commandTargets(condition).some(target => wanted.has(target.id)))) {
+    if (conditionsBefore.some(namesWanted)) {
       dropped.add(event.id); removed.events += 1; return false;
     }
     const before = (event.actions || []).length;
@@ -128,7 +183,8 @@ export function stripEntityReferences(project, ids, { scene = null } = {}) {
     }
     return true;
   };
-  if (scene) { scene.events = (scene.events || []).filter(keepEvent); return removed; }
+  if (scene) { clearObjectFields(); scene.events = (scene.events || []).filter(keepEvent); return removed; }
+  clearObjectFields();
   project.events = (project.events || []).filter(keepEvent);
   for (const sheet of project.timesheets || []) {
     sheet.cues = (sheet.cues || []).filter(cue => {
@@ -152,11 +208,27 @@ export function stripEntityReferences(project, ids, { scene = null } = {}) {
  * rather than disappearing with it. `mapping` is `from → to`.
  */
 export function rewriteEntityReferences(project, mapping, { scene = null } = {}) {
+  const lookup = objectLookup(project, scene);
+  // A reference written as a name is rewritten to the stand-in's id: an id resolves whether or
+  // not the stand-in kept the name, and two objects may carry the same name.
+  const resolve = value => {
+    if (mapping.has(value)) return mapping.get(value);
+    const object = objectNamed(lookup, value);
+    return object && mapping.has(object.id) ? mapping.get(object.id) : null;
+  };
+  for (const node of lookup.nodes) {
+    for (const field of OBJECT_REFERENCE_FIELDS) {
+      const replacement = resolve(node[field]);
+      if (replacement) node[field] = replacement;
+    }
+  }
   const translate = command => {
     if (!command) return;
     for (const field of REFERENCE_FIELDS) {
       const value = command[field];
-      if (typeof value === 'string' && mapping.has(value)) command[field] = mapping.get(value);
+      if (typeof value !== 'string') continue;
+      const replacement = resolve(value);
+      if (replacement) command[field] = replacement;
     }
     for (const [field, value] of Object.entries(command)) {
       if (isExpression(value)) command[field] = rewriteExpressionObjects(value, mapping);
@@ -184,6 +256,9 @@ export function rewriteEntityReferences(project, mapping, { scene = null } = {})
  * something the author can find, while an event id alone is not.
  */
 export function referenceLabel(reference, { sheetName = null } = {}) {
+  if (reference.source === 'object') {
+    return `${reference.scene ? 'Scene object' : 'Object'} · ${reference.name}`;
+  }
   if (reference.source === 'cue') {
     const at = Number.isFinite(reference.cueTime) ? ` at ${reference.cueTime.toFixed(2)}s` : '';
     return `${reference.timesheetName || 'Timesheet'} · ${reference.name}${at}`;

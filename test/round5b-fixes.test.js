@@ -176,8 +176,15 @@ test('a terrain’s ground is the size of its collider, follows its mesh indices
   turned.assets = [asset];
   turned.map.entities.push({ ...terrainEntity({ id: 't2', name: 'T', assetId: 'a', bounds: { width: 200, depth: 200, height: 64 } }), angle: 90 });
   const rotated = createTerrainSurface(turned);
+  // A 90° object turns *towards* map +y: both the renderer and the collider express a positive map
+  // turn as a negative rotation about the renderer's up axis (`modelOrientation`,
+  // `colliderRotation`), which puts this mesh's 200×200 footprint at x ∈ [-200, 0], y ∈ [0, 200]
+  // with its high edge at x = -200. The height lookup negated the angle a second time, so it read
+  // the mirrored side: the ground a monster stood on was the hill behind the drawn one.
   assert.equal(rotated.heightAt(20, 180), null, 'nothing where the turned hill is not');
-  assert.ok(Math.abs(rotated.heightAt(20, -180) - 6.4) < .5, 'and the slope where it is');
+  assert.ok(Math.abs(rotated.heightAt(-20, 180) - 6.4) < .5, 'the low edge where it is');
+  assert.ok(Math.abs(rotated.heightAt(-180, 20) - 57.6) < .5, 'and the high edge under the drawn crest');
+  assert.equal(rotated.heightAt(20, -180), null, 'the mirror of the turned hill is empty ground');
 });
 
 test('a second copy of a long-named object still validates', () => {

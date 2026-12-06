@@ -568,7 +568,9 @@ export function importWadMap(wad, mapName, { encodeImage, images, sounds = new M
     actorSourcesLocal.push({ name: lump.name, text: new TextDecoder('latin1').decode(new Uint8Array(wad.buffer, lump.start, lump.size)) });
   }
   const actorWarnings = [];
-  if (actors) project.actors = importActors({ sources: actorSourcesLocal, dehacked: dehackedSources, warnings: actorWarnings }).actors;
+  const actorImport = actors
+    ? importActors({ sources: actorSourcesLocal, dehacked: dehackedSources, warnings: actorWarnings }) : null;
+  if (actorImport) project.actors = actorImport.actors;
   const actorNumbers = actorIndex(project.actors || []);
 
   let playerFound = false, unknownThings = 0, invisibleThings = 0, lightCount = 0;
@@ -721,14 +723,31 @@ export function importWadMap(wad, mapName, { encodeImage, images, sounds = new M
   // whether real state machines exist.
   // LANGUAGE keyword strings: menus, level names and pickup messages reference
   // them by keyword, so the table is kept for the editor and the runtime.
-  const languageTexts = [...languageSources].map(source => typeof source === 'string' ? source : source.text);
+  // The source name decides which language a file speaks for (`language.deu` is not the game's
+  // English text), so it travels with the text instead of being dropped here.
+  const languageTexts = [...languageSources];
   for (const lump of wad.lumps) {
     if (!/^LANGUAGE/i.test(lump.name) || lump.size > 2 * 1024 * 1024) continue;
-    languageTexts.push(new TextDecoder('latin1').decode(new Uint8Array(wad.buffer, lump.start, lump.size)));
+    languageTexts.push({ name: lump.name, text: new TextDecoder('latin1').decode(new Uint8Array(wad.buffer, lump.start, lump.size)) });
   }
   if (languageTexts.length) {
     project.strings = buildStringTable(languageTexts);
     if (!Object.keys(project.strings).length) delete project.strings;
+  }
+  // DEHACKED's `[STRINGS]` and `Text` blocks come after the language table for the player, the
+  // same way GZDoom applies a patch on top of what the game shipped: the patch's own words win.
+  const patchedStrings = actorImport?.strings || {}, patchedTexts = actorImport?.texts || {};
+  if (Object.keys(patchedStrings).length || Object.keys(patchedTexts).length) {
+    project.strings ||= {};
+    Object.assign(project.strings, patchedStrings);
+    // A `Text` block is `old text` followed by `new text` with no key, so it is matched against
+    // the values already in the table.
+    for (const [from, to] of Object.entries(patchedTexts)) {
+      const old = from.trim();
+      for (const [key, value] of Object.entries(project.strings)) {
+        if (typeof value === 'string' && value.trim() === old) project.strings[key] = to;
+      }
+    }
   }
   // Sound names in DECORATE/ZScript states are logical (`grunt/sight`), so the
   // SNDINFO table is compiled once into the project and resolves at playback.

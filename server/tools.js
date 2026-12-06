@@ -83,8 +83,8 @@ export const toolDefinitions = [
   { name: 'events_catalogue', description: 'Search the engine condition/action catalogue: type, label, whether it targets an object, and field names with their kinds. Use it before writing a rule instead of guessing command shapes.', shape: {
     search: z.string().max(60).optional(), kind: z.enum(['condition', 'action']).optional(),
     limit: z.number().int().min(1).max(60).default(20) } },
-  { name: 'assets_query', description: 'Page through asset metadata (kind, name, format, dimensions, ids) without the embedded bytes. Filter by kind or text; used to find the ids a visual edit needs.', shape: {
-    kind: z.enum(['image', 'sound', 'music', 'video', 'font', 'model', 'scene', 'all']).default('all'),
+  { name: 'assets_query', description: 'Page through asset metadata (kind, name, format, dimensions, ids) without the embedded bytes. kind is a real asset kind, "image" for every picture (texture, flat, sky, sprite, weapon) or all; filter further by text. Used to find the ids a visual edit needs.', shape: {
+    kind: z.enum(['all', 'image', 'texture', 'flat', 'sky', 'sprite', 'weapon', 'sound', 'music', 'video', 'font', 'model']).default('all'),
     search: z.string().max(80).optional(),
     limit: z.number().int().min(1).max(60).default(30), offset: z.number().int().min(0).default(0) } },
   { name: 'hud_query', description: 'Read the HUD structure: canvas size, scale mode, fonts, animations and elements (id, type, name, binding, parent, anchors) without style or sprite detail.', shape: {} },
@@ -284,6 +284,16 @@ const brushRecord = brush => ({ id: brush.id, faces: (brush.faces || []).length,
   ...(brush.solid === false ? { solid: false } : {}), ...(brush.mesh ? { editableMesh: true } : {}) });
 const pathRecord = path => ({ id: path.id, name: path.name, closed: Boolean(path.closed),
   points: (path.points || []).map(point => ({ id: point.id, x: point.x, y: point.y, z: point.z })) });
+/**
+ * What `assets_query`'s `kind` filter means.
+ *
+ * An asset's own kind is the storage one — `texture`, `flat`, `sky`, `sprite`, `weapon`, `sound`,
+ * `music`, `video`, `font`, `model` — while `image` is the group of them that is a picture. The
+ * filter used to offer only `image` (which no asset ever has), so asking for the project's artwork
+ * answered "nothing" and there was no way to ask for a texture or a sprite at all.
+ */
+const ASSET_KIND_GROUPS = { image: ['texture', 'flat', 'sky', 'sprite', 'weapon'] };
+const assetMatchesKind = (asset, kind) => kind === 'all' || (ASSET_KIND_GROUPS[kind] || [kind]).includes(asset.kind);
 const compactAsset = asset => ({ id: asset.id, name: asset.name, kind: asset.kind, format: asset.format,
   ...(asset.width ? { width: asset.width, height: asset.height } : {}),
   ...(asset.meshes !== undefined ? { meshes: asset.meshes, skins: asset.skins, animations: (asset.animations || []).length } : {}) });
@@ -381,7 +391,7 @@ export function applyTool(project, name, args, context = {}) {
       return { report: { commands: matches, total: COMMAND_TYPES.length }, changed: false };
     }
     case 'assets_query': {
-      const assets = (next.assets || []).filter(asset => input.kind === 'all' || asset.kind === input.kind)
+      const assets = (next.assets || []).filter(asset => assetMatchesKind(asset, input.kind))
         .filter(asset => !input.search || asset.name.toLowerCase().includes(input.search.toLowerCase()));
       return { report: { records: assets.slice(input.offset, input.offset + input.limit).map(compactAsset),
         total: assets.length, offset: input.offset }, changed: false };

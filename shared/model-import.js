@@ -16,8 +16,25 @@ function slug(text) {
   return String(text).toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'model';
 }
 
-/** The package entry whose path ends with `file`, matched the way GZDoom matches names. */
-function findMesh(files, file) {
+/**
+ * The package entry whose path ends with `file`, matched the way GZDoom matches names.
+ *
+ * A block's `Path` is tried first (`Path "models/foo/"` + `Model 0 "bar.obj"`), then the bare
+ * name: without it, same-basename meshes in different folders came out "ambiguous" and the model
+ * was dropped even though the definition said exactly where to look.
+ */
+function findMesh(files, file, path = '') {
+  const cleaned = String(file).replace(/\\/g, '/');
+  const prefix = String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const candidates = prefix ? [`${prefix}/${cleaned}`, cleaned] : [cleaned];
+  for (const candidate of candidates) {
+    const hit = matchMesh(files, candidate);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function matchMesh(files, file) {
   const wanted = String(file).replace(/\\/g, '/').toLowerCase();
   const base = wanted.split('/').pop();
   const suffixMatches = [], basenameMatches = [];
@@ -48,7 +65,7 @@ function skinTextures(project) {
   return textures;
 }
 
-function importMesh(project, files, file, { warnings, owner, textures }) {
+function importMesh(project, files, file, { warnings, owner, textures, path = '' }) {
   const format = String(file).split('.').pop().toLowerCase();
   if (!MESH_FORMATS.has(format)) {
     warnings.push(`${owner}: model ${file} uses .${format}, which is not imported yet; the actor is drawn as a sprite.`);
@@ -56,7 +73,7 @@ function importMesh(project, files, file, { warnings, owner, textures }) {
   }
   let bytes;
   try {
-    const found = findMesh(files, file);
+    const found = findMesh(files, file, path);
     if (!found?.entry?.data) {
       warnings.push(`${owner}: model ${file} is not in the package; the actor is drawn as a sprite.`);
       return null;
@@ -94,7 +111,7 @@ export function importModelDefs(project, { sources = [], files, warnings = [] } 
     const assets = new Map();
     for (const model of definition.models) {
       if (used.size && !used.has(model.index)) continue;
-      const assetId = importMesh(project, files, model.file, { warnings, owner: `MODELDEF ${definition.name}`, textures });
+      const assetId = importMesh(project, files, model.file, { warnings, owner: `MODELDEF ${definition.name}`, textures, path: definition.path });
       if (assetId) assets.set(model.index, assetId);
     }
     if (!assets.size) continue;
@@ -107,18 +124,23 @@ export function importModelDefs(project, { sources = [], files, warnings = [] } 
       project.assets.length = converted;
       continue;
     }
+    // MODELDEF files declare one block per frame (`Model FloorLamp { FrameIndex LAMP A 0 0 }` x N),
+    // and every one of them names the same actor class. Assigning the block wholesale meant only
+    // the last declaration survived; GZDoom pushes a sprite model frame per block, so the frames
+    // accumulate and the movement fields come from the block that stated them.
+    const prior = actor.model || null;
     actor.model = {
-      frames,
-      rotating: definition.rotating,
+      frames: prior ? [...prior.frames, ...frames] : frames,
+      rotating: prior ? prior.rotating : definition.rotating,
       // GZDoom models are Z-up; the engine's world is (x, z, y), so the axis goes through the
       // same swap the mesh did.
-      rotationVector: [definition.rotationVector[0], definition.rotationVector[2], definition.rotationVector[1]],
-      rotationSpeed: definition.rotationSpeed,
-      rollOffset: definition.rollOffset,
-      pitchOffset: definition.pitchOffset,
-      angleOffset: definition.angleOffset,
-      scale: definition.scale,
-      offset: [definition.offset[0], definition.offset[2], definition.offset[1]],
+      rotationVector: prior?.rotationVector ?? [definition.rotationVector[0], definition.rotationVector[2], definition.rotationVector[1]],
+      rotationSpeed: prior?.rotationSpeed ?? definition.rotationSpeed,
+      rollOffset: prior?.rollOffset ?? definition.rollOffset,
+      pitchOffset: prior?.pitchOffset ?? definition.pitchOffset,
+      angleOffset: prior?.angleOffset ?? definition.angleOffset,
+      scale: prior?.scale ?? definition.scale,
+      offset: prior?.offset ?? [definition.offset[0], definition.offset[2], definition.offset[1]],
     };
     applied.push({ name: definition.name, assetId: frames[0].assetId, rotating: definition.rotating });
   }

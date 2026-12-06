@@ -470,13 +470,11 @@ export function applySkyAction(state, project, action, report = () => {}) {
     case 'stopSkyAnimation': sky().animation.playing = false; return true;
     case 'toggleSkyAnimation': { const box = sky(); box.animation.playing = !box.animation.playing; return true; }
     case 'setSkySpeed': {
-      const box = sky();
-      // Rescale the clock so the frame showing does not change: 1.2 seconds into a 1x sky is still
-      // 1.2 "sky seconds" at 2x, and it carries on from there at double rate.
-      const old = Number(box.animation.speed) || 1;
-      const next = Math.max(0, Number(action.value) || 0);
-      if (old > 0 && next > 0) state.skyClock = (Number(state.skyClock) || 0) * old / next;
-      box.animation.speed = next;
+      // The clock is real time and each layer's own clip speed is applied when the frame is
+      // *sampled* (`animationFrameAt`), so the global rate only decides how fast the clock runs
+      // from here on. Rescaling the clock to compensate moved the frame the author was looking at:
+      // at the moment of the change the sky jumped backwards.
+      sky().animation.speed = Math.max(0, Number(action.value) || 0);
       return true;
     }
     case 'setSkyFrame': {
@@ -485,8 +483,11 @@ export function applySkyAction(state, project, action, report = () => {}) {
       if (!frames.length) { report('That sky layer has no animation frames'); return false; }
       const wanted = Math.max(0, Math.min(frames.length - 1, Math.round(Number(action.frame) || 0)));
       const before = frames.slice(0, wanted).reduce((sum, frame) => sum + Math.max(.01, frame.seconds), 0);
-      const speed = Number(sky().animation.speed) || 1;
-      state.skyClock = speed > 0 ? (before + 1e-4) / (speed * (Number(layer.animation.speed) || 1)) : before;
+      // `before` counts clip seconds, and `animationFrameAt` multiplies the clock by this layer's
+      // own clip speed — that is the only rate that belongs here. Dividing by the sky's global
+      // speed as well put the clock short, so a jump to frame 2 showed frame 1 at speed 2, frame 0
+      // at speed 4.
+      state.skyClock = (before + 1e-4) / (Number(layer.animation.speed) || 1);
       return true;
     }
     case 'setSkyLayerOffset': {

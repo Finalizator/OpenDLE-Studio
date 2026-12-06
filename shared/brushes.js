@@ -597,8 +597,13 @@ export function moveBrushFaces(project, targets, distance, { baseline = project 
           sums.set(vertex, entry);
         }
       }
+      // A corner where several selected faces meet belongs to each of their planes, so it moves
+      // along the sum of their normals — that is where the two pushed planes cross. Averaging the
+      // normals moved a shared corner half as far as the faces it sits on, which sheared both of
+      // them instead of moving them: the same command on the same brush stored as planes gives the
+      // box, and this is the mesh-side version of that answer.
       for (const [vertex, entry] of sums)
-        mesh.vertices[vertex] = add(mesh.vertices[vertex], mul(entry.sum, distance / entry.count));
+        mesh.vertices[vertex] = add(mesh.vertices[vertex], mul(entry.sum, distance));
       const stagedBrush = copyBrush(base);
       putEditableBrushMesh({ map: {} }, stagedBrush, mesh);
       staged.push({ target, mesh, faces: null });
@@ -1009,8 +1014,17 @@ export function mergeBrushes(project, brushIds) {
   const candidate = { faces };
   const vertices = brushVertices(candidate);
   if (faces.length < 4 || vertices.length < 4) throw new Error('Merged brushes do not form a closed volume');
-  if (!vertices.every(point => faces.every(face => faceDistance(face, point) <= EPS)))
-    throw new Error('Brushes cannot be merged: their union is not convex');
+  // A convex union means two things, and testing only `vertices` tested nothing: those points are
+  // the candidate's own corners, so every one of them lies inside every candidate plane by
+  // construction. The real conditions are that no input corner sticks out of the candidate, and
+  // that the candidate adds no corner the inputs do not hold — the second one is what refuses two
+  // boxes that touch along an edge, whose enclosing block is 4 million units of wall where the
+  // mapper drew 2.
+  const outsiders = brushes.some(brush => brushVertices(brush)
+    .some(point => faces.some(face => faceDistance(face, point) > EPS)));
+  if (outsiders) throw new Error('Brushes cannot be merged: their union is not convex');
+  const invented = vertices.some(point => !brushes.some(brush => brushContains(brush, point, EPS)));
+  if (invented) throw new Error('Brushes cannot be merged: their union is not convex');
   for (let index = 0; index < faces.length; index++) {
     if (facePolygon(candidate, index).length < 3) throw new Error('Brushes cannot be merged: a face would be lost');
   }

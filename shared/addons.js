@@ -391,7 +391,12 @@ export function stripAddonCommands(project, types) {
     rule.condition = kept[0] || null;
     rule.conditions = kept.slice(1);
     const after = rule.actions.length + kept.length;
-    if (after < before && (!rule.actions.length || !kept.length)) { removed.rules += 1; dropped.add(rule.id); return false; }
+    // Losing the only condition empties a layout rule, but a timeline cue never had one
+    // (`createCue` leaves it out and a condition is made up for it at run time), so `!kept.length`
+    // was true before anything was stripped and every cue that used an addon command was deleted
+    // whole — taking the engine actions beside it with it.
+    const lostCondition = conditions.length > 0 && !kept.length;
+    if (after < before && (!rule.actions.length || lostCondition)) { removed.rules += 1; dropped.add(rule.id); return false; }
     return true;
   };
   // A game keeps the levels that are not open as snapshots, and a rule naming the command may be

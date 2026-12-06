@@ -137,6 +137,34 @@ export function jointWithin(joint, ids) {
     && (ids.has(joint.a) || ids.has(joint.b));
 }
 
+/**
+ * Carries the anchors of the joints that hang off a moved set of objects by the same world shift.
+ *
+ * An anchor is an absolute map coordinate, so leaving it behind while its brackets move made
+ * physics build the constraint where the object used to be and yank it back on the first step.
+ * A joint is carried only when every side it names moved (`jointWithin`): one pinned to the world
+ * or to an object left behind has to stay where the mapper put it.
+ *
+ * Anchors are read from `sourceJoints`, the state the drag started at, because an interactive
+ * move re-runs per frame on a draft that already holds the previous frame's shift.
+ */
+export function translateJoints(joints, sourceJoints, ids, shift = {}) {
+  if (!Array.isArray(joints) || !Array.isArray(sourceJoints) || !sourceJoints.length) return joints;
+  const wanted = ids instanceof Set ? ids : new Set(ids);
+  const dx = Number(shift.x) || 0, dy = Number(shift.y) || 0, dz = Number(shift.z) || 0;
+  if (!dx && !dy && !dz) return joints;
+  for (const joint of joints) {
+    const source = sourceJoints.find(entry => entry.id === joint.id);
+    if (!source || !jointWithin(source, wanted)) continue;
+    joint.anchor = {
+      x: (Number(source.anchor?.x) || 0) + dx,
+      y: (Number(source.anchor?.y) || 0) + dy,
+      z: (Number(source.anchor?.z) || 0) + dz,
+    };
+  }
+  return joints;
+}
+
 /** Transforms a copied joint in map space, including its world-space hinge/slider direction. */
 export function transformJoint(joint, { x = 0, y = 0, angle = 0 } = {}) {
   const radians = angle * Math.PI / 180, cos = Math.cos(radians), sin = Math.sin(radians);

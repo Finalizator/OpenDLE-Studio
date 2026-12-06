@@ -50,7 +50,21 @@ export function parseDehacked(text) {
       const assignment = /^(?:frame\s+)?(\d+)\s*=\s*([A-Za-z0-9_]+)/i.exec(line);
       if (assignment) { patch.codePointers[Number(assignment[1])] = { name: assignment[2], frame: Number(assignment[1]) }; continue; }
     }
-    if ((mode === 'strings' || mode === 'pars') && line.includes('=')) {
+    // `[PARS]` is `par <level> = <minutes>` — the level's par time in minutes. It reached the
+    // `[STRINGS]` branch below (which also accepts `=`) and was stored as a *string* named "par 1",
+    // so every par time a patch carried was dropped from the par table and a junk key appeared in
+    // the project's strings.
+    if (mode === 'pars' && !/^\[/.test(line)) {
+      const par = /^par\s+(\d+)\s*(?:=\s*|\s)(\d+)\s*$/i.exec(line);
+      if (par) { patch.par[Number(par[1])] = Number(par[2]); continue; }
+      if (line.includes('=')) {
+        const pair = splitKeyValue(line, true);
+        if (pair) { patch.strings[pair[0]] = pair[1]; continue; }
+      }
+      patch.warnings.push(`Unreadable [pars] line: ${line.slice(0, 60)}`);
+      continue;
+    }
+    if (mode === 'strings' && line.includes('=')) {
       const pair = splitKeyValue(line, true);
       // A BEX string key need not start with a letter (`_MYKEY = value`), and `splitKeyValue`
       // matched only those. Destructuring its `null` threw and took the whole WAD import down.
@@ -276,7 +290,7 @@ export function dehackedChanges(patch) {
  */
 export function mergeDehackedPatches(patches) {
   const merged = { things: new Map(), frames: new Map(), weapons: new Map(), ammo: new Map(), misc: {},
-    pointers: new Map(), par: {}, sprites: {}, sounds: {}, music: {}, sources: [] };
+    pointers: new Map(), par: {}, sprites: {}, sounds: {}, music: {}, strings: {}, texts: {}, sources: [] };
   for (const { name, patch } of patches) {
     const changes = dehackedChanges(patch);
     merged.sources.push(name);
@@ -293,6 +307,10 @@ export function mergeDehackedPatches(patches) {
     Object.assign(merged.sprites, changes.sprites);
     Object.assign(merged.sounds, changes.sounds);
     Object.assign(merged.music, changes.music);
+    // `[STRINGS]` and `Text` blocks rename what the player reads, which is the whole point of a
+    // patch like Freedoom's; the parse kept them and the merge dropped them, so nothing applied.
+    Object.assign(merged.strings, changes.strings);
+    Object.assign(merged.texts, changes.texts);
   }
   return merged;
 }
