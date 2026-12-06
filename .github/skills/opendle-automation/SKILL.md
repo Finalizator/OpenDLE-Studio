@@ -18,6 +18,7 @@ that way. The harness below returns a few hundred bytes per step.
 npm run automation:brushes        # 15 checks: draw, move in 2D (Top + Front), grip resize, 3D move, 3D face drag
 npm run automation:menus          # 12 checks: brush commands are in the right-click menu, not the toolbar
 npm run automation:invisible      # 13 checks: the invisible-in-game brush toggle, both ways, and what stays drawn
+node tools/automation/run.mjs sprite-mirror   # renders a two-tone sprite both ways and reads the pixels
 ```
 
 Both print one JSON line and exit non-zero on the first failed step.

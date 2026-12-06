@@ -75,11 +75,23 @@ import { waterWorldLightNode } from './reference-water-lighting.js';
  */
 export class UprightSpriteMaterial extends THREE.SpriteNodeMaterial {
   get isUprightSpriteMaterial() { return true; }
+  constructor(parameters = {}) {
+    super(parameters);
+    // A sprite always faces the camera, so which side of its quad counts as "front" means nothing —
+    // and a mirrored rotation view is a *negative* scale, which reverses the winding. With the
+    // default `FrontSide` every flipped frame was culled: the picture was not mirrored, it was gone.
+    this.side = THREE.DoubleSide;
+  }
   setupPositionView(builder) {
     const { object } = builder;
     const { positionNode, rotationNode, scaleNode, sizeAttenuation } = this;
     const worldPosition = modelWorldMatrix.mul(vec4(positionNode || vec3(0), 1));
-    let scale = vec2(modelWorldMatrix[0].xyz.length(), modelWorldMatrix[1].xyz.length());
+    // The object's own x and y basis, **sign included**: `length()` threw a negative scale away, and
+    // a negative one is how a mirrored rotation view is expressed (`spritePlacement`'s `drawWidth`).
+    // A mirrored quad keeps its UVs, so flipping the geometry flips the picture: without this, a
+    // Zombieman's mirrored views 2/8, 3/7 and 4/6 drew the *same* picture as their unmirrored twins
+    // and a monster walking right looked like a monster walking left.
+    let scale = vec2(modelWorldMatrix[0].x, modelWorldMatrix[1].y);
     if (scaleNode !== null) scale = scale.mul(vec2(scaleNode));
     let aligned = positionGeometry.xy;
     if (object.center && object.center.isVector2 === true) {

@@ -15,6 +15,7 @@ import { brushVolumes } from '../shared/brushes.js';
 import { parseBsp } from '../shared/bsp.js';
 import { lowerTextureTop } from '../shared/uv.js';
 import { collisionMesh, PHYSICS_SCALE } from '../shared/physics.js';
+import { spritePlacement, spriteWorldBox } from '../shared/entity-visuals.js';
 import { waterAt, waterVolumes } from '../shared/water.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
 import { createSaveStore } from '../shared/player-saves.js';
@@ -315,4 +316,20 @@ test('an imported SBARINFO string is right-aligned on its coordinate, as GZDoom 
   const text = project.hud.elements.find(element => element.type === 'text');
   assert.equal(text.align, 'right');
   assert.equal(text.x + text.width, 100, 'the string ends where the coordinate says');
+});
+
+test('a mirrored rotation view is expressed as a negated width, and the box still measures it', () => {
+  // Doom mirrors views 2/8, 3/7 and 4/6 rather than storing a second picture. The renderer carries
+  // that as a negative `sprite.scale.x`, which `UprightSpriteMaterial` now keeps the sign of (see
+  // `tools/automation/scenarios/sprite-mirror.mjs`, which renders one and reads the pixels back);
+  // the editor's selection box must still be the object's footprint, so it takes the magnitude.
+  const entity = { id: 'z', type: 'enemy', x: 10, y: 20, angle: 0 };
+  const asset = { width: 32, height: 56, offsetX: 16, offsetY: 56 };
+  const upright = spritePlacement(entity, asset, 0);
+  const mirrored = spritePlacement(entity, asset, 0, { flip: true });
+  assert.equal(upright.drawWidth, 32);
+  assert.equal(mirrored.drawWidth, -32, 'the mirror is the sign of the width, not a second picture');
+  assert.equal(mirrored.height, upright.height);
+  const box = spriteWorldBox(mirrored.centre, mirrored.drawWidth, mirrored.height);
+  assert.ok(Math.abs((box.max[0] - box.min[0]) - 32) < 1e-9, 'the box is the footprint, whichever way the picture faces');
 });
