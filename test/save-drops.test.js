@@ -9,7 +9,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createProject } from '../shared/project.js';
-import { buildVanillaActors } from '../shared/actors.js';
+import { buildVanillaActors, importActors } from '../shared/actors.js';
 import { createRuntime } from '../shared/runtime.js';
 import { captureGameSave, restoreGameSave } from '../shared/save-game.js';
 import { actorOf, dropItems } from '../shared/actor-runtime.js';
@@ -71,4 +71,35 @@ test('a dropped item nothing can explain is still refused, by name', () => {
   const record = JSON.parse(JSON.stringify(captureGameSave(played, state, 'probe')));
   // Refused rather than loaded with an object nothing describes — the same rule as any other entity.
   assert.throws(() => restoreGameSave(level(), record, 'probe'), /unknown entity drop_/);
+});
+
+/**
+ * The same level, plus an actor table that knows the dropped item — which is what an imported game
+ * has and the classic table does not.
+ */
+function levelWithItemActors() {
+  const project = level();
+  const { actors } = importActors({ sources: [
+    { name: 'items.txt', text: 'ACTOR Clip : Inventory { States { Spawn: CLIP A -1 Stop } }' },
+    { name: 'numbers.txt', text: 'DoomEdNums { 2007 = Clip }' },
+  ] });
+  // The monster keeps the classic table's drop list; only the item gains a state machine.
+  project.actors = [...actors, ...project.actors];
+  return project;
+}
+
+test('a drop from a game whose item has a state machine carries the shape every object has', () => {
+  const played = levelWithItemActors();
+  const { state } = killed(played);
+  const drop = state.entities.find(entity => String(entity.id).startsWith('drop_'));
+  // The template is built on the spot because the level places no Clip, so it has never been through
+  // the runtime. The saved item was cloned from it before the next runtime initialised it — and this
+  // is the report: saving on a map that places no Clip refused the whole save with
+  // "entity drop_1.actorState is missing (an addon changed the runtime state)".
+  assert.ok(drop.actorState && typeof drop.actorState === 'object', 'the drop is a live object');
+  assert.equal(drop.stateLabel, 'Spawn');
+  const record = JSON.parse(JSON.stringify(captureGameSave(played, state, 'probe')));
+  const restored = restoreGameSave(levelWithItemActors(), record, 'probe').runtime;
+  const loaded = restored.entities.find(entity => String(entity.id).startsWith('drop_'));
+  assert.ok(loaded?.actorState && typeof loaded.actorState === 'object');
 });

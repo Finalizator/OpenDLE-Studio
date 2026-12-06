@@ -1241,6 +1241,13 @@ export function dropItems(project, state, entity, actor) {
     const dropped = { ...structuredClone(source), id, x: entity.x, y: entity.y, z: floorAt(state, entity),
       elevation: 0, spawnedFrom: template.id, droppedFrom: String(drop.item), variables: { ...(source.variables || {}) } };
     state.entities.push(dropped);
+    // An item cloned from a template that is not a live object — one built on the spot because the
+    // level places none, or the project's own record of an item the player has already collected —
+    // has no `actorState`/`stateLabel`, which every object the runtime holds does. A save checks the
+    // drop against the level's own copy of that template, and the next runtime *does* initialise it,
+    // so without this the whole save was refused as "an addon changed the runtime state" (reported
+    // as "entity drop_1.actorState is missing" when saving on a map that places no Clip).
+    startActorSpawnState(project, state, dropped, { randomiseTics: false });
     state.worldRevision++;
     spawned++;
   }
@@ -3120,31 +3127,42 @@ export function initialiseActorEntities(project, entities, { instantReaction = f
 const ANIMATED_DOOM_THINGS = new Set([5, 6, 13, 26, 37, 38, 39, 40, 41, 42, 44, 45, 46,
   55, 56, 57, 70, 83, 85, 86, 2013, 2014, 2015, 2018, 2019, 2022, 2024, 2026, 2035, 2045]);
 
-export function initialiseMapActorStates(project, state) {
-  for (const entity of state.entities) {
-    if (!Number.isInteger(entity.doomType) || entity.type === 'player') continue;
-    const actor = actorOf(project, entity);
-    if (!actor) {
-      if (ANIMATED_DOOM_THINGS.has(entity.doomType)) doomRandomByte(state, 'SpawnMapThing');
-      continue;
-    }
-    let index = labelIndex(actor, 'Spawn'), transitions = 0;
-    let frame = actor.states?.frames[index];
-    while (frame && (frame.kind === 'goto' || frame.kind === 'loop')) {
-      if (++transitions > actor.states.frames.length) throw new Error(`Actor "${actor.name}" has a spawn transition loop`);
-      index = stateTargetIndex(actor.states.labels, frame.kind === 'loop' ? frame.label : frame.target);
-      frame = actor.states.frames[index];
-    }
-    if (frame?.kind !== 'frame') continue;
-    const runtime = actorStateOf(entity);
-    runtime.index = index;
-    runtime.initialised = true;
-    runtime.entered = true;
-    runtime.tics = frame.duration > 0 && !actorFlag(actor, 'SYNCHRONIZED', entity)
-      ? 1 + doomRandomByte(state, 'SpawnMapThing') % frame.duration : frame.duration;
-    entity.stateLabel = 'Spawn';
-    syncActorSprite(project, state, entity, actor, runtime);
+/**
+ * Puts one live object into its actor's Spawn state.
+ *
+ * A save checks every object against the shape the level's own copy of it has, so anything the
+ * engine creates while the game runs has to arrive in that shape too. `P_SpawnMapThing` staggers a
+ * placed thing's first frame by the spawnthing RNG; `P_SpawnMobj` — which is what a drop, or a
+ * thing an action spawns, uses — keeps the frame's own duration, so `randomiseTics` is off there.
+ */
+export function startActorSpawnState(project, state, entity, { randomiseTics = true } = {}) {
+  if (!Number.isInteger(entity.doomType) || entity.type === 'player') return false;
+  const actor = actorOf(project, entity);
+  if (!actor) {
+    if (randomiseTics && ANIMATED_DOOM_THINGS.has(entity.doomType)) doomRandomByte(state, 'SpawnMapThing');
+    return false;
   }
+  let index = labelIndex(actor, 'Spawn'), transitions = 0;
+  let frame = actor.states?.frames[index];
+  while (frame && (frame.kind === 'goto' || frame.kind === 'loop')) {
+    if (++transitions > actor.states.frames.length) throw new Error(`Actor "${actor.name}" has a spawn transition loop`);
+    index = stateTargetIndex(actor.states.labels, frame.kind === 'loop' ? frame.label : frame.target);
+    frame = actor.states.frames[index];
+  }
+  if (frame?.kind !== 'frame') return false;
+  const runtime = actorStateOf(entity);
+  runtime.index = index;
+  runtime.initialised = true;
+  runtime.entered = true;
+  runtime.tics = randomiseTics && frame.duration > 0 && !actorFlag(actor, 'SYNCHRONIZED', entity)
+    ? 1 + doomRandomByte(state, 'SpawnMapThing') % frame.duration : frame.duration;
+  entity.stateLabel = 'Spawn';
+  syncActorSprite(project, state, entity, actor, runtime);
+  return true;
+}
+
+export function initialiseMapActorStates(project, state) {
+  for (const entity of state.entities) startActorSpawnState(project, state, entity);
 }
 
 /**
