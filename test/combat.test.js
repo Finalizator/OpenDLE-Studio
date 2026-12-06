@@ -273,6 +273,63 @@ test('native chase rejects a monster-blocking line while its destination box ove
   assert.notEqual(actor.x, -96, 'the monster must choose a direction clear of the line');
 });
 
+/** Two 100-wide rooms split by one two-sided line at x = 100: the walker starts on the higher
+ * floor, the player stands on the lower one, as on MAP01's raised ledges. */
+function ledge(high = 112, low = 48) {
+  const { state } = weapons(), actor = state.entities.find(item => item.id === 'enemy');
+  const room = (i, floorHeight) => ({ id: `s${i}`, floorHeight, ceilingHeight: 400,
+    bounds: { minX: i * 100, maxX: i * 100 + 100, minY: 0, maxY: 100 },
+    rings: [[{ x: i * 100, y: 0 }, { x: i * 100 + 100, y: 0 }, { x: i * 100 + 100, y: 100 }, { x: i * 100, y: 100 }]] });
+  state.sectors = [room(0, low), room(1, high)];
+  state.walls = [{ start: { x: 100, y: 0 }, end: { x: 100, y: 100 }, solid: false, flags: 0,
+    right: { sectorId: 's0' }, left: { sectorId: 's1' } }];
+  state.enemyMoves.clear();
+  Object.assign(actor, { x: 150, y: 50, z: high, radius: 20, height: 56 });
+  Object.assign(state.player, { x: 50, y: 50, z: low });
+  return { state, actor };
+}
+
+test('native chase stops at the rim of a ledge deeper than MaxDropOffHeight', () => {
+  const { state, actor } = ledge();
+  for (let i = 0; i < 200; i++) moveEnemy(state, actor, 8 * 35, 1 / 35, state.player, { doomChase: true });
+  assert.equal(actor.z, 112, 'the walker never steps onto the floor 64 units below it');
+  assert.ok(actor.x >= 100, `the walker stops at the rim instead of walking off it: x=${actor.x}`);
+});
+
+test('a monster that already hangs over a ledge steps away from it instead of freezing', () => {
+  const { state, actor } = ledge();
+  actor.x = 110;  // its 20-unit box reaches ten units past the edge
+  moveEnemy(state, actor, 8 * 35, 1 / 35, state.player, { doomChase: true });
+  assert.ok(actor.x > 110, `the step away from the drop is allowed: x=${actor.x}`);
+  assert.equal(actor.z, 112);
+  // The safe direction can be the turn-around of the heading it arrived on, which the ordinary
+  // search refuses; the avoidance path has to waive that rule to free the monster.
+  const back = ledge();
+  back.actor.x = 110;
+  back.state.enemyMoves.set(back.actor.id, { direction: 4, remaining: 0 });
+  moveEnemy(back.state, back.actor, 8 * 35, 1 / 35, back.state.player, { doomChase: true });
+  assert.ok(back.actor.x > 110, `the turn-around is allowed while leaving a ledge: x=${back.actor.x}`);
+});
+
+test('a step of exactly MaxDropOffHeight is walked down, one unit deeper is refused', () => {
+  const shallow = ledge(72, 48);
+  for (let i = 0; i < 200; i++) moveEnemy(shallow.state, shallow.actor, 8 * 35, 1 / 35, shallow.state.player, { doomChase: true });
+  assert.ok(shallow.actor.x < 100, `the 24-unit drop is walked down: x=${shallow.actor.x}`);
+  assert.equal(shallow.actor.z, 48);
+  const deep = ledge(73, 48);
+  for (let i = 0; i < 200; i++) moveEnemy(deep.state, deep.actor, 8 * 35, 1 / 35, deep.state.player, { doomChase: true });
+  assert.equal(deep.actor.z, 73, 'the 25-unit drop is refused');
+  assert.ok(deep.actor.x >= 100, `and the walker stays on the high floor: x=${deep.actor.x}`);
+});
+
+test('a failed direction search leaves the next chase tic able to choose again', () => {
+  const { state, actor } = ledge();
+  // A tic that refuses every direction stores DI_NODIR and whatever was left of its budget;
+  // reading that back as a direction used to throw on the next chase tic.
+  state.enemyMoves.set(actor.id, { direction: 8, remaining: 40 });
+  assert.doesNotThrow(() => moveEnemy(state, actor, 8 * 35, 1 / 35, state.player, { doomChase: true }));
+});
+
 test('imp projectile attacks damage player after travel rather than instantly', () => {
   const source = createProject(); source.map.entities.push(enemy('imp', 0, 0, 3001));
   const project = installEngineScripts(source), state = createRuntime(project);

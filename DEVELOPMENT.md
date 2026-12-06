@@ -2644,7 +2644,12 @@ action functions and the decisions around them. `shared/actor-runtime.js` and
   spider and lost soul halving the distance), before moving — so a monster with a target it can no
   longer see stops firing instead of emptying its attack states into the wall in
   front of it. A blocked monster turns through the eight compass directions before
-  reversing, which is what makes it round corners. `MF_JUSTHIT` makes a monster that
+  reversing, which is what makes it round corners. A walker also refuses any step
+  whose body box would span a floor more than `MaxDropOffHeight` (24) below the one
+  it stands on, and one already hanging over such a ledge turns away from it instead
+  of over it (the turn-around rule is waived for that one step, GZDoom's
+  `MF5_AVOIDINGDROPOFF`) — without it every imported walker walked off MAP01's
+  64-unit ledges. `MF_JUSTHIT` makes a monster that
   was just hurt answer with an attack whatever the roll says.
 - **Flying monsters.** `MF_FLOAT` is read off the actor when the object is resolved
   (`entity.floating`, overridden by any `A_ChangeFlag` override on the instance), and

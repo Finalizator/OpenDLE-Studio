@@ -511,6 +511,15 @@ What the comparison can and cannot say is now explicit in `diff.mjs`:
 With the seed pinned, both isolated and arena chase/combat scenarios now match under those
 strict comparisons. Natural map-placed actors initialize independently from the reference.
 
+**Ledges are not measured by those scenarios**, because both maps are flat where they play. Read
+from `p_map.cpp`/`p_enemy.cpp` instead: `P_TryMove` refuses a step whose body box spans a floor
+more than `MaxDropOffHeight` (24) below it (`AActor::MaxDropOffHeight`), and `P_NewChaseDir`
+turns a monster that already hangs over such a drop away from the edge, waiving the turn-around
+rule for that step (`MF5_AVOIDINGDROPOFF`, killough 11/98). `MF_FLOAT` and `MF_DROPOFF` actors
+are exempt. Without either rule a Zombieman on MAP01's 64-unit ledge walked straight off it;
+`test/combat.test.js` pins the rim, the 24-unit boundary and the step away from an overhang, and
+a run of the imported MAP01 with the player below the ledge confirms no walker leaves it.
+
 ### Phase 2 — actor movement and combat
 
 Animation, movement and classic combat are now measured: a chase scenario

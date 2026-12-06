@@ -488,6 +488,14 @@ const ENEMY_SEARCH = [0, 1, 7, 2, 6, 3, 5, 4];
 const FLOAT_SPEED = 4 * 35;
 
 /**
+ * Doom's `MaxDropOffHeight`: how deep a ledge a walking monster may step over.
+ *
+ * `P_TryMove` refuses a move whose body box spans a drop deeper than this, which is why a
+ * Zombieman on a raised ledge walks along it to the stairs instead of off the cliff.
+ */
+const MAX_DROPOFF = 24;
+
+/**
  * Whether a monster flies: Doom's `MF_FLOAT`.
  *
  * A flying thing ignores floor steps when it moves (`P_TryMove` waives the 24-unit limit for
@@ -564,19 +572,25 @@ export function segmentBoxInterval(start, end, x, y, radius) {
   return [near, far];
 }
 
+/**
+ * The planes of Doom's body box at a position: the highest floor it touches (`floorz`), the
+ * lowest one (`dropoffz`) and the lowest ceiling. A monster standing at the rim of a ledge
+ * touches both floors, and the gap between them is what decides whether it may step.
+ */
 export function doomBodyPlanes(state, x, y, radius) {
   const sector = sectorAt(state.sectors, x, y);
   if (!sector) return null;
   const sectors = sectorMapOf(state);
-  let floor = sector.floorHeight, ceiling = sector.ceilingHeight;
+  let floor = sector.floorHeight, dropOff = sector.floorHeight, ceiling = sector.ceilingHeight;
   for (const wall of state.walls) {
     if (wall.solid || !segmentBoxInterval(wall.start, wall.end, x, y, radius)) continue;
     const front = sectors.get(wall.right?.sectorId), back = sectors.get(wall.left?.sectorId);
     if (!front || !back) continue;
     floor = Math.max(floor, front.floorHeight, back.floorHeight);
+    dropOff = Math.min(dropOff, front.floorHeight, back.floorHeight);
     ceiling = Math.min(ceiling, front.ceilingHeight, back.ceilingHeight);
   }
-  return { floor, ceiling };
+  return { floor, dropOff, ceiling };
 }
 
 export function doomWallBlocksBody(state, wall, x, y, radius, bottom, height, monsters = false) {
@@ -590,6 +604,33 @@ export function doomWallBlocksBody(state, wall, x, y, radius, bottom, height, mo
   if (!front || !back) return false;
   const floor = Math.max(front.floorHeight, back.floorHeight), ceiling = Math.min(front.ceilingHeight, back.ceilingHeight);
   return floor - bottom > 24 || ceiling - bottom < height || ceiling - floor < height;
+}
+
+/**
+ * The direction `P_NewChaseDir` gives a monster that is hanging over a ledge.
+ *
+ * For every two-sided line under its body with a drop beyond it, Doom adds 32 units along
+ * the normal of the safe side, so the monster turns away from the edge instead of walking
+ * over it. Only lines it literally stands on count: one side must be its own floor, the
+ * other more than `MaxDropOffHeight` below.
+ */
+function ledgePush(state, entity, radius, standingFloor) {
+  const sectors = sectorMapOf(state);
+  let x = 0, y = 0;
+  for (const wall of state.walls) {
+    if (wall.solid || !segmentBoxInterval(wall.start, wall.end, entity.x, entity.y, radius)) continue;
+    const front = sectors.get(wall.right?.sectorId), back = sectors.get(wall.left?.sectorId);
+    if (!front || !back) continue;
+    const stands = floor => Math.abs(floor - standingFloor) < 1e-6;
+    const drops = floor => floor < standingFloor - MAX_DROPOFF;
+    // `(-dy, dx)` is the normal that points at the line's front (right) side.
+    const dx = wall.end.x - wall.start.x, dy = wall.end.y - wall.start.y;
+    const length = Math.hypot(dx, dy) || 1;
+    const nx = -dy / length, ny = dx / length;
+    if (stands(back.floorHeight) && drops(front.floorHeight)) { x -= nx * 32; y -= ny * 32; }
+    else if (stands(front.floorHeight) && drops(back.floorHeight)) { x += nx * 32; y += ny * 32; }
+  }
+  return x || y ? { x, y } : null;
 }
 
 export function moveEnemy(state, entity, speed, dt, target = state.player, { doomChase = false, newDirection = false } = {}) {
@@ -607,6 +648,17 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
   if (flying && doomChase) entity.doomFloatChase = true;
   if (doomChase && !flying) entity.doomGroundChase = true;
   const entityFloor = floorAt(state, entity);
+  // Doom's `floorz`/`dropoffz` under the monster's own body: when the box reaches a floor more
+  // than `MaxDropOffHeight` below the one it stands on, it is hanging over a ledge and has to
+  // turn away instead of stepping over.
+  const standing = doomChase && !flying && state.sectors.length
+    ? doomBodyPlanes(state, entity.x, entity.y, radius) : null;
+  const hanging = Boolean(standing && standing.floor - standing.dropOff > MAX_DROPOFF &&
+    entityFloor <= standing.floor + 1e-6);
+  // `P_NewChaseDir` turns a monster at the rim away from it, and that single step — not any
+  // ordinary step — may be taken while the body still spans the drop (`MF5_AVOIDINGDROPOFF`).
+  const push = hanging ? ledgePush(state, entity, radius, entityFloor) : null;
+  let avoiding = false;
   const hovered = flying && !doomChase && floatTowards(state, entity, target, distance, entityFloor, dt);
   // A flyer's own height is what its body occupies; a walker's is the floor it stands on.
   const floor = flying ? entity.z : entityFloor;
@@ -621,6 +673,9 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
   let reverse = previous && previous.direction < 8 ? (previous.direction + 4) % 8 : -1;
   const sectors = sectorMapOf(state);
   const directions = doomChase ? DOOM_ENEMY_DIRECTIONS : ENEMY_DIRECTIONS;
+  // A step away from a ledge takes one tic, so the monster re-reads the rim instead of
+  // striding off with the random step budget `P_TryWalk` hands out.
+  let oneStep = false;
   const bodyBlocked = (x, y, bottom) => {
     for (const other of state.entities) {
       if (other !== entity && other.type === 'enemy' && other.solid !== false &&
@@ -645,6 +700,7 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
     const x = entity.x + direction.x * step, y = entity.y + direction.y * step;
     const sector = sectorAt(state.sectors, x, y);
     let openingFloor = sector?.floorHeight ?? floor, openingCeiling = sector?.ceilingHeight ?? Infinity;
+    let openingDropOff = openingFloor;
     const floorSectors = flying && doomChase ? new Set(sector ? [sector.id] : []) : null;
     if (state.sectors.length) {
       if (!sector) return false;
@@ -686,6 +742,7 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
       const front = sectors.get(wall.right?.sectorId), back = sectors.get(wall.left?.sectorId);
       if (doomChase && !wall.solid && front && back) {
         openingFloor = Math.max(openingFloor, front.floorHeight, back.floorHeight);
+        openingDropOff = Math.min(openingDropOff, front.floorHeight, back.floorHeight);
         openingCeiling = Math.min(openingCeiling, front.ceilingHeight, back.ceilingHeight);
         if (flying) {
           floorSectors.add(front.id); floorSectors.add(back.id);
@@ -700,6 +757,13 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
       return false;
     }
     if (doomChase && !flying && (openingFloor - entityFloor > 24 || openingCeiling - openingFloor < bodyHeight)) return false;
+    // `P_TryMove`: a walking monster refuses a step whose body box spans a drop deeper than
+    // `MaxDropOffHeight`, so it stops at the rim instead of walking off. A monster that already
+    // hangs over one may still step along it or back onto safe ground — GZDoom's
+    // `MF5_AVOIDINGDROPOFF` — as long as the step takes nothing further down.
+    if (doomChase && !flying && openingFloor - openingDropOff > MAX_DROPOFF &&
+        !(avoiding && openingFloor >= standing.floor - MAX_DROPOFF &&
+          openingDropOff >= standing.dropOff - MAX_DROPOFF)) return false;
     if (flying && doomChase) {
       if (openingCeiling - openingFloor < bodyHeight) return false;
       if (openingFloor - floor > 24 || openingCeiling - floor < bodyHeight) {
@@ -722,7 +786,7 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
     // A step that happened is the answer the `enemyBlocked` condition asks for.
     state.enemyBlocked?.delete(entity.id);
     state.enemyMoves.set(entity.id, { direction: index, remaining: !newDirection && previous?.direction === index && previous.remaining > 0
-      ? previous.remaining - step : doomChase ? speed / 35 * (doomRandomByte(state, 'TryWalk') & 15)
+      ? previous.remaining - step : doomChase ? (oneStep ? step : speed / 35 * (doomRandomByte(state, 'TryWalk') & 15))
         : speed * (4 / 35) * randomDamage(state, 1, 16) });
     if (flying) {
       // A flyer keeps its own height; teleporting it to the sector floor is what pinned it
@@ -740,7 +804,7 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
   };
   // Keep a direction that still has ground to cover, otherwise search from the way the
   // target lies, and try the opposite of the last direction last.
-  if (!newDirection && previous?.remaining > 0 && previous.direction !== reverse) {
+  if (!newDirection && previous?.remaining > 0 && previous.direction < 8 && previous.direction !== reverse) {
     if (walkable(previous.direction)) return;
     const direction = directions[previous.direction];
     if (doomChase && direction && state.walls.some(wall => wall.special &&
@@ -752,12 +816,16 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
     }
   }
   if (doomChase) {
-    const dx = target.x - entity.x, dy = target.y - entity.y;
+    // killough 11/98: a monster hanging over a drop turns away from it instead of walking off,
+    // and the avoidance step skips the turn-around and the old direction.
+    const dx = push ? push.x : target.x - entity.x, dy = push ? push.y : target.y - entity.y;
     let horizontal = dx > 10 ? 0 : dx < -10 ? 4 : -1;
     let vertical = dy > 10 ? 2 : dy < -10 ? 6 : -1;
+    avoiding = oneStep = Boolean(push);
     const attempted = new Set();
+    // `P_DoNewChaseDir` waives the turn-around rule while it is moving a monster off a ledge.
     const tryDirection = index => {
-      if (index < 0 || index >= 8 || index === reverse || attempted.has(index)) return false;
+      if (index < 0 || index >= 8 || (index === reverse && !avoiding) || attempted.has(index)) return false;
       attempted.add(index);
       return walkable(index);
     };
@@ -765,12 +833,13 @@ export function moveEnemy(state, entity, speed, dt, target = state.player, { doo
       const diagonal = horizontal === 0 ? (vertical === 2 ? 1 : 7) : (vertical === 2 ? 3 : 5);
       if (tryDirection(diagonal)) return;
     }
-    if (doomRandomByte(state, 'NewChaseDir') > 200 || Math.abs(dy) > Math.abs(dx))
+    if (!push && (doomRandomByte(state, 'NewChaseDir') > 200 || Math.abs(dy) > Math.abs(dx)))
       [horizontal, vertical] = [vertical, horizontal];
-    if (tryDirection(horizontal) || tryDirection(vertical) || (previous && tryDirection(previous.direction))) return;
+    if (tryDirection(horizontal) || tryDirection(vertical) || (!push && previous && tryDirection(previous.direction))) return;
     const order = [0, 7, 6, 5, 4, 3, 2, 1];
     if (!(doomRandomByte(state, 'NewChaseDir') & 1)) order.reverse();
     for (const index of order) if (tryDirection(index)) return;
+    avoiding = oneStep = false;
   } else {
     for (const offset of ENEMY_SEARCH) {
       const index = (toward + offset) % 8;
