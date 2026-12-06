@@ -7335,7 +7335,13 @@ async function beginPreview(gameMode = false, resumeSettings, start = false, lev
     // Only the level about to be played is cloned: the other thirty-one maps of an imported
     // campaign are hundreds of megabytes that the clone copied and the lines below then threw
     // away, which the browser had to collect while the level ran.
-    const playing = levelId || (gameMode ? project.game?.entry : project.game?.active);
+    // A save names the level it was taken on. The snapshot below keeps only *one* level's data, so
+    // restoring a save from another map without switching first validated and built the runtime
+    // against the map on screen — and refused the slot as if the save were damaged. Every save taken
+    // after walking through a level exit is in that class, because a playtest's level change never
+    // moves `project.game.active`.
+    const savedLevel = savedGame && typeof savedGame === 'object' ? savedGame.levelId : null;
+    const playing = savedLevel || levelId || (gameMode ? project.game?.entry : project.game?.active);
     // The actor table is shared rather than copied: it is the largest part of an imported
     // project (76 MB of objects for Furdoom) and playing never changes it, while the copy was
     // one more thing the collector had to walk on every pause. The editor shares it between
@@ -7344,7 +7350,7 @@ async function beginPreview(gameMode = false, resumeSettings, start = false, lev
     const snapshot = structuredClone({ ...playable, actors: undefined });
     delete snapshot.actors;
     if (project.actors !== undefined) snapshot.actors = project.actors;
-    if (snapshot.game && !savedGame) selectGameLevel(snapshot, playing);
+    if (snapshot.game) selectGameLevel(snapshot, playing);
     const restored = savedGame ? restoreGameSave(snapshot, savedGame, identity) : null;
     installIntermission(snapshot);
     // A project imported before monsters dropped anything has pickup rules for the items its

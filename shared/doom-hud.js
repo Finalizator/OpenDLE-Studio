@@ -175,18 +175,34 @@ function installFaceRules(hud, face, atlas, id, rule) {
  * before pickups could reach onto a ledge carry the old fixed box (36/56/8) in
  * their generated rules, which makes a chainsaw on a shelf impossible to take
  * without standing on it. Only the untouched generated values are upgraded, so a
- * rule someone edited by hand is left alone.
+ * rule someone edited by hand keeps its numbers.
+ *
+ * A rule written before the field existed has no `reachOverSteps` at all, and the project validator
+ * requires every declared field to be present: such a project could not be opened at all, hand-edited
+ * numbers or not. The field is therefore *always* filled in — with the number the rule already says
+ * when it was tuned, and with the default (`yes`) otherwise — while the tuned box is left alone.
  */
 export function upgradePickupReach(project) {
   let upgraded = 0;
+  // Every place a `playerReachesEntity` condition can live: a rule's extra conditions, its primary
+  // condition, and a timeline cue's actions (a cue can drive the same command).
+  const conditions = [];
   for (const event of project.events || []) {
-    for (const condition of event.conditions || []) {
-      if (condition.type !== 'playerReachesEntity') continue;
-      if (condition.reachOverSteps !== undefined) continue;
-      if (condition.distance !== 36 || condition.height !== 56 || condition.below !== 8) continue;
-      condition.height = 112; condition.below = 32; condition.reachOverSteps = 'yes';
-      upgraded++;
+    if (event.condition?.type === 'playerReachesEntity') conditions.push(event.condition);
+    for (const condition of event.conditions || []) if (condition.type === 'playerReachesEntity') conditions.push(condition);
+  }
+  for (const sheet of project.timesheets || []) {
+    for (const cue of sheet.cues || []) {
+      for (const action of cue.actions || []) if (action.type === 'playerReachesEntity') conditions.push(action);
     }
+  }
+  for (const condition of conditions) {
+    if (condition.reachOverSteps !== undefined) continue;
+    if (condition.distance === 36 && condition.height === 56 && condition.below === 8) {
+      condition.height = 112; condition.below = 32;
+    }
+    condition.reachOverSteps = 'yes';
+    upgraded++;
   }
   return upgraded;
 }

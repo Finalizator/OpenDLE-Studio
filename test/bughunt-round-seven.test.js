@@ -18,6 +18,7 @@ import { applyThreeDFloors } from '../shared/three-d-floors.js';
 import { canSeeTarget, floorAt, geometryDistance, moveEnemy } from '../shared/combat.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
 import { GRAVITY_MS2, PHYSICS_SCALE } from '../shared/physics.js';
+import { upgradePickupReach } from '../shared/doom-hud.js';
 
 const action = (name, args = []) => ({ name, args, named: {} });
 const frame = (actions, label) => ({ kind: 'frame', sprite: 'TROO', letter: 'A', duration: 1, bright: false, actions, label });
@@ -199,4 +200,25 @@ test('a dynamic body falls at Doom\'s gravity, and a bullet shoves what it hits'
   const zombie = shooting.entities.find(entity => entity.id === 'zombie');
   assert.equal(zombie.health, 25, 'the shot landed');
   assert.ok(Math.abs(zombie.vx || 0) > 1, `and shoved it (vx=${zombie.vx})`);
+});
+
+test('a pickup rule written before reachOverSteps existed can still be opened', () => {
+  // The validator requires every declared field, and the upgrade that supplies `reachOverSteps`
+  // only rewrote the untouched generated box — so a hand-tuned or primary-slot condition made the
+  // whole project unopenable, and a studio that opened it at start-up never started.
+  const project = createProject();
+  project.events = [
+    { id: 'generated', name: 'generated', enabled: true, once: false, conditions: [],
+      condition: { type: 'onStart' }, actions: [] },
+    { id: 'tuned', name: 'tuned', enabled: true, once: false, conditions: [],
+      condition: { type: 'playerReachesEntity', entityId: 'pickup', distance: 36, height: 100, below: 8 }, actions: [] },
+    { id: 'primary', name: 'primary', enabled: true, once: false, conditions: [],
+      condition: { type: 'playerReachesEntity', entityId: 'pickup', distance: 36, height: 56, below: 8 }, actions: [] },
+  ];
+  assert.throws(() => validateProject(project), /reachOverSteps/);
+  upgradePickupReach(project);
+  validateProject(project);
+  assert.equal(project.events[1].condition.height, 100, 'a height the author tuned is kept');
+  assert.equal(project.events[1].condition.reachOverSteps, 'yes');
+  assert.equal(project.events[2].condition.height, 112, 'the untouched generated box is widened');
 });

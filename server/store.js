@@ -236,10 +236,13 @@ export class ProjectStore {
       written.add(payload.path);
       const target = join(directory, payload.path);
       // Hashed sections leave the old document's campaign and actors untouched until commit.
-      // Existence is not enough: the name is the content hash, so a payload damaged outside the
-      // studio (an interrupted copy of the data folder, a sync tool, a quarantine stub) keeps the
-      // name the document asks for, and every later save skipped it — the file was permanent.
-      if (existsSync(target) && statSync(target).size === payload.bytes.length) continue;
+      // Existence is not enough, and neither is the size: the name is the content hash, so a payload
+      // damaged outside the studio (an interrupted copy of the data folder, a sync tool, a
+      // quarantine stub) keeps the name the document asks for, and every later save skipped it — the
+      // damaged file was permanent, and the next launch drew it. A same-size payload is compared
+      // byte for byte, so a save always writes what the document holds.
+      if (existsSync(target) && statSync(target).size === payload.bytes.length &&
+        readFileSync(target).equals(Buffer.from(payload.bytes))) continue;
       writeFileSync(`${target}.tmp`, payload.bytes, { mode: 0o600 });
       renameSync(`${target}.tmp`, target);
     }
@@ -374,6 +377,11 @@ export class ProjectStore {
       }
       ({ project, revision } = saved);
     }
+    // The same upgrades the project opened at start-up gets: a document behaves the same way
+    // however it was opened, and a picker that skipped them refused a project the constructor had
+    // already repaired in memory.
+    upgradePickupReach(project);
+    refreshShippedShaders(project);
     validateProject(project);
     const index = { ...this.index, active: entry.id };
     this.saveIndex(index);
