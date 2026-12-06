@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { uniform, float, vec2, vec3, vec4, attribute, varying, materialColor, positionWorld, positionGeometry, output, uv, screenUV, viewportUV, texture, sin, cos, cross, normalize, length, clamp, mix, fract,
+import { uniform, float, vec2, vec3, vec4, attribute, varying, materialColor, positionWorld, positionGeometry, output, uv, screenUV, viewportUV, texture, sin, cos, cross, normalize, length, clamp, mix, fract, step,
   reference, materialRotation, modelWorldMatrix, cameraViewMatrix, cameraWorldMatrix, rotate } from 'three/tsl';
 import { createBrowserRenderer } from './renderer-backend.js';
 import { compileGLSLEffect } from './shader-effects.js';
@@ -363,6 +363,8 @@ export async function createPreview(canvas, project, state, { editor = false, on
   // into a garbage collector.
   const lightFrustum = new THREE.Frustum(), lightProjection = new THREE.Matrix4(), lightBoundsSphere = new THREE.Sphere();
   const effectTime = uniform(0), effectEnabled = uniform(1);
+  // Doom's fuzz clock: a ghost's stipple moves one step per tic, not once per drawn frame.
+  const fuzzClock = uniform(0);
   // The light-amp visor lifts every surface to full brightness while its clock runs, which is the
   // whole of what it does in Doom. Zero leaves the sector lighting exactly as it is.
   const lightBoost = uniform(0);
@@ -1930,6 +1932,22 @@ export async function createPreview(canvas, project, state, { editor = false, on
     // picture: the actor table is indexed once and asked per entity.
     const actors = project.actors?.length ? actorIndex(project.actors) : null;
     const actorFor = entity => (actors ? actorForThing(actors, entity.doomType, entity.actorName) : null);
+    /**
+     * Doom's partial invisibility, as the stipple it is.
+     *
+     * A ghost is not a pale solid thing: the software renderer keeps about half the pixels at
+     * their *full* colour and drops the rest, with a pattern that jumps every tic, and that is
+     * what makes a Spectre flicker and read as nearly absent instead of as a washed-out Demon.
+     * A flat half-alpha is a different picture — every pixel present, half as bright — which is
+     * exactly how the Spectres looked before this.
+     */
+    function fuzzStipple(amount) {
+      const keep = Math.min(1, Math.max(0, Number(amount) || 0));
+      // A hash of the pixel position: `fract(sin(x) * 43758)` is the classic one-line noise, and
+      // adding the tic clock to it steps the whole pattern once per tic the way Doom does.
+      const noise = fract(sin(screenUV.x.mul(91.7).add(screenUV.y.mul(311.3)).add(fuzzClock)).mul(43758.5453));
+      return step(1 - keep, noise);
+    }
     // Sprites and models are created on demand so runtime spawns appear without a
     // rebuild; removed entities are hidden instead of disposed (their objects can
     // be reused when an id comes back).
@@ -1953,7 +1971,11 @@ export async function createPreview(canvas, project, state, { editor = false, on
       // not because of its picture: the Spectre draws the Demon's own frames.
       const look = actorSpriteLook(actorFor(entity));
       const blendedSprite = spriteMode === 'translucent' || look.blend !== 'opaque';
-      if (blendedSprite) Object.assign(style, { transparent: true, alphaTest: 0, depthWrite: false, opacity: look.alpha });
+      // A ghost's alpha is a *stipple* (see `fuzzStipple`), so its material stays at full opacity
+      // and the dropped pixels come from the opacity node instead.
+      const fuzz = look.blend === 'fuzz';
+      if (blendedSprite) Object.assign(style, { transparent: true, alphaTest: 0, depthWrite: false,
+        opacity: fuzz ? 1 : look.alpha });
       else Object.assign(style, { transparent: false, alphaTest: .5 });
       if (look.blend === 'add') style.blending = THREE.AdditiveBlending;
       // A shadered sprite cannot share the pre-wrapped template material.
@@ -1962,8 +1984,11 @@ export async function createPreview(canvas, project, state, { editor = false, on
       const material = entity.shaderId
         ? withEffectFor(new UprightSpriteMaterial(style), entity)
         : template ? cloneNodeMaterial(template) : withEffect(new UprightSpriteMaterial(style));
-      if (template) { material.map = map; material.color.set(color); material.opacity = look.alpha; }
+      if (template) { material.map = map; material.color.set(color); material.opacity = fuzz ? 1 : look.alpha; }
       else if (!entity.shaderId) spriteTemplates.set(templateKey, material);
+      // Set on the material that is used, not on the template: a clone does not carry a node, and
+      // every ghost shares one clock so they all shimmer together.
+      if (fuzz) material.opacityNode = fuzzStipple(look.alpha);
       materials.add(material);
       const sprite = new THREE.Sprite(material);
       // A card whose picture was not loaded is a white rectangle if it is drawn at all, so it is
@@ -2999,6 +3024,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
         }
       } else applyRenderSize(null);
       effectTime.value = Number.isFinite(state.time) ? state.time : 0;
+      fuzzClock.value = Math.floor((Number.isFinite(state.time) ? state.time : 0) * 35);
       effectEnabled.value = state.shaderEnabled === false ? 0 : 1;
       // The visor lifts every surface to full brightness, as Doom's does — so it is set before
       // anything this frame is shaded, not after the sprites have already read it.

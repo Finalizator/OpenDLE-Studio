@@ -19,6 +19,7 @@ npm run automation:brushes        # 15 checks: draw, move in 2D (Top + Front), g
 npm run automation:menus          # 12 checks: brush commands are in the right-click menu, not the toolbar
 npm run automation:invisible      # 13 checks: the invisible-in-game brush toggle, both ways, and what stays drawn
 node tools/automation/run.mjs sprite-mirror   # renders a two-tone sprite both ways and reads the pixels
+node tools/automation/run.mjs sprite-ghost    # a Spectre has to stipple, not wash out: reads a grid of pixels
 ```
 
 Both print one JSON line and exit non-zero on the first failed step.

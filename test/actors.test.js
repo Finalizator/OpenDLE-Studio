@@ -1230,7 +1230,11 @@ test('both viewports ask the actor table before they draw a sprite', () => {
   const game = readFileSync(new URL('../public/render.js', import.meta.url), 'utf8');
   const editor = readFileSync(new URL('../public/scene-3d-view.js', import.meta.url), 'utf8');
   assert.match(game, /actorSpriteLook\(actorFor\(entity\)\)/);
-  assert.match(game, /opacity: look\.alpha/);
+  // The game draws a ghost the way Doom does — a stipple of full-brightness pixels — so its
+  // material stays opaque and the dropped pixels come from the opacity node. The editor's 3D view
+  // previews the same look as a flat half-alpha: it is a construction view, not a screenshot.
+  assert.match(game, /material\.opacityNode = fuzzStipple\(look\.alpha\)/);
+  assert.match(game, /opacity: fuzz \? 1 : look\.alpha/);
   assert.match(editor, /actorSpriteLook\(actorLookup \? actorForThing\(/);
   assert.match(editor, /opacity: look\.alpha/);
   // The editor's view is only told about actors if the editor passes them on.

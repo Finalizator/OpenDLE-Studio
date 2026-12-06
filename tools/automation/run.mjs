@@ -52,6 +52,7 @@ const scenarios = {
   game: () => import('./scenarios/game.mjs'),
   'play-pointer': () => import('./scenarios/play-pointer.mjs'),
   'sprite-mirror': () => import('./scenarios/sprite-mirror.mjs'),
+  'sprite-ghost': () => import('./scenarios/sprite-ghost.mjs'),
   close: () => import('./scenarios/close.mjs'),
 };
 
