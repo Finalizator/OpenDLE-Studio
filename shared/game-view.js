@@ -1,7 +1,12 @@
+import { hudViewport } from './hud.js';
+
 export function gameView(hud, settings, width, height, hudVisible = true) {
   const blocks = settings.viewSize ?? 10;
   const statusbar = hudVisible && blocks < 11;
-  const scale = hud.scaleMode === 'stretch' ? height / hud.height : Math.min(width / hud.width, height / hud.height);
+  // The band the world may not draw in is the bar's *drawn* height, so it is measured with the
+  // same scale the HUD uses: `integer` floors the scale to whole pixels, and reserving the
+  // unfloored number left a strip of clear colour between the world view and the bar.
+  const scale = hudViewport(hud, width, height).sy;
   const inset = statusbar ? Math.round((hud.reserveBottom || 0) * scale) : 0;
   const fraction = Math.min(blocks, 10) / 10;
   const viewWidth = Math.max(1, Math.floor(width * fraction));

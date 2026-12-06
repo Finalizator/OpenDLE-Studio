@@ -525,7 +525,10 @@ export const ENGINE_ACTIONS = [
   { type: 'sectorDamage', label: 'Script: damage every sector with this tag', fields: [
     numeric('tag', 0, 0, 65535), numeric('amount', 5, 0, 100000),
     { name: 'kind', value: 'Normal', kind: 'text', allowEmpty: true },
-    { name: 'protection', value: '', kind: 'text', allowEmpty: true }] },
+    { name: 'protection', value: '', kind: 'text', allowEmpty: true },
+    // ACS `SectorDamage`'s flags: 1 damages players, 2 damages everything else. A script that
+    // spares one side says so here; without the field the rule damaged both.
+    { ...numeric('flags', 3, 0, 3), hint: '1 damages the player, 2 damages monsters and props' }] },
   // ACS `FadeTo`, through the interpreter's own fade: a screen tint over a number of seconds.
   { type: 'fadeTo', label: 'Screen: fade towards a colour', fields: [
     numeric('red', 0, 0, 255), numeric('green', 0, 0, 255), numeric('blue', 0, 0, 255),

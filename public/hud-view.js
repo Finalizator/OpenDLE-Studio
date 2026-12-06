@@ -78,12 +78,15 @@ export function createHUDView(host, project, { editor = false, select, click, er
     currentState = state;
     if (screen !== undefined) editorScreen = screen;
     anySelectorVisible = false;
+    // The visibility comes first: a hidden host has no size (`display: none`), so measuring it
+    // before re-showing it skipped the one line that could ever show it again, and a HUD the game
+    // hid with `showPlayerHUD visible: no` stayed hidden for the rest of the session.
+    host.hidden = !editor && !state.hud;
     const width = host.clientWidth, height = host.clientHeight;
     if (!width || !height) return;
     const viewport = hudViewport(hud, width, height);
     root.style.width = `${viewport.width}px`; root.style.height = `${viewport.height}px`;
     root.style.transform = `scale(${viewport.sx},${viewport.sy})`;
-    host.hidden = !editor && !state.hud;
     const rectangles = new Map(), visibility = new Map();
     for (const source of hud.elements) {
       const element = state.hudState.elements.get(source.id), { node, visual, content } = nodes.get(source.id);

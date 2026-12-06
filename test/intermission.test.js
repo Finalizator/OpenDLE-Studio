@@ -77,7 +77,10 @@ for (const phase of ['beforePhysics', 'afterPhysics']) test(`finishing in ${phas
   assert.equal(s.gameScreen, 'intermission');
   assert.equal(s.variables.afterExit, 1);
   assert.deepEqual(s.player, position);
-  assert.equal(physicsSteps, phase === 'beforePhysics' ? 0 : 1);
+  // A frame that reaches physics steps it twice — once for the player's own tic inside the tic loop,
+  // once for the level's moving geometry — so an afterPhysics exit has already seen both by the time
+  // it fires, and a beforePhysics one has seen neither.
+  assert.equal(physicsSteps, phase === 'beforePhysics' ? 0 : 2);
   const time = s.time;
   stepRuntime(p, s, .05, new Set(['KeyW']));
   assert.equal(s.time, time); assert.deepEqual(s.player, position);

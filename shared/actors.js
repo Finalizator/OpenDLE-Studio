@@ -33,19 +33,29 @@ const numberProp = (properties, name, fallback = 0) => {
   return Number.isFinite(parsed) ? parsed : fallback;
 };
 
+/**
+ * The rows of a property that may be written more than once.
+ *
+ * The parsers keep a repeated list property as an array of rows (`assignProperty`), so
+ * `DamageFactor "Fire", 1.5` and `DamageFactor "Ice", 0.5` are two rows rather than one overwriting
+ * the other. A property written once is the single row it always was.
+ */
+function propertyRows(value) {
+  return Array.isArray(value) && Array.isArray(value[0]) ? value : [value];
+}
+
 /** Aggregates `DamageFactor "type", 0.5` and type-specific pain chances. */
 function damageRules(properties) {
   const factors = {}, painChances = {};
   for (const [key, value] of Object.entries(properties)) {
     const lower = key.toLowerCase();
-    if (!Array.isArray(value) || value.length < 2) continue;
-    if (lower === 'damagefactor') {
-      factors[String(value[0])] = Number(value[1]);
-      factors[String(value[0]).toLowerCase()] = Number(value[1]);
-    }
-    if (lower === 'painchance') {
-      painChances[String(value[0])] = Number(value[1]);
-      painChances[String(value[0]).toLowerCase()] = Number(value[1]);
+    if (!Array.isArray(value)) continue;
+    if (lower !== 'damagefactor' && lower !== 'painchance') continue;
+    for (const row of propertyRows(value)) {
+      if (!Array.isArray(row) || row.length < 2) continue;
+      const target = lower === 'damagefactor' ? factors : painChances;
+      target[String(row[0])] = Number(row[1]);
+      target[String(row[0]).toLowerCase()] = Number(row[1]);
     }
   }
   return { factors, painChances };
@@ -74,9 +84,11 @@ function dropTable(properties) {
   const drops = [];
   for (const [key, value] of Object.entries(properties)) {
     if (key.toLowerCase() !== 'dropitem') continue;
-    if (Array.isArray(value)) drops.push({ item: String(value[0]), chance: value[1] === undefined ? 256 : Number(value[1]),
-      amount: value[2] === undefined ? -1 : Number(value[2]) });
-    else drops.push({ item: String(value), chance: 256, amount: -1 });
+    for (const row of propertyRows(value)) {
+      if (Array.isArray(row)) drops.push({ item: String(row[0]), chance: row[1] === undefined ? 256 : Number(row[1]),
+        amount: row[2] === undefined ? -1 : Number(row[2]) });
+      else drops.push({ item: String(row), chance: 256, amount: -1 });
+    }
   }
   return drops;
 }

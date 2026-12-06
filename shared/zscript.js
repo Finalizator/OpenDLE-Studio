@@ -1,4 +1,4 @@
-import { parseDecorate, resolveActorInheritance } from './decorate.js';
+import { assignProperty, parseDecorate, resolveActorInheritance } from './decorate.js';
 
 /**
  * ZScript reader.
@@ -116,13 +116,19 @@ function parseDefaultEntry(statement, properties, flags) {
     const flag = /^([+-])\s*([A-Za-z_][\w.]*)\s*$/.exec(statement);
     if (flag) { flags[flag[2]] = flag[1] === '+'; return; }
     const assignment = /^([A-Za-z_][\w.]*)\s*=\s*([\s\S]*)$/.exec(statement);
-    if (assignment) { properties[assignment[1]] = parseValue(assignment[2]); return; }
-    const parts = statement.match(/"[^"]*"|'[^']*'|[^\s]+/g) || [];
+    if (assignment) { assignProperty(properties, assignment[1], parseValue(assignment[2])); return; }
+    // A `Default` entry separates its values with commas — `DropItem "GoldWandAmmo", 84, 3;` — and
+    // keeping the commas as their own tokens made every such value a string like "84," or ",": a
+    // drop chance of `Number(",")` is NaN, so the chance test failed and nothing ever dropped, and a
+    // `DamageFactor "Fire", 1.5` became NaN (null once the project was saved), which made a monster
+    // immune. Only a comma that ends a token is a separator; one inside `foo(a,b)` is an argument.
+    const parts = (statement.match(/"[^"]*"|'[^']*'|[^\s]+/g) || [])
+      .map(part => part.replace(/,$/, '')).filter(Boolean);
     if (!parts.length) return;
     const key = parts[0];
     const values = parts.slice(1).map(part => parseValue(part));
     if (!values.length) { properties[key] = true; return; }
-    properties[key] = values.length === 1 ? values[0] : values;
+    assignProperty(properties, key, values.length === 1 ? values[0] : values);
   }
 }
 

@@ -101,10 +101,13 @@ test('the spitter wakes, aims a cube at a spot and the cube lands as a monster',
   assert.ok(['spot1', 'spot2'].includes(flying.bossTargetId), 'aimed at one of the marker spots');
   assert.equal(state.entities.filter(entity => entity.actorName === 'BossShot').length, 0);
 
-  // Fly it out: the distance decides the flight time, so this is not a fixed frame count.
-  const tics = flying.flight.tics;
-  for (let tic = 0; tic < tics + 12 && cube(); tic++) tick();
-  assert.equal(cube(), undefined, 'the cube is gone once it lands');
+  // Fly it out: the distance decides the flight time, so this is not a fixed frame count. The eye
+  // keeps spitting while this one flies, so the cube is tracked by id — asking for "a SpawnShot"
+  // found the next one and never saw this one land.
+  const id = flying.id, tics = flying.flight.tics;
+  const alive = () => state.entities.some(entity => entity.id === id);
+  for (let tic = 0; tic < tics + 12 && alive(); tic++) tick();
+  assert.equal(alive(), false, 'the cube is gone once it lands');
   const monster = state.entities.find(entity => entity.actorName === 'DoomImp' && entity.id.startsWith('spawned_'));
   assert.ok(monster, 'a monster stepped out of the fire');
   const spot = state.entities.find(entity => entity.id === flying.bossTargetId);
@@ -120,6 +123,9 @@ test('the head screams, explodes and ends the level when it is shot to death', (
   const brain = state.entities.find(entity => entity.id === 'brain');
   for (let tic = 0; tic < 4; tic++) tick();
   assert.equal(hurtActor(project, state, brain, 250, null), true, 'the brain can be shot');
+  // The death state's first frame runs inside the shot, and the next step clears the frame's sound
+  // list before it plays anything, so the scream is only observable here.
+  for (const sound of state.sounds) heard.push(sound.name);
   for (let tic = 0; tic < 40; tic++) tick();
   assert.deepEqual(finish, ['normal'], 'its last frame exits the level, like G_ExitLevel');
   assert.equal(state.bossDefeated, true);

@@ -888,9 +888,13 @@ const BUILTINS = {
     kind: 'inventory' }, name, module) },
   THINGDAMAGE2: { count: 3, action: ([tid, amount, kind], module) => withKind({
     type: 'damageThing', tid: argumentOf(tid), amount: argumentOf(amount) }, kind, module) },
-  SECTORDAMAGE: { count: 5, action: ([tag, amount, kind, protection], module) => withKind({
+  // `SectorDamage(tag, amount, type, protection, flags)`: the flags decide who is hurt, and reading
+  // only four operands dropped them, so a script that damaged the player alone damaged the monsters
+  // too once it ran as a rule.
+  SECTORDAMAGE: { count: 5, action: ([tag, amount, kind, protection, flags], module) => withKind({
     type: 'sectorDamage', tag: argumentOf(tag), amount: argumentOf(amount),
-    protection: nameOf(protection, module) ?? '' }, kind, module) },
+    protection: nameOf(protection, module) ?? '',
+    ...(flags?.kind === 'number' ? { flags: Number(flags.value) || 0 } : {}) }, kind, module) },
 };
 
 /**

@@ -234,7 +234,13 @@ export function compileScriptSource(project, key, text) {
   if (at < 0 && existing.some(entry => String(keyOf(entry)) === String(script.key))) {
     throw new Error(`This module already has a script called ${script.key}`);
   }
-  const replacement = { number: script.number ?? (at >= 0 ? existing[at].number : -1), name: script.name ?? undefined,
+  // A named script's slot is encoded as `-number - 1`, so every new name needs the next free
+  // negative number: giving them all -1 made `buildAcsModule` overwrite the first name's slot, and
+  // the new name then ran the old script's bytecode while the old one vanished from the list.
+  const usedNumbers = new Set(existing.map(entry => entry.number));
+  const freeNamedNumber = () => { let value = -1; while (usedNumbers.has(value)) value -= 1; usedNumbers.add(value); return value; };
+  const replacement = { number: script.number ?? (at >= 0 ? existing[at].number : script.name ? freeNamedNumber() : -1),
+    name: script.name ?? undefined,
     type: script.type, argCount: script.argCount, address: script.address, varCount: script.varCount };
   if (at >= 0) existing[at] = replacement; else existing.push(replacement);
 
@@ -422,6 +428,12 @@ export function createMapScripts(project, state, callbacks = {}) {
     clearLineSpecial: line => clearLineSpecial(line),
     lineRowOffset: line => line?.right?.offsetY || 0,
     setMusic: (name, order) => { if (name) state.musicRequest = { name, order }; },
+    // ACS's `SetMusicVolume`: the same setting the Options menu's music slider writes, so a script
+    // that fades the music out and the player's own slider cannot disagree.
+    setMusicVolume: volume => {
+      state.settings.musicVolume = Math.max(0, Math.min(1, Number(volume) || 0));
+      state.settingsRevision = (state.settingsRevision || 0) + 1;
+    },
     changeSky: (first, second) => requestSky(state, first, second),
     setGravity: value => { state.gravity = Number.isFinite(value) ? value : state.gravity; },
     setAirControl: value => { state.airControl = Number.isFinite(value) ? value : state.airControl; },

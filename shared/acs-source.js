@@ -1242,11 +1242,14 @@ export function compileAcsSource(text, { baseAddress = 8, strings = [], function
     if (index < 0) {
       throw new AcsSourceError(`"${name}" is not a builtin, a line special or a function in this file`, node.line);
     }
-    const declared = program.functions.some(fn => fn.name === name);
+    const declaration = program.functions.find(fn => fn.name === name);
     for (const argument of args) expr(argument);
     // A function this file does not declare comes from the module or a library: its return type
-    // is not written anywhere a compiler can read, so a call used as a statement discards it.
-    insB(declared ? 'CALL' : 'CALLDISCARD', index);
+    // is not written anywhere a compiler can read, so a call used as a statement discards it. A
+    // declared function is compiled from its own signature — a `void` one leaves nothing on the
+    // stack, and calling it with `CALL` pushed a value that was never dropped, so a script that
+    // called a void helper once per tic ran out of stack space after about two minutes.
+    insB(declaration && declaration.returns === 'void' ? 'CALLDISCARD' : 'CALL', index);
   }
 
   function statement(node, flow) {

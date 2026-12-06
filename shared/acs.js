@@ -847,10 +847,18 @@ function defineFlow() {
     else { pop(vm, script); vm.pc = found; }
   });
   define(P.CALL, 'b', (vm, script, [index]) => callFunction(vm, script, index, false));
-  // `CallFunc` is the same call by index the module's own table resolves — including a
-  // function a library defines, which `resolveFunction` follows through the imports. It used
-  // to be "not implemented", so every script that called a function this way stopped there.
-  define(P.CALLFUNC, 'b', (vm, script, [index]) => callFunction(vm, script, index, false));
+  // `CallFunc` is not a module call at all: GZDoom's `PCD_CALLFUNC` reads an argument count and a
+  // *short* index into the engine's own builtin table (`ACSF_*`, `p_acs.cpp:7304`), pops that many
+  // arguments and pushes the builtin's answer. Decoding it as one byte and resolving the index
+  // against the module's functions did both halves wrong: the instruction stream was left two
+  // bytes long (every later instruction decoded from the wrong place — a shipped map's
+  // `SetMusicVolume` came out as a stray `SETLINETEXTURE`) and the call failed as "no module
+  // defines that function". A builtin this engine does not implement answers zero and is recorded
+  // in `vm.unsupported`, so the script keeps running in step and the playtest log names it.
+  define(P.CALLFUNC, 'bs', (vm, script, [argCount, index]) => {
+    const args = popArgs(vm, script, Math.max(0, argCount));
+    push(vm, script, acsBuiltin(vm, script, index, args));
+  });
   define(P.CALLDISCARD, 'b', (vm, script, [index]) => callFunction(vm, script, index, true));
   define(P.RETURNVOID, '', (vm, script) => returnFromFunction(vm, script, 0));
   define(P.RETURNVAL, '', (vm, script) => returnFromFunction(vm, script, pop(vm, script)));
@@ -878,6 +886,50 @@ function defineFlow() {
 
 function waitForScript(vm, script) {
   script.state = vm.running(script.stateData) ? 'scriptwait' : 'scriptwaitpre';
+}
+
+/**
+ * The engine builtins `CALLFUNC` can reach, by GZDoom's `EACSFunctions` number.
+ *
+ * `p_acs.cpp` reads the index out of the instruction and dispatches into `CallFunction`, a table of
+ * engine functions rather than a module's own; the ones below are the entries this engine can serve
+ * exactly. An entry it cannot serve answers zero and is recorded, because a builtin that silently
+ * does nothing is how a shipped map's level exit once stopped working.
+ */
+const ACS_BUILTINS = new Map([
+  // Sqrt(x) and VectorLength(x, y, z) are fixed point in and fixed point out.
+  [48, (vm, script, [x]) => fixedSqrt(x)],
+  [49, (vm, script, [x]) => fixedSqrt(x)],
+  [50, (vm, script, args) => INT32(Math.round(Math.sqrt(args.reduce((total, value) =>
+    total + (Number(value) || 0) ** 2, 0))))],
+  [63, (vm, script, [a, b]) => Math.sign(compareStrings(vmString(vm, a), vmString(vm, b), false))],
+  [64, (vm, script, [a, b]) => Math.sign(compareStrings(vmString(vm, a), vmString(vm, b), true))],
+  [65, (vm, script, [text, count]) => internString(vm, vmString(vm, text).slice(0, Math.max(0, count | 0)))],
+  [66, (vm, script, [text, count]) => {
+    const source = vmString(vm, text), length = Math.max(0, count | 0);
+    return internString(vm, length ? source.slice(-length) : '');
+  }],
+  [67, (vm, script, [text, start, count]) => {
+    const source = vmString(vm, text), offset = Math.max(0, start | 0);
+    return internString(vm, count === undefined || count < 0 ? source.slice(offset) : source.slice(offset, offset + Math.max(0, count | 0)));
+  }],
+  [97, (vm, script, [volume]) => { vm.host.setMusicVolume?.(Math.max(0, Math.min(1, (Number(volume) || 0) / 65536))); return 0; }],
+]);
+
+// A fixed-point value is `X * 65536`; `sqrt` of that is `sqrt(X) * 256`, so a fixed answer is
+// `256 * sqrt(x)` — the 256 is the whole difference between 4.0 reading as 2.0 and as 0.0078.
+const fixedSqrt = value => INT32(Math.round(256 * Math.sqrt(Math.max(0, Number(value) || 0))));
+
+function compareStrings(left, right, insensitive) {
+  const a = insensitive ? left.toLowerCase() : left, b = insensitive ? right.toLowerCase() : right;
+  return a === b ? 0 : a < b ? -1 : 1;
+}
+
+function acsBuiltin(vm, script, index, args) {
+  const builtin = ACS_BUILTINS.get(Number(index));
+  if (builtin) return builtin(vm, script, args);
+  vm.unsupported.add(`ACSF ${index}`);
+  return 0;
 }
 
 function callFunction(vm, script, index, discard) {
@@ -1631,7 +1683,11 @@ export function startScriptsOfKind(vm, kind, activator = null, skip = null) {
   // `skip` names the scripts an event rule starts instead, so one script never runs twice.
   for (const entry of vm.program.scripts) {
     if (entry.type !== kind) continue;
-    if (skip?.has(String(entry.number))) continue;
+    // `skip` names the scripts an event rule starts instead, and the rules come from the *map*
+    // module only. Matching by number across every module lost a library's `script 1 OPEN` whenever
+    // the level had an OPEN script numbered 1 of its own — the common case — so the library's
+    // behaviour (a double jump, a health bar) silently stopped on that level.
+    if (!entry.moduleIndex && skip?.has(String(entry.number))) continue;
     if (startEntry(vm, entry, { activator })) started++;
   }
   return started;

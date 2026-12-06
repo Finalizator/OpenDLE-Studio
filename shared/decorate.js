@@ -104,6 +104,22 @@ function unquote(token) {
 }
 
 /** Reads a value list such as `"A:B", 4` or `16` up to the end of the line. */
+/**
+ * Writes one `Default` entry, keeping a *list* property written more than once.
+ *
+ * GZDoom allows several `DropItem` lines — the Iron Lich drops blaster ammo *and* an artifact — and
+ * a plain `properties[key] = value` kept only the last one, so the other item could never drop. A
+ * scalar written twice still keeps the last value, which is what ZDoom does.
+ */
+export function assignProperty(properties, key, value) {
+  if (!Object.hasOwn(properties, key)) { properties[key] = value; return; }
+  const existing = properties[key];
+  if (Array.isArray(value) && Array.isArray(existing)) {
+    if (Array.isArray(existing[0])) existing.push(value);
+    else properties[key] = [existing, value];
+  } else properties[key] = value;
+}
+
 function readValues(line, start) {
   const values = [];
   for (let index = start; index < line.length; index++) {
@@ -473,7 +489,7 @@ function parseActorBody(lines, start, head, sourceName) {
       keyword === 'action' || keyword === 'native' || keyword === 'transient' || keyword === 'deprecated') {
       // ZScript decorations/clauses on properties; the following line carries the value.
       const rest = readValues(line, 1);
-      if (rest.length >= 2) properties[rest[0]] = rest.length === 2 ? rest[1] : rest.slice(1);
+      if (rest.length >= 2) assignProperty(properties, rest[0], rest.length === 2 ? rest[1] : rest.slice(1));
       continue;
     }
     if (line.some(token => token.kind === 'punct' && token.value === '{')) {
@@ -493,7 +509,7 @@ function parseActorBody(lines, start, head, sourceName) {
     if (scalar !== null) {
       const number = numeric(scalar);
       properties[key] = number !== null && /^-?[0-9]/.test(String(scalar)) ? number : scalar;
-    } else properties[key] = values;
+    } else assignProperty(properties, key, values);
     } while (false);
     if (close > 0) return { properties, flags, stateBlocks, index };
   }

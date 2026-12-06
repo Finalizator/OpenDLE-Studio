@@ -2570,6 +2570,11 @@ function spawnLiveActor(project, state, actorName, position) {
   entity.floating = actorFlag(actor, 'FLOAT', entity);
   actorStateOf(entity).reactionTime = state.settings?.difficulty === 5 ? 0 : actor.reactionTime ?? 8;
   state.entities.push(entity);
+  // The body the same class placed in the map would have. Doom's `P_SpawnMobj` gives every thing a
+  // blockmap slot, and without this a Lost Soul spat by a Pain Elemental was something the player
+  // walked through — and, because `physicsEntityIds` still lists a solid actor, a save taken while
+  // it was alive failed to load with "body IDs do not match level".
+  state.physics?.add?.(entity.id);
   return entity;
 }
 
@@ -2832,7 +2837,17 @@ export function saySound(state, name, entity, volume = 127) {
 function spawnItemAt(project, state, owner, actor, position, velocity = {}) {
   if (actor.flags?.COUNTKILL === true || actor.name.toLowerCase() === 'lostsoul') {
     const entity = spawnProjectileEntity(project, state, owner, actor);
-    if (entity && state.entities.includes(entity)) Object.assign(entity, { x: position.x, y: position.y });
+    if (entity && state.entities.includes(entity)) {
+      // The offsets and the launch speed the call asked for. Only x/y used to be copied, so
+      // `A_SpawnItemEx(..., 0, 0, 64, 0, 0, 8)` put the summoned monster at its summoner's feet
+      // with no upward speed, while the same call for an effect did both.
+      entity.x = position.x; entity.y = position.y;
+      if (Number.isFinite(position.z)) entity.z = position.z;
+      // GZDoom's velocity arguments are per tic; the runtime keeps map units per second.
+      if (Number.isFinite(velocity.vx) && velocity.vx) entity.vx = velocity.vx * TIC_RATE;
+      if (Number.isFinite(velocity.vy) && velocity.vy) entity.vy = velocity.vy * TIC_RATE;
+      if (Number.isFinite(velocity.vz) && velocity.vz) entity.vz = velocity.vz * TIC_RATE;
+    }
     return;
   }
   spawnEffect(project, state, actor.name, { ...position, ...velocity });
@@ -2847,7 +2862,11 @@ function spawnProjectileEntity(project, state, owner, actor) {
     x: owner.x, y: owner.y, z: floorAt(state, owner), angle: angle * 180 / Math.PI,
     health: actor.health || 20, elevation: 0, spawnedFrom: owner.id,
   };
-  if ((actor.flags?.COUNTKILL) === true || actor.name.toLowerCase() === 'lostsoul') state.entities.push(entity);
+  if ((actor.flags?.COUNTKILL) === true || actor.name.toLowerCase() === 'lostsoul') {
+    state.entities.push(entity);
+    // A full actor blocks like the class does; see `spawnLiveActor`.
+    state.physics?.add?.(entity.id);
+  }
   return entity;
 }
 

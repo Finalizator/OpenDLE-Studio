@@ -161,10 +161,7 @@ export function createHUDEditor(host, { project: getProject, edit, script, error
     layout.append(list, workspace, properties); host.append(layout);
     view = createHUDView(stage, current, { editor: true, select: safe(beginMove), error });
     view.update(state, { selectedId, screen: previewHudScreen });
-    for (const [id, { node: element }] of view.nodes) if (id === selectedId) {
-      const handle = node('span', null, 'hud-resize'); handle.setAttribute('aria-label', 'Resize HUD element');
-      handle.addEventListener('pointerdown', event => { event.stopPropagation(); startDrag(id, event, true); }); element.append(handle);
-    }
+    placeResizeHandle();
     renderProperties();
     animationPanel = node('div', null, 'hud-animation-panel'); host.append(animationPanel); renderAnimations();
     const fontPanel = node('details', null, 'hud-font-panel'); fontPanel.append(node('summary', `Fonts (${current.hud.fonts.length})`));
@@ -174,8 +171,26 @@ export function createHUDEditor(host, { project: getProject, edit, script, error
     }
     host.append(fontPanel);
   }
+  // The resize corner belongs to whichever element is selected, so it moves with the selection.
+  // Building it only in `render()` left it on the previously selected element: clicking a second
+  // element on the canvas resized the first one.
+  let resizeHandle = null;
+  function placeResizeHandle() {
+    if (resizeHandle) { resizeHandle.remove(); resizeHandle = null; }
+    const target = view?.nodes?.get(selectedId);
+    if (!target) return;
+    const handle = node('span', null, 'hud-resize');
+    handle.setAttribute('aria-label', 'Resize HUD element');
+    handle.addEventListener('pointerdown', event => { event.stopPropagation(); startDrag(selectedId, event, true); });
+    target.node.append(handle);
+    resizeHandle = handle;
+  }
   function beginMove(id, event) {
-    if (selectedId !== id) { selectedId = id; renderProperties(); view.update(state, { selectedId, screen: previewHudScreen }); }
+    if (selectedId !== id) {
+      selectedId = id; renderProperties();
+      view.update(state, { selectedId, screen: previewHudScreen });
+      placeResizeHandle();
+    }
     startDrag(id, event, false);
   }
   function startDrag(id, event, resize) {
@@ -205,10 +220,19 @@ export function createHUDEditor(host, { project: getProject, edit, script, error
   }));
   host.addEventListener('pointerup', safe(event => {
     if (!drag || drag.pointerId !== event.pointerId) return;
-    const finished = drag, element = structuredClone(state.hudState.elements.get(drag.id)); drag = null;
+    const finished = drag, dragged = state.hudState.elements.get(drag.id); drag = null;
     if (stage.hasPointerCapture(event.pointerId)) stage.releasePointerCapture(event.pointerId);
-    if (JSON.stringify(element) === JSON.stringify(finished.element)) { render(); return; }
-    try { update(hud => Object.assign(hud.elements.find(item => item.id === finished.id), element), finished.resize ? 'HUD element resized' : 'HUD element moved'); }
+    // Only the fields a drag can change are compared and committed. The runtime element is a copy
+    // the rules have already written to — a menu row's `visible`, a cursor's `x` — so comparing the
+    // whole object and writing it back made a plain click a project edit that froze the rule's value
+    // as the authored one.
+    const patch = finished.resize
+      ? { width: dragged.width, height: dragged.height } : { x: dragged.x, y: dragged.y };
+    const moved = finished.resize
+      ? patch.width !== finished.element.width || patch.height !== finished.element.height
+      : patch.x !== finished.element.x || patch.y !== finished.element.y;
+    if (!moved) { render(); return; }
+    try { update(hud => Object.assign(hud.elements.find(item => item.id === finished.id), patch), finished.resize ? 'HUD element resized' : 'HUD element moved'); }
     catch (failure) { render(); throw failure; }
   }));
   host.addEventListener('pointercancel', () => { if (drag) { drag = null; render(); } });

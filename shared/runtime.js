@@ -2701,11 +2701,13 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
               break;
             case 'sectorDamage':
               // The action says "damage every sector with this tag"; with flags 0 the host did
-              // nothing at all, because it damages players only with bit 1 and monsters only
-              // with bit 2. ACS `SectorDamage` passes the flags it was given, and this rule has
-              // no flags field, so it means everyone in the sector.
+              // nothing at all, because it damages players only with bit 1 and monsters only with
+              // bit 2. ACS `SectorDamage` passes the flags it was given — a decompiled script that
+              // spared the player is a different rule from one that hurts everyone — so the flags
+              // travel with the action and both are only the default for an action that has none.
               hostFor(action).sectorDamage(Number(action.tag) || 0, Number(action.amount) || 0,
-                String(action.kind ?? ''), String(action.protection ?? ''), 1 | 2);
+                String(action.kind ?? ''), String(action.protection ?? ''),
+                Number.isFinite(Number(action.flags)) ? Number(action.flags) : 1 | 2);
               break;
             case 'setSectorFlat': {
               hostFor(action).changeFlat(Number(action.tag) || 0, String(action.flat ?? ''), action.surface === 'ceiling');

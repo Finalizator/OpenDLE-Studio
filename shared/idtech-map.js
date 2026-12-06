@@ -181,8 +181,15 @@ function readFace(io) {
     const trailing = [];
     while (io.peek()?.type === 'number' && trailing.length < 3) trailing.push(io.number());
     const [rotation = 0, scaleX = 1, scaleY = 1] = trailing;
+    // The two bracket groups *are* the projection — `s = dot(p, u) + uoff` in texels, the same
+    // numbers Half-Life's texinfo carries — and the trailing rotation/scale are a lossy summary of
+    // them (`0 1 1` in practice). Keeping only the summary meant a rotated Valve face was drawn
+    // unrotated and mirrored; the basis is what `brushFaceUv` honours, so it is built here in the
+    // units that function works in (one repeat per 64 units, the engine's brush texture size).
+    const u = basisAxis(axes.u), v = basisAxis(axes.v);
     return {
       points, texture, axes,
+      ...(u && v ? { uvBasis: { u, v } } : {}),
       offsetX: axes.u?.[3] ?? 0, offsetY: axes.v?.[3] ?? 0,
       rotation: rotation || 0, scaleX: scaleX || 1, scaleY: scaleY || 1,
     };
@@ -190,8 +197,20 @@ function readFace(io) {
   const numbers = [];
   while (io.peek()?.type === 'number') numbers.push(io.number());
   const [offsetX = 0, offsetY = 0, rotation = 0, scaleX = 1, scaleY = 1] = numbers;
-  return { points, texture, offsetX, offsetY, rotation: rotation || 0, scaleX: scaleX || 1, scaleY: scaleY || 1 };
+  // The five numbers are Quake's texdef, measured in the frame `TextureAxisFromPlane` builds from
+  // the face's own normal. That frame is not the one the editor's brush UVs use (a floor's `s`
+  // runs along +X and its `t` along -Y in Quake, not along +Y and -X), so the texdef is carried
+  // forward and turned into a basis once the face's outward normal is known.
+  return { points, texture, numbers, offsetX, offsetY, rotation: rotation || 0, scaleX: scaleX || 1, scaleY: scaleY || 1 };
 }
+
+/** Texels per texture repeat: the brush UV space `shared/uv.js` works in. */
+const TEXELS_PER_REPEAT = 64;
+/** A texel-space axis as a repeat-space one, offsets included. */
+const basisAxis = value => (Array.isArray(value) && value.length >= 3 && value.every(Number.isFinite)
+  ? [value[0] / TEXELS_PER_REPEAT, value[1] / TEXELS_PER_REPEAT, value[2] / TEXELS_PER_REPEAT,
+    (value[3] ?? 0) / TEXELS_PER_REPEAT]
+  : null);
 
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -314,7 +333,9 @@ export function parseIdTechMap(text, { name = 'map' } = {}) {
       brushCount++;
       for (const face of brush.faces) {
         faceCount++;
-        formats.add(face.uvBasis ? 'primitive' : face.axes ? 'valve' : 'standard');
+        // A Valve face now carries a basis too (its bracket axes are the projection), so the
+        // dialect is named by the axes it was written with rather than by the basis it ended up with.
+        formats.add(face.axes ? 'valve' : face.uvBasis ? 'primitive' : 'standard');
       }
     }
   }
@@ -349,21 +370,17 @@ const toNumber = (value, fallback = 0) => {
  * A colour key from a Quake map: `_color` is `"r g b"` in 0-1 floats, `color` in 0-255.
  * Anything unreadable falls back to white, which is what the engine's own default is.
  */
+/** `"1 0.5 0"` as `#rrggbb`, or null when the text is not three numbers. */
+function colourTriple(text) {
+  if (typeof text !== 'string') return null;
+  const parts = text.trim().split(/\s+/).map(Number);
+  if (parts.length !== 3 || !parts.every(Number.isFinite)) return null;
+  const scaled = parts.every(value => value <= 1 && value >= 0) ? parts.map(value => value * 255) : parts;
+  return `#${scaled.map(value => Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, '0')).join('')}`;
+}
+
 function quakeColor(properties) {
-  const hex = (r, g, b) => `#${[r, g, b].map(value =>
-    Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, '0')).join('')}`;
-  if (typeof properties._color === 'string') {
-    const parts = properties._color.trim().split(/\s+/).map(Number);
-    if (parts.length === 3 && parts.every(Number.isFinite)) {
-      const scaled = parts.every(value => value <= 1 && value >= 0) ? parts.map(value => value * 255) : parts;
-      return hex(...scaled);
-    }
-  }
-  if (typeof properties.color === 'string') {
-    const parts = properties.color.trim().split(/\s+/).map(Number);
-    if (parts.length === 3 && parts.every(Number.isFinite)) return hex(...parts);
-  }
-  return '#ffffff';
+  return colourTriple(properties._color) || colourTriple(properties.color) || '#ffffff';
 }
 
 /** `"0 0 32"` → `[0, 0, 32]`. */
@@ -408,9 +425,60 @@ export function paraxialFromBasis(basis, normal) {
  */
 function materialiseUv(faces) {
   return faces.map(face => {
+    const normal = facePlane(face).normal;
+    if (face.texdef) {
+      // The basis is kept: a texdef's frame is a *reflection* of the engine's, which rotation and
+      // positive scales cannot express, so the paraxial numbers are only the inspector's summary.
+      const { texdef, ...rest } = face;
+      const basis = quakeTexdefBasis(texdef, normal);
+      return { ...rest, uvBasis: basis, ...paraxialFromBasis(basis, normal) };
+    }
     if (!face.uvBasis) return face;
-    return { ...face, ...paraxialFromBasis(face.uvBasis, facePlane(face).normal) };
+    return { ...face, ...paraxialFromBasis(face.uvBasis, normal) };
   });
+}
+
+/**
+ * Quake's six texture base axes (`WinQuake/gl_model.c` `baseaxis`), each with its `u` and `v`.
+ *
+ * `TextureAxisFromPlane` takes the first axis whose dot with the face normal is the largest, so a
+ * floor maps `s` along +X and `t` along -Y, and a wall facing +X maps `s` along +Y and `t` along -Z.
+ */
+const QUAKE_BASE_AXES = Object.freeze([
+  Object.freeze([[0, 0, 1], [1, 0, 0], [0, -1, 0]]),
+  Object.freeze([[0, 0, -1], [1, 0, 0], [0, -1, 0]]),
+  Object.freeze([[1, 0, 0], [0, 1, 0], [0, 0, -1]]),
+  Object.freeze([[-1, 0, 0], [0, 1, 0], [0, 0, -1]]),
+  Object.freeze([[0, 1, 0], [1, 0, 0], [0, 0, -1]]),
+  Object.freeze([[0, -1, 0], [1, 0, 0], [0, 0, -1]]),
+]);
+
+/**
+ * The texture basis a Quake texdef describes, in the repeat-space units `brushFaceUv` works in.
+ *
+ * `offset x y rotation scaleX scaleY` is applied in `TextureAxisFromPlane`'s frame: the axis pair
+ * for the face's normal, turned by the rotation, divided by the scales, and shifted in texels.
+ * Expressing it as a basis keeps the projection exact — the paraxial numbers cannot carry the
+ * 90-degree-rotated, mirrored frame the engine's brush UVs use.
+ */
+export function quakeTexdefBasis(texdef, normal) {
+  const [offsetX = 0, offsetY = 0, rotation = 0, scaleX = 1, scaleY = 1] = texdef || [];
+  let best = 0, chosen = 0;
+  for (let index = 0; index < QUAKE_BASE_AXES.length; index++) {
+    const value = dot(normal, QUAKE_BASE_AXES[index][0]);
+    if (value > best) { best = value; chosen = index; }
+  }
+  const [, baseU, baseV] = QUAKE_BASE_AXES[chosen];
+  const radians = (Number(rotation) || 0) * Math.PI / 180;
+  const cos = Math.cos(radians), sin = Math.sin(radians);
+  const turn = (from, other) => [0, 1, 2].map(index => cos * from[index] - sin * other[index]);
+  const turnBack = (from, other) => [0, 1, 2].map(index => sin * from[index] + cos * other[index]);
+  const u = turn(baseU, baseV), v = turnBack(baseU, baseV);
+  const scaleU = Number(scaleX) || 1, scaleV = Number(scaleY) || 1;
+  return {
+    u: [...u.map(value => value / (BRUSH_TEXTURE_SIZE * scaleU)), (Number(offsetX) || 0) / BRUSH_TEXTURE_SIZE],
+    v: [...v.map(value => value / (BRUSH_TEXTURE_SIZE * scaleV)), (Number(offsetY) || 0) / BRUSH_TEXTURE_SIZE],
+  };
 }
 
 /**
@@ -444,6 +512,7 @@ function convertBrush(brush, index, warnings, fileName, textures) {
       rotation: face.rotation || 0,
       ...(face.axes ? { axes: face.axes } : {}),
       ...(face.uvBasis ? { uvBasis: face.uvBasis } : {}),
+      ...(face.numbers ? { texdef: face.numbers } : {}),
       ...(face.surface ? { surface: face.surface } : {}),
     });
   }
@@ -461,7 +530,7 @@ function convertBrush(brush, index, warnings, fileName, textures) {
     if (brushVertices(flipped).length >= 4) { candidate.faces = flipped.faces; vertices = brushVertices(candidate); }
   }
   if (vertices.length < 4) return { error: 'its faces do not enclose a volume' };
-  if (candidate.faces.some(face => face.uvBasis)) candidate.faces = materialiseUv(candidate.faces);
+  if (candidate.faces.some(face => face.uvBasis || face.texdef)) candidate.faces = materialiseUv(candidate.faces);
   candidate.bounds = brushBounds(candidate);
   return { brush: candidate };
 }
@@ -514,10 +583,13 @@ export function idTechContent(parsed, { offset = [0, 0, 0], keepPlayer = true, t
     if (position.z) entity_.elevation = Math.round(position.z * 100) / 100;
     if (type === 'light') {
       // Quake's `light` is a brightness in its own units (300 is a room light); ours is 0-10, so it
-      // is scaled rather than copied. `light_radius`/`_color` are kept in mapProperties as well.
+      // is scaled rather than copied. Quake *3* spells the same key as a colour instead
+      // (`light "1 0.5 0"`), which parseFloat read as 1 — every Q3 light imported white at 1/300
+      // of a lamp's brightness. `light_radius`/`_color` are kept in mapProperties as well.
+      const triple = colourTriple(entity.properties.light);
       entity_.light = {
-        color: quakeColor(entity.properties),
-        intensity: Math.max(0, Math.min(10, toNumber(entity.properties.light, 300) / 300)),
+        color: triple || quakeColor(entity.properties),
+        intensity: triple ? 1 : Math.max(0, Math.min(10, toNumber(entity.properties.light, 300) / 300)),
         radius: Math.max(1, Math.min(8192, toNumber(entity.properties.light_radius ?? entity.properties._radius, 300))),
       };
     }

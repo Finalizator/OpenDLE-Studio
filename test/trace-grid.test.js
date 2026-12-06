@@ -59,7 +59,8 @@ function referenceDistance(state, origin, direction, range, movement = false) {
   if (Math.abs(direction.z || 0) > 1e-9) for (const sector of state.sectors) {
     let distance = (sector.floorHeight - origin.z) / direction.z;
     if (distance > 1e-5 && distance < nearest && containsPoint(sector.rings, origin.x + direction.x * distance, origin.y + direction.y * distance)) nearest = distance;
-    if (sector.sky) continue;
+    // A sky ceiling is not skipped: GZDoom's trace tests the ceiling plane without asking what is
+    // drawn on it, which is the rule `geometryDistance`'s own comment states.
     distance = (sector.ceilingHeight - origin.z) / direction.z;
     if (distance > 1e-5 && distance < nearest && containsPoint(sector.rings, origin.x + direction.x * distance, origin.y + direction.y * distance)) nearest = distance;
   }

@@ -105,6 +105,8 @@ function emitter() {
     code,
     at,
     byte: value => { code.push(value & 0xff); return api; },
+    // The two-byte operand `CALLFUNC` reads its builtin index from in a little-endian module.
+    short: value => { code.push(value & 0xff, (value >> 8) & 0xff); return api; },
     word: value => { code.push(...wordBytes(value)); return api; },
     ins: (name, ...operands) => {
       // ACC encodes opcodes >= 240 as an escape byte plus the offset, exactly as
@@ -1489,24 +1491,28 @@ test('an if/else becomes two steps, one for each branch', () => {
   assert.equal(other.actions[0].special, 6);
 });
 
-test('CallFunc runs the function it names instead of stopping the script', () => {
-  // `CallFunc` is a call by index into the module's function table — the same table `Call`
-  // uses, with library imports followed. It used to be "not implemented", so a script that
-  // reached one ended there and everything after it never happened.
+test('CallFunc calls an engine builtin: its own operand width, and the answer on the stack', () => {
+  // `CallFunc` is GZDoom's `PCD_CALLFUNC`: a byte of argument count and a *short* index into the
+  // engine's builtin table (`ACSF_Sqrt` and friends), not a module function — that is `Call`. It
+  // used to be decoded as one byte and resolved against the module's functions, which both left
+  // the instruction stream two bytes out of step and failed the call, so a shipped map's music
+  // fade and its level exit never ran.
   const asm = emitter();
-  asm.push(0).ins('CALLFUNC').byte(0).ins('ASSIGNMAPVAR').byte(1).ins('TERMINATE');
-  const functionAt = asm.at();
-  asm.push(7).ins('ASSIGNMAPVAR').byte(0).push(42).ins('RETURNVAL');
+  // 4.0 fixed, then Sqrt(4.0) == 2.0 fixed.
+  asm.push(262144).ins('CALLFUNC').byte(1).short(48).ins('ASSIGNMAPVAR').byte(0)
+    // An index this engine does not implement answers zero and is recorded, and the stream is
+    // still in step: the next instruction runs.
+    .push(0).ins('CALLFUNC').byte(0).short(200).ins('ASSIGNMAPVAR').byte(1)
+    .ins('TERMINATE');
   const described = describeMapScripts(behavior({ code: asm.code,
-    scripts: [{ number: 1, type: 1, args: 0, address: 8 }],
-    functions: [{ args: 0, locals: 0, returns: true, address: functionAt }] }));
+    scripts: [{ number: 1, type: 1, args: 0, address: 8 }] }));
   const project = room(0, [], { withScripts: described.mapScripts });
   const state = createRuntime(project);
   stepRuntime(project, state, 1 / 35, new Set());
-  assert.equal(state.scripts.vm.mapVars[0][0], 7, 'the function ran');
-  assert.equal(state.scripts.vm.mapVars[0][1], 42, 'and its return value reached the caller');
+  assert.equal(state.scripts.vm.mapVars[0][0], 131072, 'the fixed square root of 4.0 is 2.0');
+  assert.equal(state.scripts.vm.mapVars[0][1], 0, 'an unimplemented builtin answers zero');
+  assert.deepEqual([...state.scripts.vm.unsupported], ['ACSF 200']);
   assert.equal(state.scripts.vm.active.length, 0, 'and the script carried on to its end');
-  assert.equal([...state.scripts.vm.unsupported].includes('CALLFUNC'), false, 'nothing was reported missing');
 });
 
 test('a script writing and reading one of its arrays becomes an action and an expression', () => {

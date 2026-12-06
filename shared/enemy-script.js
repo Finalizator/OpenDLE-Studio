@@ -109,6 +109,12 @@ export function propScriptRules(project, { sheetId, groupId, id = uniqueId(proje
     if (actor?.flags?.SHOOTABLE !== true) continue;
     const functions = deathFunctions(actor);
     if (!functions.includes('A_Explode')) continue;
+    // The numbers the class authored, not a barrel's defaults: a prop that explodes for 10 over
+    // 128 units (`A_Explode(10, 128)`) exploded for 128/128, because the translation wrote the
+    // literal that only A_Explode's own defaults happen to use and `PROP_FUNCTIONS` stops the state
+    // from doing it again. The projectile translation already reads its arguments.
+    const blast = deathActions(actor).find(action => action.name === 'A_Explode');
+    const damage = numArgument(blast, 0, 128), radius = numArgument(blast, 1, 128);
     const suffix = String(actor.name).toLowerCase().replace(/[^a-z0-9]+/g, '_');
     const base = { sheetId, groupId, enabled: true, once: false, forEachType: 'enemy',
       propActor: actor.name,
@@ -120,7 +126,7 @@ export function propScriptRules(project, { sheetId, groupId, id = uniqueId(proje
       conditions: [{ type: 'entityActorName', entityId: '$self', actor: actor.name },
         { type: 'timerReady', timer: `prop_${suffix}_blast` }],
       actions: [{ type: 'startTimer', timer: `prop_${suffix}_blast`, seconds: 3600 },
-        { type: 'explodeArea', entityId: '$self', damage: 128, radius: 128 }] });
+        { type: 'explodeArea', entityId: '$self', damage, radius }] });
     if (functions.some(name => name === 'A_NoBlocking' || name === 'A_Noblocking')) {
       events.push({ id: id(`prop_${suffix}_passable`), name: `${actor.name}: stops blocking`,
         ...base, condition: { type: 'actorState', entityId: '$self', state: 'Death' },
@@ -132,6 +138,29 @@ export function propScriptRules(project, { sheetId, groupId, id = uniqueId(proje
 }
 
 /** The function names a Death state calls, up to the marker that ends it. */
+/** Every action the Death state calls, in order, so a translated rule can read their arguments. */
+function deathActions(actor) {
+  const frames = actor?.states?.frames || [];
+  const start = labelIndex(actor, 'Death');
+  if (start === null) return [];
+  const actions = [];
+  for (let index = start; index < frames.length; index++) {
+    const frame = frames[index];
+    if (frame.kind !== 'frame') {
+      if (frame.kind === 'goto' || frame.kind === 'loop' || frame.kind === 'stop' || frame.kind === null) break;
+      continue;
+    }
+    actions.push(...(frame.actions || []));
+  }
+  return actions;
+}
+
+/** One numeric argument of a state action, or Doom's default when the class left it out. */
+function numArgument(action, index, fallback) {
+  const value = Number(action?.args?.[index]);
+  return Number.isFinite(value) ? value : fallback;
+}
+
 function deathFunctions(actor) {
   const frames = actor?.states?.frames || [];
   const start = labelIndex(actor, 'Death');
