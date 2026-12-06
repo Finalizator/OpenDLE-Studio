@@ -941,9 +941,16 @@ async function withProjectOperation(operation) {
   try { projectOperationPending = operation(); return await projectOperationPending; }
   finally { projectOperationPending = null; projectOperationBusy = false; $('save').disabled = false; }
 }
-/** How many steps an edit may keep: a campaign edit deep-copies the game, so it keeps few. */
+/**
+ * How many steps an edit may keep.
+ *
+ * A campaign edit deep-copies the game, so it keeps few — but only when there *is* a game to copy:
+ * `cloneProjectForEdit(..., { deepGame: true })` copies nothing extra for a project without one, so
+ * a single-map project's scene editor was cut to six steps while its layout kept forty.
+ */
 function editHistoryLimit(candidate, deepGame) {
-  return deepGame ? Math.min(UNDO_DEEP_GAME_STEPS, undoDepthFor(candidate)) : undoDepthFor(candidate);
+  return deepGame && candidate?.game
+    ? Math.min(UNDO_DEEP_GAME_STEPS, undoDepthFor(candidate)) : undoDepthFor(candidate);
 }
 /**
  * Dragging geometry must be live: the scene editor applies the move on every
@@ -1724,10 +1731,16 @@ function renderEntities() {
       tile.addEventListener('dblclick', () => openScript(entity.id));
       return tile;
     };
+    const query = $('project-search').value.trim().toLowerCase();
+    const matches = entity => !query || `${entity.name} ${entity.type} ${entity.id}`.toLowerCase().includes(query);
     const grouped = new Set();
     for (const group of entityGroups(project)) {
       const members = membersOf(project, group.id);
       if (!members.length) continue;
+      // A search narrows the group list too: a group is drawn when its own name matches or when it
+      // holds a matching object, and it draws only the members that do.
+      const shown = query && !`${group.name}`.toLowerCase().includes(query) ? members.filter(matches) : members;
+      if (query && !shown.length && !`${group.name}`.toLowerCase().includes(query)) continue;
       for (const member of members) grouped.add(member.id);
       // The header selects the whole group, which is what makes a group one thing to grab.
       const header = button('', event => {
@@ -1737,6 +1750,10 @@ function renderEntities() {
         }
         selection = { kind: 'entity', id: members[0].id };
         multiSelection = members.map(entity => entity.id);
+        // The kind is part of the set: `syncMultiSelection` drops the selection when the primary's
+        // kind differs from it, so selecting a group after a sector or path (or on a fresh project,
+        // where it is null) collapsed the group to its first member and Delete removed only that.
+        multiSelectionKind = 'entity';
         lastPrimarySelection = selection.id;
         showTab('map');
         renderInspector();
@@ -1750,7 +1767,7 @@ function renderEntities() {
       header.title = `${group.name}: click to select ${group.kind === 'scene' ? 'the scene instance' : 'the group'}, double-click to rename`;
       header.addEventListener('dblclick', event => { event.preventDefault(); renameGroupInline(group.id); });
       $('entities').append(header);
-      for (const member of group.kind === 'scene' ? [] : members) {
+      for (const member of group.kind === 'scene' ? [] : shown) {
         const tile = tileFor(member);
         tile.classList.add('grouped');
         $('entities').append(tile);
@@ -2733,9 +2750,11 @@ function duplicateSelectedBrush() {
   const targets = ids.length ? ids : [selection.id];
   const copies = [];
   try {
+    // The message names what was selected: it used to read `copies.length` in the argument list,
+    // before the callback had duplicated anything, so five brushes said "Brush duplicated".
     edit(next => {
       for (const id of targets) copies.push(duplicateBrush(next, id, { x: grid, y: grid, z: 0 }));
-    }, copies.length > 1 ? `${copies.length} brushes duplicated` : 'Brush duplicated');
+    }, targets.length > 1 ? `${targets.length} brushes duplicated` : 'Brush duplicated');
   } catch (error) { status(error.message, true); return; }
   if (!copies.length) return;
   selection = { kind: 'brush', id: copies[copies.length - 1].id };
@@ -4890,7 +4909,10 @@ function modelPreview(asset) {
   return asset.preview || modelPreviews.get(asset.id) || null;
 }
 function assetsSignature() {
-  return `${$('asset-filter').value}\0${$('asset-search').value}\0${assetListSignature()}\0${JSON.stringify(project.spriteClips || [])}`;
+  // The Scenes filter draws tiles from `project.scenes`, so a scene added, renamed, deleted or
+  // undone has to change the signature or the list keeps a tile for a scene that is not there.
+  return `${$('asset-filter').value}\0${$('asset-search').value}\0${assetListSignature()}\0`
+    + `${JSON.stringify(project.spriteClips || [])}\0${JSON.stringify((project.scenes || []).map(scene => [scene.id, scene.name]))}`;
 }
 function renderAssetsIfChanged() {
   // Re-rendering thousands of tiles (with <audio> data URIs) on every geometry
@@ -9924,15 +9946,18 @@ function renameGroupInline(groupId) {
   label.replaceWith(input);
   input.focus(); input.select();
   // Escape cancels, and cancelling has to stick: `renderEntities()` early-returns when nothing
-  // changed, so the field stayed on screen and the name the user had just abandoned was committed
-  // by the first click anywhere else. `finish` detaches the field (and its blur listener) first.
+  // changed, so the field stayed on screen — an editable box holding the abandoned name, and the
+  // group could not be renamed again because `.group-name` was gone. The field is put back to a
+  // label here, whatever happened.
   let settled = false;
   const finish = keep => {
     if (settled) return;
     settled = true;
     input.removeEventListener('blur', onBlur);
-    if (!keep || !input.isConnected) { renderEntities(); return; }
-    const name = input.value.trim();
+    const name = keep && input.isConnected ? input.value.trim() : '';
+    // Put the label back before rendering: the field replaced it, so a render that decides nothing
+    // changed (the usual case for Escape) would leave the input as the group's row for ever.
+    if (input.isConnected) input.replaceWith(label);
     if (name && name !== project.map.entityGroups?.find(group => group.id === groupId)?.name) {
       try { edit(next => { const group = next.map.entityGroups.find(item => item.id === groupId); if (group) group.name = name.slice(0, 100); }, 'Group renamed'); }
       catch (error) { status(error.message, true); }

@@ -1475,11 +1475,18 @@ export async function createPreview(canvas, project, state, { editor = false, on
           if (middle) {
             const bottom = Math.max(floor, backSector.floorHeight), top = Math.min(ceiling, backSector.ceilingHeight);
             const height = assetMap.get(middle).height;
-            const anchor = wall.flags & 16 ? bottom + height : top;
             const slot = side.slots?.mid;
             const rowOffset = slot ? slot.offsetY : (side.offsetY || 0);
-            wallQuad(wall, a, b, Math.max(bottom, anchor - height - rowOffset), Math.min(top, anchor - rowOffset),
-              middle, side, light, anchor, true, flip, 'mid');
+            // GZDoom's `HWWall::DoTexture`: the Y offset moves the *picture*, so the band it is
+            // clipped to is the picture's own span — `texturetop = min(ceilings) + rowoffset`, or
+            // `texturebottom = max(floors) + rowoffset` when `ML_DONTPEGBOTTOM` pegs it at the
+            // bottom — and the v mapping is anchored to the unshifted edge, where `wallQuad`
+            // applies the sidedef's offset once. Shifting the band *and* letting the offset move
+            // the uv inside it displaced the picture by twice the offset.
+            const peg = wall.flags & 16 ? bottom + height : top;
+            const anchor = peg + rowOffset;
+            wallQuad(wall, a, b, Math.max(bottom, anchor - height), Math.min(top, anchor),
+              middle, side, light, peg, true, flip, 'mid');
           }
         }
       }
@@ -1565,7 +1572,8 @@ export async function createPreview(canvas, project, state, { editor = false, on
      */
     function brushShading() {
       const surfaceNormal = attribute('normal', 'vec3');
-      let shade = brushFill;
+      // The visor lifts a brush room too; `brushFill` is the level a hand-drawn face starts from.
+      let shade = brushFill.max(lightBoost);
       const litNormal = viewFacingNormalNode(positionWorld);
       for (const light of lightNodes) shade = shade.add(lightContributionNode(light, positionWorld, litNormal));
       const hemisphere = surfaceNormal.y.mul(.5).add(.5);
@@ -1792,11 +1800,12 @@ export async function createPreview(canvas, project, state, { editor = false, on
       return true;
     }
 
-    function buildSky(environment, assetId = environment.skyAsset) {
+    function buildSky(environment, assetId = environment.skyAsset, { layered = true } = {}) {
       clearSky();
       const skyAsset = assetMap.get(assetId);
       const skybox = normalizeSkybox(environment.skybox);
-      const drawn = skybox && (skybox.layers.some(layer => layer.assetId || layer.faces) || skybox.shape === 'procedural');
+      const drawn = layered && skybox &&
+        (skybox.layers.some(layer => layer.assetId || layer.faces) || skybox.shape === 'procedural');
       if (drawn) {
         // A sky the author built must not fail silently: if the graph cannot be built the level
         // would fall back to no sky at all, and the reason is the one thing worth knowing.
@@ -1898,7 +1907,12 @@ export async function createPreview(canvas, project, state, { editor = false, on
         backgroundScene.userData.skyAssetId = asset.id;
         appliedSky = asset.name.toUpperCase();
         failedSky = null;
-      } else buildSky(project.environment, asset.id);
+      } else {
+        // `ChangeSky` names a picture, not a skybox: on a project whose Skybox tab holds layers the
+        // rebuild kept drawing the layers (so `appliedSky` never became the requested name) and,
+        // because the request stays until it is satisfied, rebuilt the whole sky every frame.
+        buildSky(project.environment, asset.id, { layered: false });
+      }
       canvas.dataset.sky = appliedSky;
       delete canvas.dataset.skyError;
     }
@@ -2986,6 +3000,10 @@ export async function createPreview(canvas, project, state, { editor = false, on
       } else applyRenderSize(null);
       effectTime.value = Number.isFinite(state.time) ? state.time : 0;
       effectEnabled.value = state.shaderEnabled === false ? 0 : 1;
+      // The visor lifts every surface to full brightness, as Doom's does — so it is set before
+      // anything this frame is shaded, not after the sprites have already read it.
+      const wantedBoost = !editor && state.playerStats?.lightamp > 0 ? 1 : 0;
+      if (lightBoost.value !== wantedBoost) lightBoost.value = wantedBoost;
       for (let index = 0; index < shaderUniformEntries.length; index++) {
         const entry = shaderUniformEntries[index];
         const value = state.shaderUniforms instanceof Map ? state.shaderUniforms.get(entry[0]) : state.shaderUniforms?.[entry[0]];
@@ -3522,7 +3540,11 @@ export async function createPreview(canvas, project, state, { editor = false, on
           anchor: Math.round(anchor * 100) / 100, z: entity.z, floor: sector.floorHeight, sector: sector.id,
           elevation: entity.elevation, drawnBottom: Math.round((sprite.position.y - height / 2) * 100) / 100,
         });
-        let red = surfaceBrightness(sector?.light ?? 255, lightMode), green = red, blue = red;
+        // The light-amp visor lifts everything, not just the level's surfaces: Doom draws a
+        // fullbright colormap over the whole view, so a sprite left at the sector's own brightness
+        // was a dark cut-out against walls the visor had already lit.
+        const base = Math.max(surfaceBrightness(sector?.light ?? 255, lightMode), lightBoost.value);
+        let red = base, green = base, blue = base;
         // The same attenuation *and cone* the world shader evaluates: a picture outside the beam
         // is not lit by it, which is the difference between a flashlight and a screen-wide tint.
         for (const light of activeLights) {
@@ -3807,9 +3829,6 @@ export async function createPreview(canvas, project, state, { editor = false, on
       writeDataset('pickupFlash', state.screenFlash
         ? `${state.screenFlash.red},${state.screenFlash.green},${state.screenFlash.blue} ${state.screenFlash.remaining.toFixed(2)}s`
         : 'none');
-      // The visor lifts every surface to full brightness, as Doom's does.
-      const wantedBoost = !editor && state.playerStats?.lightamp > 0 ? 1 : 0;
-      if (lightBoost.value !== wantedBoost) lightBoost.value = wantedBoost;
       renderer.clearDepth(); renderer.render(overlayScene, overlayCamera);
       renderer.setScissorTest(false);
       if (shaderCompileError) throw new Error(`GPU shader compilation failed: ${shaderCompileError}`);

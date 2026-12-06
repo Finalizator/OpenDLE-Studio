@@ -605,6 +605,10 @@ export function skyboxSignature(skybox) {
     item.blend, item.opacity,
     item.coverage?.enabled ? `${item.coverage.azimuth.from},${item.coverage.azimuth.to},${item.coverage.elevation.from},${item.coverage.elevation.to}` : 'sky',
     `${item.uv.offsetU},${item.uv.offsetV},${item.uv.repeatU},${item.uv.repeatV},${item.uv.rotate}`,
+    // A layer's drift is baked into the shader graph as a constant multiplier on the sky clock, not
+    // read as a uniform, so changing it *is* a structural change: without it here the Drift slider
+    // and the `setSkyLayerSpin` action changed nothing until some unrelated edit rebuilt the sky.
+    `drift:${item.spin?.azimuth},${item.spin?.elevation}`,
     animated(item),
   ].join('|');
   return [
