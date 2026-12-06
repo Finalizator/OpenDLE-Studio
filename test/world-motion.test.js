@@ -229,9 +229,10 @@ test('imported Doom sprite frames select all eight camera-relative views includi
   for (let i = 0; i < 8; i++) {
     const angle = -i * Math.PI / 4, view = spriteView(p, s, guard,
       { x: guard.x + Math.cos(angle) * 128, y: guard.y + Math.sin(angle) * 128 });
-    // A viewer on the guard's `-i*45°` side sees rotation `8 - i`: the eight views run the other
-    // way round from rotation 1 (front), as `spritedef_t::GetSpriteFrame` computes them.
-    const rotation = (8 - i) % 8;
+    // A viewer on the guard's `-i*45°` side sees rotation `i + 1`: rotation 1 is the guard looking
+    // head-on and the views step round from it, which is what put every mirrored pair on the side
+    // the monster was walking towards and made it moonwalk when the step ran the other way.
+    const rotation = i;
     assert.deepEqual(view, front.rotations[rotation], `rotation ${rotation + 1}`);
     const asset = p.assets.find(asset => asset.id === view.assetId);
     assert.ok(asset.name.slice(view.flip ? 6 : 4).startsWith(`A${rotation + 1}`));

@@ -67,11 +67,15 @@ test('sector index stays live when a moving sector changes height', () => {
 
 function spriteProject() {
   const rotations = Array.from({ length: 8 }, (_, view) => ({ assetId: `SPR${view}`, flip: view > 4 }));
+  // The walk frames carry their own rotation table: without one `view()` answers the frame asset
+  // untouched, so a comparison "against the linear lookups" tested the clip path twice and never
+  // exercised a single rotation or flip.
+  const reversed = Array.from({ length: 8 }, (_, view) => ({ assetId: `SPR${7 - view}`, flip: view < 4 }));
   return {
     assets: [
       { id: 'GUARD', name: 'GUARDA1', width: 40, height: 56, offsetX: 20, offsetY: 56, rotations },
-      { id: 'WALKA', name: 'WALKA0', width: 40, height: 56, offsetX: 20, offsetY: 56 },
-      { id: 'WALKB', name: 'WALKB0', width: 40, height: 56, offsetX: 20, offsetY: 56 },
+      { id: 'WALKA', name: 'WALKA0', width: 40, height: 56, offsetX: 20, offsetY: 56, rotations },
+      { id: 'WALKB', name: 'WALKB0', width: 40, height: 56, offsetX: 20, offsetY: 56, rotations: reversed },
       { id: 'SPR0', name: 'SPR00', width: 40, height: 56, offsetX: 20, offsetY: 56 },
       { id: 'SPR1', name: 'SPR10', width: 40, height: 56, offsetX: 20, offsetY: 56 },
     ],
@@ -82,7 +86,7 @@ function spriteProject() {
   };
 }
 
-function referenceView(project, state, entity, viewer) {
+function referenceView(project, state, entity, viewer = state.player) {
   const animation = state.spriteAnimations.get(entity.id);
   const clipId = animation?.clipId || entity.spriteStates?.stand;
   let assetId = entity.spriteAsset;

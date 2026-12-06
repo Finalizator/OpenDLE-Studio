@@ -23,6 +23,7 @@ import { saveRecordIntact } from '../shared/save-game.js';
 import { undoDepthFor } from '../shared/undo-depth.js';
 import { sectionsForPanel } from '../shared/window-sync.js';
 import { advancePathTweens, startPathTween } from '../shared/timesheet.js';
+import { createSpriteIndex } from '../shared/sprite-animation.js';
 import { buildStringTable, parseLanguage, resolveString } from '../shared/language.js';
 import { addSceneObject, newScene, setSceneObjectAsset } from '../shared/scenes.js';
 import { entityRepresentation } from '../shared/entity-visuals.js';
@@ -332,4 +333,40 @@ test('a mirrored rotation view is expressed as a negated width, and the box stil
   assert.equal(mirrored.height, upright.height);
   const box = spriteWorldBox(mirrored.centre, mirrored.drawWidth, mirrored.height);
   assert.ok(Math.abs((box.max[0] - box.min[0]) - 32) < 1e-9, 'the box is the footprint, whichever way the picture faces');
+});
+
+test('the eight sprite views face the way the monster walks, and no other', () => {
+  // Doom stores a mirror *inside* a pair of rotations (`POSSA2A8` is rotation 2 and its mirror for
+  // rotation 8) and draws the eight views from the thing's own facing. With the relative bearing
+  // the wrong way round, the mirrored member landed on the side the thing was already turned
+  // towards: every walking monster crossed its view facing backwards ("moonwalking"), while the
+  // front and back views stayed correct, which is what made it hard to see in the data.
+  const rotations = Array.from({ length: 8 }, (_, view) => ({ assetId: `view${view}`, flip: view > 4 }));
+  const project = { assets: [{ id: 'GUARD', name: 'GUARDA1', width: 40, height: 56, offsetX: 20, offsetY: 56, rotations }],
+    spriteClips: [] };
+  const index = createSpriteIndex(project);
+  const state = { time: 0, player: { x: 0, y: 0 }, spriteAnimations: new Map() };
+  const guard = { id: 'guard', type: 'enemy', x: 200, y: 0, angle: 0, spriteAsset: 'GUARD', spriteStates: {} };
+  const at = degrees => index.view(state, guard, { x: guard.x + Math.cos(degrees * Math.PI / 180) * 100,
+    y: guard.y + Math.sin(degrees * Math.PI / 180) * 100 });
+  // Standing in front of the thing shows it head-on; behind it shows its back. Those two views are
+  // the ones a wrong mirror leaves alone, so they pin the frame of reference.
+  assert.equal(at(0).assetId, 'view0', 'head-on');
+  assert.equal(at(180).assetId, 'view4', 'from behind');
+  // The thing faces +x. A viewer at +y is on its *left*, where the lump's own artwork faces the
+  // viewer's left — the mirrored member of the pair — and a viewer at −y on its right, where the
+  // artwork is drawn as stored.
+  assert.equal(at(90).assetId, 'view6');
+  assert.equal(at(90).flip, true, 'the left side is the mirrored member of the pair');
+  assert.equal(at(270).assetId, 'view2');
+  assert.equal(at(270).flip, false, 'the right side is the stored member');
+  // The index runs in 45-degree steps, so a viewer a degree either side of a boundary is still the
+  // same view and the one past it is the next.
+  assert.equal(at(89).assetId, at(91).assetId);
+  // The step boundaries sit at 22.5° + 45°k, so 112 is the last degree of one view and 113 the
+  // first of the next.
+  assert.equal(at(112).assetId, 'view6');
+  assert.equal(at(113).assetId, 'view5');
+  assert.equal(at(134).assetId, 'view5');
+  assert.equal(at(158).assetId, 'view4');
 });

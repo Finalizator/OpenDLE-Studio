@@ -73,12 +73,17 @@ export function createSpriteIndex(project) {
     const rotations = assetById.get(assetId)?.rotations;
     if (!rotations) { viewResult.assetId = assetId; viewResult.flip = false; return viewResult; }
     const bearing = Math.atan2(viewer.y - entity.y, viewer.x - entity.x) * 180 / Math.PI;
-    // The index counts the other way round: rotation 1 is the sprite facing the viewer, and the
-    // eight views run clockwise from it. GZDoom picks it as `(202.5° - (yaw - viewangle)) / 45°`
-    // (`spritedef_t::GetSpriteFrame`, `- ang + 360 + 45/2*9`), so `yaw - bearing` has to be
-    // *subtracted* — increasing it picked the mirror-image frame, which put every monster's weapon
-    // in the wrong hand.
-    const rotation = ((Math.floor((22.5 - ((entity.angle || 0) - bearing)) / 45) % 8) + 8) % 8;
+    // Rotation 1 is the thing looking head-on, and 2..8 are the thing turned in 45-degree steps
+    // (Doom wiki, "Sprite"; `spritedef_t::GetSpriteFrame`). Doom stores the mirror *inside* a pair
+    // of rotations — `POSSA2A8` is rotation 2 and its mirror for rotation 8 — so which of the two
+    // shares a lump decides which side of the player a picture belongs to, and getting that side
+    // backwards mirrors every profile without touching the front or back views.
+    //
+    // The sign here is the playtest's: with `bearing - yaw` the mirrored members landed on the
+    // side the thing was already turned towards, and every walking monster appeared to moonwalk
+    // (its body facing against its motion). The views are centred on each 45-degree step, so the
+    // index is `(22.5° + yaw - bearing) / 45°`, wrapped into 0..7.
+    const rotation = ((Math.floor((22.5 + ((entity.angle || 0) - bearing)) / 45) % 8) + 8) % 8;
     const sprite = rotations[rotation];
     viewResult.assetId = sprite.assetId;
     viewResult.flip = Boolean(sprite.flip);
