@@ -315,6 +315,7 @@ function suspendAcs(ctx, named, terminate = false) {
  */
 import { PROJECTILE_ACTIONS, projectileActionOwned } from './projectile-script.js';
 import { PROP_FUNCTIONS } from './enemy-script.js';
+import { registerSpawnedEntity } from './level-tally.js';
 
 export const AI_ACTIONS = new Set(['A_Look', 'A_LookEx', 'A_Wander', 'A_Chase', 'A_FastChase', 'A_SmartChase',
   // The other engines' names for the same decisions: a monster whose AI is driven by rules must
@@ -2582,6 +2583,9 @@ function spawnLiveActor(project, state, actorName, position) {
   // walked through — and, because `physicsEntityIds` still lists a solid actor, a save taken while
   // it was alive failed to load with "body IDs do not match level".
   state.physics?.add?.(entity.id);
+  // Doom counts a thing when it is spawned, so an Icon of Sin cube or a Pain Elemental's lost soul
+  // joins the level's totals and can then be counted when it dies.
+  registerSpawnedEntity(state, entity);
   return entity;
 }
 
@@ -2873,6 +2877,7 @@ function spawnProjectileEntity(project, state, owner, actor) {
     state.entities.push(entity);
     // A full actor blocks like the class does; see `spawnLiveActor`.
     state.physics?.add?.(entity.id);
+    registerSpawnedEntity(state, entity);
   }
   return entity;
 }

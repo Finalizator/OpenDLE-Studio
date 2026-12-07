@@ -619,8 +619,15 @@ const STACK_LIMIT = 4096;
 const VARIABLE_SCOPES = { SCRIPT: 'script', MAP: 'map', WORLD: 'world', GLOBAL: 'global' };
 const VARIABLE_KINDS = ['ASSIGN', 'ADD', 'SUB', 'MUL', 'DIV', 'MOD', 'INC', 'DEC', 'AND', 'EOR', 'OR', 'LS', 'RS'];
 
+/**
+ * How many variables each scope has, GZDoom's own limits: a store past the end is a typed-array
+ * write that silently does nothing, so the number is shared with the validator that refuses a rule
+ * naming an index no script can hold.
+ */
+export const VARIABLE_STORE_SIZES = { map: 128, world: 256, global: 64 };
+
 /** Map variables and arrays are module-local, exactly as in GZMod's FBehavior. */
-const moduleMapVars = (vm, index = vm.moduleIndex) => vm.mapVars[index] ||= new Int32Array(128);
+const moduleMapVars = (vm, index = vm.moduleIndex) => vm.mapVars[index] ||= new Int32Array(VARIABLE_STORE_SIZES.map);
 
 function variableFor(vm, script, scope) {
   if (scope === 'script') return { get: index => script.locals[index] | 0, set: (index, value) => { script.locals[index] = value | 0; } };
@@ -1543,8 +1550,8 @@ export function createAcsVm(program, host = {}) {
     host: { ...HOST_DEFAULTS, ...host },
     active: [],
     mapVars: [],
-    worldVars: new Int32Array(256),
-    globalVars: new Int32Array(64),
+    worldVars: new Int32Array(VARIABLE_STORE_SIZES.world),
+    globalVars: new Int32Array(VARIABLE_STORE_SIZES.global),
     mapArrays: [],
     pool: [],
     poolIndex: new Map(),

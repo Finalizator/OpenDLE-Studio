@@ -3,22 +3,8 @@ import { sectorAt } from './sectors.js';
 import { nextGameLevel } from './game-levels.js';
 import { setGameScreen } from './game-settings.js';
 import { playerReachesEntity } from './combat.js';
+import { countsItem, countsKill, secretSector } from './level-tally.js';
 
-// Doom's MF_COUNTITEM set. Stimpacks, medikits, both armours and the backpack are items too:
-// leaving them out made the intermission report 100% with health and armour still on the map.
-const itemTypes = new Set([8, 83, 2011, 2012, 2013, 2014, 2015, 2018, 2019, 2022, 2023, 2024, 2025,
-  2026, 2045]);
-const countsKill = entity => entity.type === 'enemy' && entity.doomType !== 3006;
-const countsItem = entity => entity.type === 'pickup' && (entity.doomType === undefined || itemTypes.has(entity.doomType));
-/**
- * Whether a sector is secret.
- *
- * Doom marks one with sector special 9, and GZDoom translates that to `SECRET_MASK` (`0x0400`,
- * `xlat/doom.txt`: "sector 9 = SECRET_MASK"). A ZDoom/UDMF map writes the bit itself, which the
- * importer keeps verbatim. The bit was tested as 128, which is neither number, so no UDMF level ever
- * counted a secret — the intermission reported 0% however much of the map was explored.
- */
-const secretSector = sector => sector.special === 9 || Boolean((Number(sector.special) || 0) & 0x0400);
 const fields = ['level', 'kills', 'items', 'secrets', 'time', 'next'];
 const variable = field => `intermission_${field}`;
 

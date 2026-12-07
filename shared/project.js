@@ -9,6 +9,7 @@ import { MODEL_FACING_SEMANTICS } from './entity-visuals.js';
 import { INSTANCE_PICKABLE_TYPES, FOR_EACH_TYPES, INSTANCE_PROPERTY_NAMES, INSTANCE_TYPES, compareInstanceProperty } from './instance-properties.js';
 export { CAMERA_DEFAULTS } from './instance-properties.js';
 import { LIGHTING_DEFAULTS, LIGHTING_MODES, LIGHTING_LIMITS } from './lighting.js';
+import { VARIABLE_STORE_SIZES } from './acs.js';
 import { MAX_AUTHORED_LIGHTS } from './dynamic-lights.js';
 import { validateFlashlight } from './flashlight.js';
 import { CAMERA_PROJECTIONS, CAMERA_KEEP_ASPECT, CAMERA_LIMITS } from './camera-settings.js';
@@ -1944,6 +1945,13 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
         // runtime throws "tests zone X, which has none" for one without, and a thrown condition stops
         // the whole game mid-level — while the sheet and validation both said the rule was fine.
         assert(zone.area, `Zone "${zone.name || zone.id}" has no interaction volume`);
+      }
+      if (['setAcsVariable', 'acsVariable'].includes(command.type) && typeof command.index === 'number') {
+        // A store past the end of a typed array is a write that does nothing and a read that answers
+        // zero: a rule naming `map` variable 200 of 128 was silently dead. The sizes are GZDoom's.
+        const limit = VARIABLE_STORE_SIZES[command.scope || 'map'] || VARIABLE_STORE_SIZES.map;
+        assert(command.index < limit,
+          `Event "${event.name || event.id}": ${command.type} names ${command.scope || 'map'} variable ${command.index}, and the ${command.scope || 'map'} store holds ${limit}`);
       }
       if (['setAcsVariable', 'setAcsArray'].includes(command.type)) {
         // Both write into the level's own compiled module, and the runtime throws "the level has no

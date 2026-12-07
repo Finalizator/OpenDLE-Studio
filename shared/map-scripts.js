@@ -25,6 +25,7 @@ import { actorForThing } from './actors.js';
 import { doomThings, DOOM_SPAWN_NUMBERS } from './doom-assets.js';
 import { VANILLA_THINGS } from './dehacked.js';
 import { projectActorIndex, hurtActor } from './actor-runtime.js';
+import { registerSpawnedEntity } from './level-tally.js';
 
 const EDITOR_NUMBERS = new Map(Object.entries(VANILLA_THINGS).map(([number, name]) => [name.toLowerCase(), Number(number)]));
 /** The editor number of a stock class, so a project without actor records can still spawn it. */
@@ -856,6 +857,8 @@ export function createMapScripts(project, state, callbacks = {}) {
     };
     state.entities.push(entity);
     callbacks.initialiseEntities?.([entity]);
+    // A spawned monster or item joins the level's tally, as `P_SpawnMobj` counts it.
+    registerSpawnedEntity(state, entity);
     state.worldRevision++;
     return entity.id ? 1 : 0;
   }
@@ -901,18 +904,32 @@ export function createMapScripts(project, state, callbacks = {}) {
   function getActorValue(tid, kind, activator) {
     const entity = tid ? state.entities.find(candidate => candidate.tid === tid) : activatorEntity(activator);
     if (!entity) return 0;
-    const sector = sectorAt(state.sectors, entity.x, entity.y);
+    // The player's own position is the live one: their entity is only kept in step by the physics
+    // world (`syncEntity`), and a runtime without one — the editor's preview, a headless step, any
+    // project with no collision world — left it at the spawn point. A script then read a position
+    // the player had walked away from, and the sector's light level with it.
+    const live = entity.type === 'player' ? state.player : entity;
+    const x = Number.isFinite(live.x) ? live.x : entity.x, y = Number.isFinite(live.y) ? live.y : entity.y;
+    const sector = sectorAt(state.sectors, x, y);
     switch (kind) {
-      case 'x': return Math.round(entity.x * 65536);
-      case 'y': return Math.round(entity.y * 65536);
+      case 'x': return Math.round(x * 65536);
+      case 'y': return Math.round(y * 65536);
       // The actor's own Z, which is what `SetActorPosition` sets: a script that reads a
       // height and writes it back must not drift by the offset a centre would introduce.
-      case 'z': return Math.round((entity.z ?? floorAt(state, entity)) * 65536);
+      case 'z': return Math.round((Number.isFinite(live.z) ? live.z : floorAt(state, live)) * 65536);
       case 'floorZ': return Math.round((sector?.floorHeight ?? 0) * 65536);
       case 'ceilingZ': return Math.round((sector?.ceilingHeight ?? 0) * 65536);
       // The player's facing lives on `state.player` (radians); its entity keeps the spawn angle.
       case 'angle': return Math.round((entityAngle(entity) / 360) * 65536) & 0xffff;
-      case 'pitch': return 0;
+      // `GetActorPitch` is a fraction of a turn, like `GetActorAngle`, and a mouse-look pitch
+      // likewise lives on `state.player`. It answered a constant zero, so a script that aimed
+      // something along the player's view could not read the half of it that matters.
+      case 'pitch': {
+        // An object's tilt is authored in degrees (`modelTilt`), the player's pitch is in radians.
+        const radians = entity.type === 'player' ? state.player.pitch || 0
+          : (Number(entity.modelTilt?.pitch) || 0) * Math.PI / 180;
+        return Math.round((radians / (Math.PI * 2)) * 65536) & 0xffff;
+      }
       case 'light': return sector?.light ?? 0;
       default: return 0;
     }
@@ -1001,9 +1018,31 @@ export function createMapScripts(project, state, callbacks = {}) {
     return 0;
   }
 
+  /**
+   * A level's number, which is what `GetLevelInfo(LEVELINFO_LEVELNUM)` means.
+   *
+   * GZDoom's `GetDefaultLevelNum` gives `MAPnn` the number `nn` and `ExMy` the number
+   * `(x - 1) * 10 + y` (`g_mapinfo.cpp`), so `E2M1` is 11 and `MAP07` is 7. A MAPINFO `levelnum` the
+   * level declares wins over both once the parser keeps it on the level record. Nothing answered
+   * this at all, so every script asking which map it was on was told 0.
+   */
+  function levelNumber() {
+    const active = project?.game?.active;
+    const level = project?.game?.levels?.find(candidate => candidate.id === active);
+    if (Number.isInteger(level?.levelnum)) return level.levelnum;
+    const doom = /^MAP(\d\d)$/i.exec(active || '');
+    if (doom) return Number(doom[1]);
+    const episode = /^E(\d)M(\d)$/i.exec(active || '');
+    if (episode) return (Number(episode[1]) - 1) * 10 + Number(episode[2]);
+    return 0;
+  }
+
   function levelInfoNumber(kind) {
     const stats = state.levelStatistics;
-    if (kind === 2) return state.levelNumber || 0;
+    // GZDoom's own enum (`src/playsim/p_acs.cpp`, `LEVELINFO_*`): 0 par time, 1 cluster, 2 level
+    // number, 3-8 the counters as total/found pairs, 9 suck time. `SUCK_TIME` sits *last* — the
+    // wiki's list puts it second and is wrong; following it shifted every counter by one.
+    if (kind === 2) return levelNumber();
     if (kind === 3) return stats?.secretSectors?.size ?? 0;
     if (kind === 4) return stats?.secrets?.size ?? 0;
     if (kind === 5) return stats?.pickups?.size ?? 0;
@@ -1079,6 +1118,22 @@ function captureGlobals() {
 
 function restoreGlobals(saved) {
   if (!api.vm || !saved || typeof saved !== 'object') return 0;
+  const int = value => Number.isInteger(value) && value >= -2147483648 && value <= 2147483647;
+  // The carried arrays are `[slot, [[index, value] …]]` pairs, the same shape `capture()` writes for
+  // a save. The store every reader and writer uses is a `Map` of `Map`s (`arrayFor` in acs.js,
+  // `readAcsArray` in acs-state.js call `get`/`set`), and the first version stored a plain `Array`
+  // of the *values* — which discarded every entry on the way in (index/value pairs are not
+  // integers) and then threw "store.set is not a function" the first time a script touched the
+  // array on the next map, stopping the game.
+  const slotMap = values => {
+    if (!Array.isArray(values)) return null;
+    const store = new Map();
+    for (const cell of values) {
+      if (!Array.isArray(cell) || cell.length !== 2 || !int(cell[0]) || !int(cell[1])) continue;
+      store.set(cell[0], cell[1]);
+    }
+    return store;
+  };
   let applied = 0;
   if (Array.isArray(saved.globalVars)) {
     saved.globalVars.forEach((value, index) => {
@@ -1086,9 +1141,11 @@ function restoreGlobals(saved) {
     });
   }
   if (Array.isArray(saved.globalArrays) && api.vm.globalArrays?.set) {
-    for (const [slot, values] of saved.globalArrays) {
-      if (!Array.isArray(values)) continue;
-      api.vm.globalArrays.set(slot, values.filter(value => Number.isInteger(value)));
+    for (const pair of saved.globalArrays) {
+      if (!Array.isArray(pair) || pair.length !== 2) continue;
+      const [slot, values] = pair, store = slotMap(values);
+      if (!store || !int(slot)) continue;
+      api.vm.globalArrays.set(slot, store);
       applied++;
     }
   }
@@ -1106,6 +1163,11 @@ function restoreGlobals(saved) {
       globalVars: Array.from(api.vm.globalVars),
       mapArrays: api.vm.program.modules.map((_, index) => arrays(api.vm.mapArrays[index])),
       worldArrays: arrays(api.vm.worldArrays), globalArrays: arrays(api.vm.globalArrays),
+      // A translated rule's `script`-scope array store (`ACS_STATE`'s `acsScriptArrays`). It lives on
+      // the state rather than the machine because a rule has no script slot to put it in, and the
+      // save lists it as carried by *this* capture — which never carried it, so a rule's counter was
+      // back to zero after every load.
+      ruleArrays: arrays(state.acsScriptArrays),
       pool: api.vm.pool.slice(),
       opened: api.opened,
       active: api.vm.active.map(script => {
@@ -1156,6 +1218,7 @@ function restoreGlobals(saved) {
     check(saved.mapArrays === undefined || Array.isArray(saved.mapArrays) && saved.mapArrays.length <= api.program.modules.length, 'invalid module arrays');
     const mapArrays = api.program.modules.map((_, index) => arrays(saved.mapArrays?.[index]));
     const worldArrays = arrays(saved.worldArrays), globalArrays = arrays(saved.globalArrays);
+    const ruleArrays = arrays(saved.ruleArrays);
     const active = saved.active.map(entry => {
       check(entry && typeof entry === 'object' && int(entry.number), 'invalid script');
       const definition = findEntry(entry);
@@ -1183,6 +1246,7 @@ function restoreGlobals(saved) {
         entry: { ...definition }, moduleIndex, moduleName: api.program.modules[moduleIndex].name,
         locals, stack, calls, scriptArrays: arrays(entry.scriptArrays) };
     });
+    state.acsScriptArrays = ruleArrays;
     Object.assign(api.vm, { mapVars, worldVars, globalVars, mapArrays, worldArrays, globalArrays, active,
       pool: saved.pool.slice(), poolIndex: new Map(saved.pool.map((text, index) => [text, index])), tics, seed });
     api.opened = saved.opened;
@@ -1269,11 +1333,16 @@ export function acsScriptStepRules(program, entry, { sheetId, groupId, id = valu
       conditions, actions,
       comment: `Step ${index + 1} of the level's ${entry.type.toUpperCase()} script ${key}, translated from its bytecode.` });
     guarded.forEach((group, branch) => {
-      const [test, ...rest] = group.conditions;
+      const [test, ...rest] = group.conditions || [];
       events.push({ id: id(`acs_${key}_step${index + 1}_if${branch + 1}`),
         name: `ACS script ${label}${index ? ` (step ${index + 1})` : ''} (condition)`.slice(0, 100),
         sheetId, groupId, enabled: true, once: false, parentId,
-        condition: test, conditions: rest, actions: [...group.actions],
+        // A segment that opens with a guard makes every group a sub-event, and a group *after* the
+        // guard may hold plain statements the script's tail ran unconditionally: it still runs in
+        // order, after the guarded ones, so it needs a condition rather than the `undefined` the
+        // destructure gave it — which made the whole project invalid ("Condition must be an object")
+        // for a script as ordinary as `if (count > 2) { … } count++;`.
+        condition: test || { type: 'always' }, conditions: rest, actions: [...group.actions],
         comment: `The ${entry.type.toUpperCase()} script ${key}'s own test, run in order after the actions above it.` });
     });
     previous = { timer, wait: segment.wait };

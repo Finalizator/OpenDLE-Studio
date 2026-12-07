@@ -108,6 +108,7 @@ import { clipFrame, setSpriteState } from './sprite-animation.js';
 import { createFlashlightState, toggleFlashlight } from './flashlight.js';
 import { gameSettings, changeSetting, setGameScreen } from './game-settings.js';
 import { createLevelStatistics, updateLevelStatistics, recordRemovedEntity, beginIntermission, continueIntermission } from './intermission.js';
+import { registerSpawnedEntity } from './level-tally.js';
 import { emitSignal, signalBatch, hasSignalCondition, SIGNAL_LIMIT } from './signals.js';
 import { normalizeSkybox, applySkyAction, currentSkyFrame, advanceSky } from './skybox.js';
 import {
@@ -2368,6 +2369,8 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
               // The body the authored copy would have had: a spawned crate is solid, a spawned monster
               // blocks the player. Without this one the player walks through everything it makes.
               state.physics?.add?.(spawned.id);
+              // A made monster or item is part of the level's tally, as `P_SpawnMobj` counts it.
+              registerSpawnedEntity(state, spawned);
               // What was just made replaces the pick, so a sub-event can act on it the way GDevelop's
               // "Create object" leaves the new instance picked.
               picks = withPick(picks, spawned.type, new Set([spawned.id]));

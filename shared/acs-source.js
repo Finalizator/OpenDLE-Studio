@@ -641,7 +641,9 @@ const VALUE_BUILTINS = new Set([
   'getactorfloorz', 'getactorceilingz', 'getactorlightlevel', 'getsectorfloorz', 'getsectorceilingz',
   'getsectorlightlevel', 'thingcount', 'thingcountname', 'timer', 'random', 'getcvar', 'sin', 'cos',
   'vectorangle', 'fixedmul', 'fixeddiv', 'playernumber', 'activatortid', 'playercount', 'gametype',
-  'gameskill', 'getscreenwidth', 'getscreenheight', 'setactorposition',
+  'gameskill', 'getscreenwidth', 'getscreenheight', 'setactorposition', 'getlevelinfo',
+  'playerhealth', 'playerarmorpoints', 'singleplayer', 'playeringame', 'tagstring', 'useinventory',
+  'checkactorinventory', 'thingcountsector',
 ]);
 
 const BINARY_OPCODE = {
@@ -751,6 +753,20 @@ const PLAIN = {
   playercount: ['PLAYERCOUNT', 0, 0], gametype: ['GAMETYPE', 0, 0], gameskill: ['GAMESKILL', 0, 0],
   getscreenwidth: ['GETSCREENWIDTH', 0, 0], getscreenheight: ['GETSCREENHEIGHT', 0, 0],
   musicchange: ['MUSICCHANGE', 2, 2],
+  // The ACS spelling of the same call: `SetMusic (str song, int order)` is what a script writes,
+  // and `MusicChange`, the only name the table knew, is not an ACS function.
+  setmusic: ['MUSICCHANGE', 2, 2],
+  // The straight answers GZDoom gives a single-player script. Each one is a name the interpreter
+  // already implements; without it here the call was refused as "not a builtin".
+  playerhealth: ['PLAYERHEALTH', 0, 0], playerarmorpoints: ['PLAYERARMORPOINTS', 0, 0],
+  singleplayer: ['SINGLEPLAYER', 0, 0], playeringame: ['PLAYERINGAME', 1, 1],
+  tagstring: ['TAGSTRING', 1, 1], useinventory: ['USEINVENTORY', 1, 1],
+  checkactorinventory: ['CHECKACTORINVENTORY', 2, 2],
+  thingcountsector: ['THINGCOUNTSECTOR', 3, 3],
+  // GZDoom's `GetLevelInfo(int)`: the interpreter has the opcode and the level answers it, but the
+  // compiler had no name for it, so a script that asked for the map's kill or secret count was
+  // refused as "not a builtin".
+  getlevelinfo: ['GETLEVELINFO', 1, 1],
   thingcount: ['THINGCOUNT', 2, 2], thingcountname: ['THINGCOUNTNAME', 2, 2],
   setfont: ['SETFONT', 1, 1], setstyle: ['SETSTYLE', 1, 1],
   sethudsize: ['SETHUDSIZE', 3, 3],
