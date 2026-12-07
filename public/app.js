@@ -4257,14 +4257,17 @@ function renderEvents() {
   if (currentSheet) {
     $('sheet-title').textContent = `${currentSheet.section === 'engine' ? 'Engine' : 'Game'} / ${currentSheet.name}`;
     $('events-tab').textContent = `${currentSheet.name} events`;
-    $('sheet-description').textContent = 'Editable event rules, not hidden built-in behavior. Engine rules run for the whole game; object rules are local to one object instance or object type. Before-physics rules run first.';
+    $('sheet-description').textContent = currentSheet.scope === 'game'
+      ? 'Editable event rules, not hidden built-in behavior. This sheet is marked to run on every level of the game, so its rules cannot name an object from one map — use $player, $self or another engine handle. Before-physics rules run first.'
+      : 'Editable event rules, not hidden built-in behavior. Engine rules run for the whole game; object rules are local to one object instance or object type. Before-physics rules run first.';
   }
   for (const section of ['engine', 'game']) {
     const tree = $(`${section}-sheets`); tree.replaceChildren();
     for (const sheet of project.eventSheets || []) {
       if (sheet.section !== section) continue;
       const count = project.events.filter(event => event.sheetId === sheet.id).length;
-      const link = button(`${sheet.name} (${count})${sheet.enabled ? '' : ' [disabled]'}`, () => openScript(`$sheet:${sheet.id}`), 'tree-link');
+      const link = button(`${sheet.name} (${count})${sheet.scope === 'game' ? ' [all levels]' : ''}${sheet.enabled ? '' : ' [disabled]'}`,
+        () => openScript(`$sheet:${sheet.id}`), 'tree-link');
       link.classList.toggle('selected', sheet === currentSheet); tree.append(link);
     }
   }
@@ -4275,7 +4278,17 @@ function renderEvents() {
     field(properties, 'Name', input(currentSheet.name, 'text', value => update('name', value)));
     field(properties, 'Section', select(['engine', 'game', 'object'], currentSheet.section, value => update('section', value)));
     field(properties, 'Phase', select(['beforePhysics', 'afterPhysics', 'interface'], currentSheet.phase, value => update('phase', value)));
-    properties.append(checkbox('Sheet enabled', currentSheet.enabled, value => update('enabled', value)),
+    properties.append(checkbox('Sheet enabled', currentSheet.enabled, value => update('enabled', value)));
+    // A sheet is a copy in every level's data, so a rule written on one map only ran there. This
+    // switch keeps the sheet once, in the game's own arrays, and runs it on every level. An object
+    // sheet is about one instance the map owns, so it is not offered.
+    if (currentSheet.section !== 'object') properties.append(
+      checkbox('Runs on every level of the game', currentSheet.scope === 'game',
+        value => edit(next => {
+          const sheet = next.eventSheets.find(entry => entry.id === currentSheet.id);
+          if (value) sheet.scope = 'game'; else delete sheet.scope;
+        }, value ? `${currentSheet.name} now runs on every level` : `${currentSheet.name} belongs to this level again`)));
+    properties.append(
       button('Delete sheet and rules', () => {
         if (!askConfirm(`Delete ${currentSheet.name} and its rules? Undo restores them.`)) return;
         edit(next => removeEventSheet(next, currentSheet.id), 'Event sheet deleted');
@@ -4577,6 +4590,29 @@ function assetListSignature() {
   assetSignatureCache = { assets, length: assets.length, signature };
   return signature;
 }
+/**
+ * Writes the flashlight's setting and, with it, the scriptlet's own rules.
+ *
+ * The beam is drawn by the engine but described by the sheet, so the two have to agree: a key or a
+ * colour changed here that the `flashlightSet`/`flashlightToggle` rules never heard would leave the
+ * sheet doing something other than what the panel says.
+ */
+function editFlashlight(next, patch, { key = null } = {}) {
+  setFlashlight(next, { enabled: true, ...(key ? { key } : {}), light: patch });
+  const sheet = (next.eventSheets || []).find(item => item.scriptletId === 'flashlight');
+  if (!sheet) return;
+  const config = flashlightConfig(next);
+  for (const event of next.events || []) {
+    if (event.sheetId !== sheet.id) continue;
+    if (key && event.condition?.type === 'keyPressed') event.condition = { ...event.condition, key };
+    for (const action of event.actions || []) {
+      if (action.type !== 'flashlightSet') continue;
+      Object.assign(action, { color: config.light.color, intensity: config.light.intensity,
+        radius: config.light.radius, cone: config.light.cone, shadows: config.light.shadows ? 'yes' : 'no' });
+    }
+  }
+}
+
 function renderEnvironment() {
   const parent = $('environment-form');
   if (panelUnchanged('environment', JSON.stringify([project.environment, project.flashlight, project.worldLayers, project.variables,
@@ -4654,9 +4690,9 @@ function renderEnvironment() {
       else clearFlashlight(next);
     }, value ? 'Flashlight enabled' : 'Flashlight removed')));
   if (torch) {
-    const setTorch = (patch, message) => edit(next => setFlashlight(next, { enabled: true, light: patch }), message);
+    const setTorch = (patch, message) => edit(next => editFlashlight(next, patch), message);
     field(parent, 'Toggle key', select(INPUT_KEYS.map(key => [key, key]), torch.key,
-      value => edit(next => setFlashlight(next, { enabled: true, key: value }), 'Flashlight key updated')));
+      value => edit(next => editFlashlight(next, {}, { key: value }), 'Flashlight key updated')));
     field(parent, 'Beam colour', input(torch.light.color, 'color', value => setTorch({ color: value }, 'Flashlight colour updated')));
     field(parent, 'Beam intensity (0-10)', input(torch.light.intensity, 'number',
       value => setTorch({ intensity: Math.min(10, Math.max(0, value)) }, 'Flashlight intensity updated')));

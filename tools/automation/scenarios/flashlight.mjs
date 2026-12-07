@@ -39,7 +39,10 @@ export async function run({ page }) {
   const installed = await page.evaluate(`(() => { const project = window.__opendle.project();
     const sheet = (project.eventSheets || []).find(item => item.name === 'Flashlight');
     return { sheets: (project.eventSheets || []).map(item => item.name),
+      scope: sheet?.scope || null,
       rules: sheet ? project.events.filter(event => event.sheetId === sheet.id).map(event => event.name) : [],
+      actions: sheet ? project.events.filter(event => event.sheetId === sheet.id)
+        .flatMap(event => (event.actions || []).map(action => action.type)) : [],
       lamps: project.map.entities.filter(entity => entity.type === 'light').map(entity => entity.name),
       variable: project.variables?.flashlight,
       flashlight: project.flashlight };
@@ -48,9 +51,35 @@ export async function run({ page }) {
     installed.flashlight?.enabled === true && installed.lamps.length === 0, installed);
   check('with the shipped beam: a narrow cone, off until the player presses the key',
     installed.flashlight?.light?.cone < 180 && installed.flashlight?.key === 'KeyF', installed.flashlight);
-  check('and the hint sheet, which is the only rule it installs',
-    installed.sheets.includes('Flashlight') && installed.rules.length === 1, installed.rules);
+  check('and the scripts: a hint, the beam and the key that switches it',
+    installed.sheets.includes('Flashlight') && installed.rules.length === 3 &&
+      installed.actions.includes('flashlightSet') && installed.actions.includes('flashlightToggle'), installed.rules);
+  check('on a sheet that runs on every level of the game, so the torch is scripted on the next map too',
+    installed.scope === 'game', installed.scope);
   check('and no toggle variable left behind for the engine to disagree with', installed.variable === undefined, installed.variable);
+
+  // ---- The sheet, as the author sees it: the scripts are there to read and edit, and the sheet
+  // says it runs on every level.
+  await page.evaluate(`document.querySelector('[data-tab="events"]').click()`);
+  await wait(700);
+  const shown = await page.evaluate(`(() => {
+    const link = [...document.querySelectorAll('#engine-sheets .tree-link')].find(node => node.textContent.startsWith('Flashlight ('));
+    link?.click();
+    return { listed: Boolean(link), label: link?.textContent || null };
+  })()`);
+  check('the Engine sheet list shows the flashlight with its three rules and the all-levels mark',
+    shown.listed && shown.label.startsWith('Flashlight (3)') && shown.label.includes('[all levels]'), shown);
+  await wait(700);
+  const header = await page.evaluate(`(() => {
+    const box = [...document.querySelectorAll('#sheet-properties label')]
+      .find(node => /Runs on every level/.test(node.textContent));
+    const input = box?.querySelector('input');
+    return { present: Boolean(box), checked: Boolean(input?.checked),
+      title: document.getElementById('sheet-title').textContent,
+      rules: [...document.querySelectorAll('#event-list .event-card')].length };
+  })()`);
+  check('and opening it shows the all-levels switch on, with the three scripts in the sheet',
+    header.present && header.checked && header.title === 'Engine / Flashlight' && header.rules === 3, header);
 
   // ---- The beam in the game's own renderer: play the level and read the framebuffer.
   //

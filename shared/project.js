@@ -1677,6 +1677,13 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
     unique(sheet, 'Event sheet');
     text(sheet.name, 'Sheet name', 100);
     assert(['engine', 'game', 'object'].includes(sheet.section), 'Unknown event sheet section');
+    // `game` scope is the sheet-level switch that makes its rules run on every level of the game
+    // instead of only the level they were written on.
+    if (sheet.scope !== undefined) {
+      assert(sheet.scope === 'game', 'Unknown event sheet scope');
+      // An object sheet holds rules about one instance, which a map owns; it cannot be game-wide.
+      assert(sheet.section !== 'object', 'An object sheet cannot run on every level of the game');
+    }
     assert(typeof sheet.enabled === 'boolean', 'Sheet enabled must be boolean');
     assert(['beforePhysics', 'afterPhysics', 'interface'].includes(sheet.phase), 'Unknown event sheet phase');
   }
@@ -1755,6 +1762,18 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
       assert(event.ownerId === undefined, 'For-each rules cannot also have an owner');
     }
     if (event.ownerId !== undefined) assert(entityIds.has(event.ownerId), 'Event owner references an unknown entity');
+    // A game-wide sheet runs on maps whose objects this level has never seen, so a rule on one may
+    // only address the engine's own handles (`$player`, `$self`, `$world`, `$all`).
+    const gameWide = event.sheetId !== undefined && sheets.find(sheet => sheet.id === event.sheetId)?.scope === 'game';
+    if (gameWide) {
+      assert(event.ownerId === undefined && event.forEachType === undefined,
+        'A rule that runs on every level cannot be owned by an object of one level');
+      for (const command of [event.condition, ...(event.conditions || []), ...(event.actions || [])]) {
+        const named = command ? commandTargets(command) : [];
+        assert(!named.length,
+          `Event "${event.name || event.id}" runs on every level, so it cannot name ${named[0]?.id}; use an engine handle like $player`);
+      }
+    }
     if (event.conditions !== undefined) array(event.conditions, 'Additional conditions', 15);
     const targetId = id => {
       if (id === '$self') {

@@ -27,8 +27,9 @@ test('the scriptlet gives the game a flashlight instead of a lamp in one map', (
   project.events = [];
   installFlashlight(project);
   validateProject(project);
-  // The setting is the game's, and the only thing the install puts in the level is a hint a mapper
-  // can reword. A lamp thing here is exactly what stopped working on the next map.
+  // The setting is the game's, and so is the sheet: the install puts the scripts in a sheet marked
+  // to run on every level, and no lamp thing in the map — a lamp here is exactly what stopped
+  // working on the next map.
   assert.equal(project.flashlight.enabled, true);
   assert.equal(project.flashlight.key, FLASHLIGHT_KEY);
   assert.deepEqual(project.flashlight.light, { ...FLASHLIGHT_PROFILE, attenuation: { ...FLASHLIGHT_PROFILE.attenuation } });
@@ -37,11 +38,23 @@ test('the scriptlet gives the game a flashlight instead of a lamp in one map', (
   assert.equal(project.variables?.[FLASHLIGHT_VARIABLE], undefined, 'no toggle variable to get out of step with the engine');
   const sheet = project.eventSheets.find(item => item.name === FLASHLIGHT_SHEET);
   assert.ok(sheet);
-  assert.deepEqual(project.events.filter(event => event.sheetId === sheet.id).map(event => event.name), ['flashlight_hint']);
+  assert.equal(sheet.scope, 'game', 'the scripts run on every level, not only this one');
+  // The scripts are the feature: a hint, the beam's own numbers, and the key that switches it.
+  assert.deepEqual(project.events.filter(event => event.sheetId === sheet.id).map(event => event.name),
+    ['flashlight_hint', 'flashlight_beam', 'flashlight_toggle']);
+  const beamRule = project.events.find(event => event.name === 'flashlight_beam');
+  assert.deepEqual(beamRule.actions[0], { type: 'flashlightSet', color: FLASHLIGHT_PROFILE.color,
+    intensity: FLASHLIGHT_PROFILE.intensity, radius: FLASHLIGHT_PROFILE.radius, cone: FLASHLIGHT_PROFILE.cone,
+    shadows: 'yes' });
+  const toggleRule = project.events.find(event => event.name === 'flashlight_toggle');
+  assert.equal(toggleRule.condition.key, FLASHLIGHT_KEY);
+  assert.deepEqual(toggleRule.actions, [{ type: 'flashlightToggle' }]);
+  // A script that names a map object could not run on the next level, and validation says so.
+  validateProject(project);
   // Reinstalling is idempotent.
   installFlashlight(project);
   validateProject(project);
-  assert.equal(project.events.filter(event => event.sheetId === sheet.id).length, 1);
+  assert.equal(project.events.filter(event => event.sheetId === sheet.id).length, 3);
   assert.equal(removeFlashlight(project), true);
   assert.equal(project.flashlight, undefined);
   assert.equal(project.eventSheets.some(item => item.name === FLASHLIGHT_SHEET), false);
@@ -63,7 +76,10 @@ test('installing over the old lamp-and-rules version retires it and keeps the au
   validateProject(project);
   assert.equal(project.map.entities.some(entity => entity.id === FLASHLIGHT_LIGHT), false, 'the lamp thing is gone');
   assert.equal(project.variables[FLASHLIGHT_VARIABLE], undefined);
-  assert.equal(project.events.some(event => event.name === 'flashlight_toggle'), false, 'the old rules are gone');
+  // The old toggle wrote a project variable; the script that replaces it switches the engine beam.
+  assert.equal(project.events.some(event => (event.actions || []).some(action => action.type === 'setVariable')), false,
+    'the old rules are gone');
+  assert.deepEqual(project.events.find(event => event.name === 'flashlight_toggle').actions, [{ type: 'flashlightToggle' }]);
   // What the author had tuned is the profile that survives: the move into the engine must not quietly
   // reset the beam they chose back to the shipped numbers.
   assert.equal(project.flashlight.light.radius, 500);

@@ -1036,9 +1036,10 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
   }
   state.worldTriggers.shoot = new Set();
   state.time += dt;
-  // The flashlight is a game-wide control, not a rule: it is read here, once per frame, so it works
-  // on every map and in every game that carries one without a sheet to install.
-  toggleFlashlight(state, pressed, { cursor: hud.cursor });
+  // The flashlight's key is read here, once per frame, so it works on every map in every game that
+  // carries one. A sheet that switches the beam itself owns the key — the scripted torch is the
+  // feature, and pressing the key would otherwise toggle it twice in one frame.
+  if (!state.flashlight?.scripted) toggleFlashlight(state, pressed, { cursor: hud.cursor });
   advanceSky(state, dt);
   // Timelines run on the game's clock, so they pause with the game and a save keeps their place.
   // Cues are executed later in the frame by the rule runner, which is why the due set outlives
@@ -3068,6 +3069,34 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
                   throw new Error(`Event "${event.name || event.id}": light colour must be #rrggbb`);
                 target.light.color = String(action.color).toLowerCase();
               }
+              break;
+            }
+            case 'flashlightToggle': {
+              // Nothing to switch in a game without a torch: a sheet left over after the author
+              // turned the flashlight off must not stop the game.
+              if (!state.flashlight) break;
+              state.flashlight.on = !state.flashlight.on;
+              break;
+            }
+            case 'flashlightSet': {
+              if (!state.flashlight) break;
+              const beam = { ...state.flashlight.light };
+              const numericField = (name, low, high) => {
+                const value = Number(action[name]);
+                if (!Number.isFinite(value) || value < low || value > high)
+                  throw new Error(`Event "${event.name || event.id}": flashlight ${name} must be between ${low} and ${high}`);
+                return value;
+              };
+              if (action.color !== undefined) {
+                if (!/^#[0-9a-f]{6}$/i.test(String(action.color)))
+                  throw new Error(`Event "${event.name || event.id}": flashlight colour must be #rrggbb`);
+                beam.color = String(action.color).toLowerCase();
+              }
+              if (action.intensity !== undefined) beam.intensity = numericField('intensity', 0, 10);
+              if (action.radius !== undefined) beam.radius = numericField('radius', 1, 8192);
+              if (action.cone !== undefined) beam.cone = numericField('cone', 1, 180);
+              if (action.shadows !== undefined) beam.shadows = action.shadows !== 'no';
+              state.flashlight.light = beam;
               break;
             }
             case 'rotateEntity': {

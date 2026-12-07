@@ -249,6 +249,13 @@ finish must not keep simulating.
 3. Reorder with the branch commands; nest by making a sub-event.
 4. Every change is validated and undoable. Save (Ctrl/Cmd+S) writes the project.
 
+A sheet belongs to the level it was written on unless **Runs on every level of the
+game** is ticked in its header (`sheet.scope = 'game'`). A game-wide sheet is stored once for the
+whole game and runs on every map; because it runs on maps that never saw this one, its rules may
+only address engine handles (`$player`, `$self`, `$world`, `$all`), never an object of this map.
+The shipped **Flashlight** scriptlet installs one, which is why its scripts keep working after a
+level exit.
+
 Expressions can read project variables (`score`), object variables
 (`$self.health` style accessors where available), player stats (`health`,
 `armor`, `bullets`), settings and time. See `shared/expressions.js` for the exact
@@ -1034,6 +1041,8 @@ keep their existing global-variable output.
 | request jump | `jumpPlayer` | — | — |
 | rotate by (degrees, relative) | `rotateEntityBy` | yes | angle |
 | set a light's intensity (and colour or radius) | `setLight` | yes | intensity, radius, color |
+| switch the player's flashlight on or off | `flashlightToggle` | — | — |
+| set the flashlight beam (colour, intensity, reach, cone, shadows) | `flashlightSet` | — | color, intensity, radius, cone, shadows |
 | set model tilt (pitch / roll) | `setEntityTilt` | yes | pitch, roll |
 | set view pitch (degrees) | `setPlayerPitch` | — | pitch |
 | spray an image on the wall | `sprayImage` | — | assetId (asset-library image), distance, size, duration |

@@ -21,8 +21,14 @@ export function scriptletRuleCount(project, name, scriptletId) {
   return sheet ? project.events.filter(event => event.sheetId === sheet.id).length : 0;
 }
 
-/** Reuse sheet identity/settings while replacing its layout rules with globally unique IDs. */
-export function installScriptletRules(project, { id: scriptletId, name, sheetId, phase = 'afterPhysics' }, rules) {
+/**
+ * Reuse sheet identity/settings while replacing its layout rules with globally unique IDs.
+ *
+ * `scope: 'game'` marks the sheet to run on every level of the game rather than only the one it was
+ * installed on: a scriptlet that installs a *feature* (a torch the player carries from map to map)
+ * needs its rules to be game-wide, or they vanish on the first level exit.
+ */
+export function installScriptletRules(project, { id: scriptletId, name, sheetId, phase = 'afterPhysics', scope }, rules) {
   const existing = findScriptletSheet(project, name, scriptletId);
   const events = project.events.filter(event => !existing || event.sheetId !== existing.id);
   const used = new Set([
@@ -40,6 +46,8 @@ export function installScriptletRules(project, { id: scriptletId, name, sheetId,
   const generated = rules.map(rule => ({ enabled: true, once: false, conditions: [], ...rule,
     id: allocate(rule.id), sheetId: sheet.id }));
   sheet.scriptletId = scriptletId;
+  if (scope === 'game') sheet.scope = 'game';
+  else delete sheet.scope;
   if (!existing) project.eventSheets = [...(project.eventSheets || []), sheet];
   project.events = [...events, ...generated];
   return sheet.id;

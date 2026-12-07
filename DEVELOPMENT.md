@@ -1584,6 +1584,16 @@ rules, disable a whole sheet, and create Game or Engine sheets with **+ Sheet**.
 Each rule can be assigned to a sheet and an object, or run **For each**
 enemy/pickup/decoration with `$self` referring to that instance.
 
+**A sheet is level data unless it is marked `scope: 'game'`** (**Runs on every
+level of the game** in the sheet header, `sheet.scope` in the file). An ordinary sheet is a copy in
+each level's data, so a rule written on one map only runs there — an engine *feature* installed as
+rules therefore stopped existing at the first level exit, which is what happened to the flashlight.
+A game-wide sheet is stored once in the project's own `eventSheets`/`events`/`eventGroups`
+(`levelData` leaves it out, `selectGameLevel` carries it across the switch), and its rules may not
+name a map object: they run on maps this level has never seen, so `validateProject` accepts only
+engine handles (`$player`, `$self`, `$world`, `$all`). `installScriptletRules` takes
+`scope: 'game'` for a scriptlet that installs a feature rather than a map effect.
+
 The preview's game view is `#preview-stage`, which is `position: relative` because
 the HUD overlay and the game message are absolutely positioned inside it. Without
 that, `position: absolute; inset: 0` resolved against the whole play dialog: the HUD
@@ -6449,8 +6459,13 @@ every shadow it casts, which is why it is off the view axis. The setting lives i
 `project.flashlight` and is listed in `sharedKeys` (`shared/game-levels.js`), and the lit state rides
 `progress` across a level change and the save format; a lamp thing in `project.map.entities` was the
 first version and stopped existing on the next map, because a map's entities are level data. The
-scriptlet (`scriptlets/flashlight.js`) only installs the setting and the hint rule, and retires an
-old install's lamp and toggle variable.
+scriptlet (`scriptlets/flashlight.js`) installs the setting and a **game-wide** sheet whose rules are
+the feature's scripts: `flashlight_hint`, `flashlight_beam` (`flashlightSet`: colour, intensity,
+reach, cone, shadows) and `flashlight_toggle` (`flashlightToggle` on the configured key). It also
+retires an old install's lamp and toggle variable. The sheet is the authority: `createFlashlightState`
+marks the torch `scripted` when a rule toggles it, and the engine's own per-frame toggle then stays
+out of the way — otherwise a press would fire both and cancel itself. A game that only switched the
+flashlight on in the Environment tab keeps the engine toggle.
 
 **Proving it reaches the screen.** `sceneStats().probe(x, y)` renders the current scene and reads
 one pixel back out of the framebuffer (`renderer.probePixel`). The automation scenario asserts on

@@ -254,6 +254,8 @@ function projectOverview(project) {
     },
     eventSheets: (project.eventSheets || []).map(sheet => ({ id: sheet.id, name: sheet.name, section: sheet.section,
       phase: sheet.phase, enabled: sheet.enabled !== false,
+      // A game-wide sheet runs on every level, so a rule added to it cannot name this map's objects.
+      scope: sheet.scope === 'game' ? 'game' : 'level',
       rules: (project.events || []).filter(event => event.sheetId === sheet.id).length })),
     worldLayers: (project.worldLayers || []).map(layer => ({ id: layer.id, name: layer.name })),
     hud: project.hud ? { width: project.hud.width, height: project.hud.height, scaleMode: project.hud.scaleMode,

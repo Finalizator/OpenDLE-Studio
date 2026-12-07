@@ -104,7 +104,15 @@ export function clearFlashlight(project) {
 export function createFlashlightState(project, previous = null) {
   const config = flashlightConfig(project);
   if (!config) return null;
-  return { on: Boolean(previous?.on), key: config.key, light: { ...config.light, attenuation: { ...config.light.attenuation } } };
+  // A sheet that switches the beam owns the key (`flashlightToggle`): the engine's own per-frame
+  // toggle would fire on the same press and cancel it. A game that only switched it on in the
+  // Environment tab keeps the engine toggle, and so does one whose sheet was switched off — a
+  // disabled sheet runs nothing, so handing it the key would leave the torch with no key at all.
+  const live = new Set((project?.eventSheets || []).filter(sheet => sheet.enabled !== false).map(sheet => sheet.id));
+  const scripted = (project?.events || []).some(event => event?.enabled !== false && live.has(event.sheetId) &&
+    (event?.actions || []).some(action => action?.type === 'flashlightToggle'));
+  return { on: Boolean(previous?.on), key: config.key, scripted,
+    light: { ...config.light, attenuation: { ...config.light.attenuation } } };
 }
 
 /**

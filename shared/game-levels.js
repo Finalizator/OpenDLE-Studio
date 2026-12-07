@@ -43,8 +43,46 @@ export function applyLevelMusic(data, levelId, explicit, assets, warnings) {
   return data;
 }
 
+/**
+ * Sheets marked to run on every level of the game (`scope: 'game'`), with their rules and groups.
+ *
+ * An engine sheet is a copy in every level's data, so a rule written on one map only ran there: the
+ * flashlight's scripts vanished the moment the player took the exit. A sheet marked game-wide is
+ * kept once, in the project's own arrays, and travels through a level switch instead.
+ */
+export function gameScopedSheets(project) {
+  const sheets = (project.eventSheets || []).filter(sheet => sheet?.scope === 'game');
+  if (!sheets.length) return null;
+  const ids = new Set(sheets.map(sheet => sheet.id));
+  return {
+    eventSheets: structuredClone(sheets),
+    events: structuredClone((project.events || []).filter(event => ids.has(event.sheetId))),
+    eventGroups: structuredClone((project.eventGroups || []).filter(group => ids.has(group.sheetId))),
+  };
+}
+
+/** Puts the game-wide sheets back into the live arrays; the caller's copies win. Idempotent. */
+function mergeGameScopedSheets(project, scoped) {
+  if (!scoped) return;
+  const ids = new Set(scoped.eventSheets.map(sheet => sheet.id));
+  project.eventSheets = [...(project.eventSheets || []).filter(sheet => !ids.has(sheet.id)),
+    ...structuredClone(scoped.eventSheets)];
+  project.events = [...(project.events || []).filter(event => !ids.has(event.sheetId)),
+    ...structuredClone(scoped.events)];
+  project.eventGroups = [...(project.eventGroups || []).filter(group => !ids.has(group.sheetId)),
+    ...structuredClone(scoped.eventGroups)];
+}
+
+/** A level's own data: the game-wide sheets are not part of any level. */
 export function levelData(project) {
-  return Object.fromEntries(Object.entries(project).filter(([key]) => !sharedKeys.has(key)));
+  const data = Object.fromEntries(Object.entries(project).filter(([key]) => !sharedKeys.has(key)));
+  const scoped = new Set((project.eventSheets || []).filter(sheet => sheet?.scope === 'game').map(sheet => sheet.id));
+  if (scoped.size) {
+    if (data.eventSheets) data.eventSheets = data.eventSheets.filter(sheet => !scoped.has(sheet.id));
+    if (data.events) data.events = data.events.filter(event => !scoped.has(event.sheetId));
+    if (data.eventGroups) data.eventGroups = data.eventGroups.filter(group => !scoped.has(group.sheetId));
+  }
+  return data;
 }
 
 export function gameLevelAssetIds(project) {
@@ -55,6 +93,9 @@ export function gameLevelAssetIds(project) {
     else if (value && typeof value === 'object') Object.values(value).forEach(visit);
   }
   visit(levelData(project));
+  // A game-wide sheet's rules are not in any level's data, but the artwork they name still has to
+  // travel with every level they run on.
+  visit(gameScopedSheets(project) || {});
   const assets = new Map(project.assets.map(asset => [asset.id, asset]));
   // Rotation tables can refer back to their base frame or to other tables.
   for (const id of references) visit(assets.get(id)?.rotations);
@@ -142,12 +183,16 @@ export function selectGameLevel(project, id) {
   current.data = structuredClone(levelData(project));
   current.assetIds = gameLevelAssetIds(project);
   if (id === game.active) return project;
+  // The game-wide sheets belong to no level, so they are taken out before the level's own data
+  // replaces the arrays and put back afterwards.
+  const scoped = gameScopedSheets(project);
   for (const key of Object.keys(project)) if (!sharedKeys.has(key)) delete project[key];
   const data = structuredClone(target.data);
   // A level saved before addons were shared may still carry its own list; the project's is the one
   // that counts, so a stale copy cannot switch the catalogue out from under the rules.
   delete data.addons;
   Object.assign(project, data);
+  mergeGameScopedSheets(project, scoped);
   game.active = id;
   return project;
 }
@@ -249,7 +294,7 @@ function assetSignature(asset, byId) {
 export function assembleGameLevels(entries, entryId, title, routes = new Map()) {
   const assets = [], byId = new Map(), byContent = new Map(), levels = [], warnings = new Set(), ids = new Set();
   let version, sharedActors = null, sharedStrings = null, sharedAddons = null, sharedSounds = null,
-    sharedFlashlight = null;
+    sharedFlashlight = null, sharedGameSheets = null;
   const repeatedWarnings = new Set();
   for (const entry of entries) {
     if (levels.length >= LIMITS.levels) throw new Error(`A game must contain 1–${LIMITS.levels} levels`);
@@ -267,6 +312,9 @@ export function assembleGameLevels(entries, entryId, title, routes = new Map()) 
     // The player's flashlight is the game's, so the exported document carries it once, beside the
     // monster table, rather than inside one level's data (see `sharedKeys`).
     if (!sharedFlashlight && project.flashlight) sharedFlashlight = structuredClone(project.flashlight);
+    // The game-wide sheets come from whichever level was open when the game was exported; every
+    // level carries a copy of them otherwise, and the first one that has any is the same set.
+    if (!sharedGameSheets) sharedGameSheets = gameScopedSheets(project);
     for (const asset of project.assets) {
       const originalId = asset.id;
       const signature = assetSignature(asset, sourceAssets), existing = byContent.get(signature);
@@ -324,6 +372,10 @@ export function assembleGameLevels(entries, entryId, title, routes = new Map()) 
     ...(sharedSounds ? { soundAliases: sharedSounds } : {}),
     ...(sharedFlashlight ? { flashlight: sharedFlashlight } : {}),
     ...structuredClone(active.data), game: { version: 1, entry: entryId, active: entryId, levels } };
+  // A game-wide sheet is not part of the level it was written on, so it is written once beside the
+  // monster table; each level gets it back when it is selected. Merged after the level's own data,
+  // whose arrays would otherwise replace it.
+  mergeGameScopedSheets(project, sharedGameSheets);
   if (JSON.stringify(project).length > LIMITS.gameBytes) {
     throw new Error(`Imported game exceeds the ${LIMITS.gameBytes / 1024 / 1024} MiB portable project limit`);
   }

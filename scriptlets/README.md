@@ -18,8 +18,11 @@ carry a real dynamic light; it turns on the game-wide torch in
 the beam lights the brush walls, which respond to the Environment tab's **Brush
 light** level, and it is stopped by whatever stands in front of it: the engine
 casts the beam's shadows from a depth map taken from the lamp's side. It is the
-game's, not the level's, so it survives a level change; the only rule the
-install adds is the hint, and the beam itself is tuned in the Environment tab).
+game's, not the level's, so it survives a level change: its sheet is marked
+**Runs on every level of the game**, and its rules are the feature's scripts —
+the hint, `Flashlight: set the beam` (colour, intensity, reach, cone, shadows)
+and `Flashlight: switch the beam on or off` on the configured key. The same
+values are edited in the Environment tab, which keeps those rules in step).
 
 **Only install trusted local code.** Modules run in Studio with the editor's
 privileges, not in a sandbox. Folder discovery only lists and serves files;

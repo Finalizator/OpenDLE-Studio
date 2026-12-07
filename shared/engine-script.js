@@ -358,6 +358,18 @@ export const ENGINE_ACTIONS = [
     numeric('intensity', 1, 0, 10),
     { ...numeric('radius', undefined, 1, 8192), optional: true },
     { name: 'color', value: '#ffbd72', kind: 'color', optional: true }] },
+  // The player's flashlight is the engine's own light (`shared/flashlight.js`), not a lamp object,
+  // so it cannot be reached through `entityId`. These two are its whole scripted surface: a rule
+  // switches the beam and a rule says what it looks like. Being real actions, the sheet stays the
+  // editable description of the feature rather than a comment beside hidden code, and a sheet
+  // marked to run on every level gives the torch to the whole game.
+  { type: 'flashlightToggle', label: 'Flashlight: switch the beam on or off', fields: [] },
+  { type: 'flashlightSet', label: 'Flashlight: set the beam', fields: [
+    { name: 'color', value: '#fff3d6', kind: 'color' },
+    numeric('intensity', 2.5, 0, 10),
+    numeric('radius', 1280, 1, 8192),
+    numeric('cone', 34, 1, 180),
+    choice('shadows', 'yes', ['yes', 'no'])] },
   { type: 'rotateEntityBy', label: 'Object: rotate by (degrees, relative)', target: true, fields: [numeric('angle', 15, -3600, 3600)] },
   { type: 'setEntityTilt', label: 'Object: set model tilt (pitch / roll)', target: true, fields: [
     numeric('pitch', 0, -3600, 3600), numeric('roll', 0, -3600, 3600)] },
