@@ -89,6 +89,50 @@ test('installing over the old lamp-and-rules version retires it and keeps the au
   assert.equal(Object.hasOwn(project.flashlight.light, 'height'), false, 'a carried beam has no ceiling offset');
 });
 
+test('a switched-off rule does not take the key, and a save cannot leave it with nobody', () => {
+  const project = createProject();
+  project.events = [];
+  project.assets = [];
+  const sheetId = installFlashlight(project);
+  const toggle = project.events.find(event => event.name === 'flashlight_toggle');
+  // A rule in a disabled group does not run (`stepRuntime` skips the group). Holding the key for it
+  // left the engine's own toggle out and no rule to replace it: the torch had no key at all.
+  project.eventGroups = [...(project.eventGroups || []), { id: 'group_off', sheetId, name: 'Off', enabled: false }];
+  toggle.groupId = 'group_off';
+  assert.equal(createRuntime(project).flashlight.scripted, false);
+  const grouped = createRuntime(project);
+  grouped.hasGame = true; grouped.playerStats.health = 100;
+  const press = (source, state, down) => stepRuntime(source, state, 1 / 60, new Set(), down ? new Set([FLASHLIGHT_KEY]) : new Set());
+  press(project, grouped, true); press(project, grouped, false);
+  assert.equal(grouped.flashlight.on, true, 'the engine key still switches a torch whose rule cannot run');
+  delete toggle.groupId;
+  project.eventGroups = [];
+  assert.equal(createRuntime(project).flashlight.scripted, true);
+
+  // The toggle written as a sub-rule of a switched-off one: the runtime leaves the branch at the
+  // parent, so the child never runs and the key belongs to the engine again.
+  const parent = { id: 'probe_parent', name: 'Parent', sheetId, condition: { type: 'always' }, conditions: [],
+    actions: [], enabled: false };
+  project.events = [...project.events, parent];
+  toggle.parentId = parent.id;
+  assert.equal(createRuntime(project).flashlight.scripted, false);
+  delete toggle.parentId;
+
+  // A save written by a build whose rule switched the beam, loaded into a build without the rule:
+  // `scripted` travelled in the file, so the loaded torch would have believed a rule owned the key.
+  const played = createRuntime(project, { gameMode: true, screen: 'playing' });
+  played.hasGame = true; played.playerStats.health = 100;
+  const record = JSON.parse(JSON.stringify(captureGameSave(project, played, 'probe')));
+  const plain = createProject();
+  plain.events = [];
+  plain.assets = [];
+  plain.flashlight = structuredClone(project.flashlight);
+  const restored = restoreGameSave(plain, record, 'probe').runtime;
+  assert.equal(restored.flashlight.scripted, false, 'the project decides, not the moment saved');
+  press(plain, restored, true); press(plain, restored, false);
+  assert.equal(restored.flashlight.on, true);
+});
+
 test('the flashlight setting is the game\'s, so switching level keeps it', () => {
   // The bug the user reported: install on one map, travel to the next, and the torch is gone. Map
   // data and event sheets are per level; `sharedKeys` is what a level switch keeps.

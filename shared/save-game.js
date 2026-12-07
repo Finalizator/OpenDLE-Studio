@@ -2,13 +2,14 @@ import { createRuntime } from './runtime.js';
 import { dropTemplate, initialiseActorEntities } from './actor-runtime.js';
 import { buildCamera, isCamera } from './camera-runtime.js';
 import { HL2_MOVEMENT } from './source-motion.js';
-import { selectGameLevel, levelData } from './game-levels.js';
+import { applyGameScopedSheets, gameScopedSheets, selectGameLevel, levelData } from './game-levels.js';
 import { validatePhysicsState, physicsEntityIds } from './physics.js';
 import { gameSettings } from './game-settings.js';
 import { doomThings } from './doom-assets.js';
 import { MAIN_HUD_SCREEN } from './hud.js';
 import { KEYS, WEAPONS } from './player-state.js';
 import { WORLD_UP } from './gravity.js';
+import { flashlightScripted } from './flashlight.js';
 
 export const GAME_SAVE_VERSION = 1;
 const forbidden = new Set(['__proto__', 'prototype', 'constructor']);
@@ -350,7 +351,11 @@ function validateRuntime(project, state, baseline) {
     if (!(state.intervals instanceof Map)) fail('invalid periodic clocks');
     for (const [key, due] of state.intervals) if (typeof key !== 'string' || !Number.isFinite(due) || due < 0) fail('invalid periodic clock');
   }
-  for (const [id, enabled] of state.groups) if (!baseline.groups.has(id) || typeof enabled !== 'boolean') fail('invalid event group');
+  // A save records which groups were switched off when it was taken, not which groups exist: the
+  // project owns the set. Adding or deleting a group is an ordinary edit, and comparing the two sets
+  // made every save taken before the edit unloadable ("invalid event group", "missing event
+  // groups"). Only the values are checked here; `restoreGameSave` rebuilds the set from the project.
+  for (const [, enabled] of state.groups) if (typeof enabled !== 'boolean') fail('invalid event group');
   // The save-file index a rule's condition reads: names only, so a damaged save cannot smuggle a
   // document (or a size) in through it.
   if (state.saveFiles !== undefined) {
@@ -387,7 +392,6 @@ function validateRuntime(project, state, baseline) {
     for (const id of state.inventory[key]) if (!allowed.includes(id)) fail('invalid inventory');
   if (!WEAPONS.includes(state.inventory.selectedWeapon) || !state.inventory.weapons.has(state.inventory.selectedWeapon))
     fail('invalid selected weapon');
-  if (state.groups.size !== baseline.groups.size) fail('missing event groups');
   const stringSet = (set, allowed, label) => {
     for (const id of set) if (typeof id !== 'string' || allowed && !allowed.has(id)) fail(`invalid ${label}`);
   };
@@ -577,7 +581,14 @@ export function restoreGameSave(project, record, identity) {
   if (project.game) {
     const level = project.game.levels.find(level => level.id === record.levelId);
     if (!level) fail('unknown campaign level');
-    if (record.levelId !== project.game.active) selected = { ...project, ...level.data };
+    if (record.levelId !== project.game.active) {
+      selected = { ...project, ...level.data };
+      // A game-wide sheet belongs to the game, not to the level it was written on, so the level's
+      // own data has none of its rules or groups. The runtime below is built from this copy: without
+      // them a save that carries one of those groups was refused whole as "invalid event group", and
+      // the level started without the game's own rules.
+      applyGameScopedSheets(selected, gameScopedSheets(project));
+    }
   } else if (record.levelId !== null) fail('unexpected campaign level');
   const restored = decode(record.snapshot);
   if (plain(restored)) for (const key of legacyDiscarded) delete restored[key];
@@ -588,5 +599,15 @@ export function restoreGameSave(project, record, identity) {
   if (record.physicsData !== null) validatePhysicsState(record.physicsData, physicsEntityIds(selected, restored.entities));
   Object.assign(runtime, restored);
   if (project.game && record.levelId !== project.game.active) selectGameLevel(project, record.levelId);
+  // Who owns the flashlight key is a property of the project, not of the moment that was saved: a
+  // snapshot written while a rule switched the beam, loaded into a build without that rule, would
+  // otherwise leave the key with nobody and the torch permanently dark.
+  if (runtime.flashlight) runtime.flashlight.scripted = flashlightScripted(project);
+  // The set of event groups is the project's too; the save only says which of them were switched
+  // off. Taking its map whole dropped a group added after the save (its rules would be skipped as
+  // "disabled" because the id was missing) and kept one deleted since.
+  const groups = new Map((project.eventGroups || []).map(group => [group.id, group.enabled !== false]));
+  for (const [id, enabled] of runtime.groups || []) if (groups.has(id)) groups.set(id, enabled);
+  runtime.groups = groups;
   return { runtime, physicsData: record.physicsData === null ? null : structuredClone(record.physicsData) };
 }

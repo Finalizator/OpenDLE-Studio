@@ -375,9 +375,12 @@ export function hudBinding(binding, state) {
 }
 
 export function hudText(element, state) {
+  // A setting that is on or off is drawn with the words for it: stringifying the boolean printed
+  // the JavaScript `true`/`false` on every imported Controls page ("Invert mouse Y value: false").
+  const shown = value => typeof value === 'boolean' ? (value ? 'On' : 'Off') : String(value);
   const value = element.binding ? hudBinding(element.binding, state)
-    : element.text.replace(/\{([^{}]+)\}/g, (_, key) => String(hudBinding(key, state)));
-  const text = value === null || value === undefined ? '' : String(value);
+    : element.text.replace(/\{([^{}]+)\}/g, (_, key) => shown(hudBinding(key, state)));
+  const text = value === null || value === undefined ? '' : shown(value);
   if (!element.maxLength) return text;
   // A digit field clamps the *number* it draws, as GZDoom's `drawnumber` caps it at `10^length - 1`
   // before formatting. Keeping the last characters threw the most significant digits away instead:

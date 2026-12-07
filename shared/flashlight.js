@@ -98,20 +98,41 @@ export function clearFlashlight(project) {
 }
 
 /**
+ * Whether a rule switches the beam.
+ *
+ * The answer decides who owns the key: the rule, or the engine's own per-frame toggle. It has to
+ * follow what actually *runs*, so a rule whose sheet, event or group is switched off does not
+ * count — the runtime skips a disabled group (`stepRuntime`'s group check) and stops at a switched
+ * off rule before it reaches its sub-events, and holding the key for a rule that never fires left
+ * the torch with no key at all.
+ */
+export function flashlightScripted(project) {
+  const groups = new Map((project?.eventGroups || []).map(group => [group.id, group.enabled !== false]));
+  const live = new Set((project?.eventSheets || []).filter(sheet => sheet?.enabled !== false).map(sheet => sheet.id));
+  const byId = new Map((project?.events || []).map(event => [event.id, event]));
+  // A sub-rule only runs when every rule above it does, because the runtime leaves the branch at the
+  // first one that does not.
+  const reachable = event => {
+    for (let current = event; current; current = current.parentId ? byId.get(current.parentId) : null)
+      if (current.enabled === false) return false;
+    return true;
+  };
+  return (project?.events || []).some(event => event?.enabled !== false && live.has(event.sheetId) &&
+    (!event.groupId || groups.get(event.groupId)) && reachable(event) &&
+    (event.actions || []).some(action => action?.type === 'flashlightToggle'));
+}
+
+/**
  * The runtime's copy of the setting: what is needed to draw and toggle the beam, and nothing that
  * belongs to a map. A carried `on` survives a level change and a save; a fresh run starts dark.
  */
 export function createFlashlightState(project, previous = null) {
   const config = flashlightConfig(project);
   if (!config) return null;
-  // A sheet that switches the beam owns the key (`flashlightToggle`): the engine's own per-frame
-  // toggle would fire on the same press and cancel it. A game that only switched it on in the
-  // Environment tab keeps the engine toggle, and so does one whose sheet was switched off — a
-  // disabled sheet runs nothing, so handing it the key would leave the torch with no key at all.
-  const live = new Set((project?.eventSheets || []).filter(sheet => sheet.enabled !== false).map(sheet => sheet.id));
-  const scripted = (project?.events || []).some(event => event?.enabled !== false && live.has(event.sheetId) &&
-    (event?.actions || []).some(action => action?.type === 'flashlightToggle'));
-  return { on: Boolean(previous?.on), key: config.key, scripted,
+  // `scripted` is derived from the project every time it is needed, never carried: it is not part
+  // of the save, and the project a save is loaded into may have different rules from the one that
+  // wrote it (see `restoreGameSave`).
+  return { on: Boolean(previous?.on), key: config.key, scripted: flashlightScripted(project),
     light: { ...config.light, attenuation: { ...config.light.attenuation } } };
 }
 

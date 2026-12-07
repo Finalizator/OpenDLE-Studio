@@ -584,3 +584,36 @@ test('an object the level made from a template it did not place is a known objec
   const { runtime: restored } = restoreGameSave(project, json(record), identity);
   assert.ok(restored.entities.some(entity => entity.id === spawned.id));
 });
+
+test('an event group added or deleted after a save does not make the save unloadable', () => {
+  const { project, state } = fixture();
+  // The runtime was created before any group existed: the snapshot records an empty group set.
+  state.hasGame = true; state.playerStats.health = 100;
+  project.eventSheets = [{ id: 'sheet_1', name: 'Sheet', section: 'game', phase: 'afterPhysics', enabled: true }];
+  project.events = [{ id: 'rule_1', name: 'Rule', sheetId: 'sheet_1', enabled: true, once: false,
+    condition: { type: 'always' }, actions: [{ type: 'addVariable', variable: 'score', value: 1 }] }];
+  project.variables = { ...(project.variables || {}), score: 0 };
+  // The author groups the rule *after* that save, and switches the group off.
+  project.eventGroups = [{ id: 'group_1', sheetId: 'sheet_1', name: 'Group', enabled: false }];
+  project.events[0].groupId = 'group_1';
+  const record = json(captureGameSave(project, state, 'probe'));
+
+  // Before: capture refused its own snapshot with "missing event groups", because the project had a
+  // group the save did not. The set belongs to the project; the save only says what was switched off.
+  const restored = restoreGameSave(project, record, 'probe').runtime;
+  assert.equal(restored.groups.get('group_1'), false, 'a group the save never saw keeps the project default');
+  const knowing = createRuntime(project);
+  knowing.hasGame = true; knowing.playerStats.health = 100;
+  assert.ok(json(captureGameSave(project, knowing, 'probe')).snapshot, 'a snapshot that knows the group is accepted too');
+
+  // And the other direction: a save that carries the group, loaded into a project that deleted it.
+  const played = createRuntime(project, { screen: 'playing' });
+  played.hasGame = true; played.playerStats.health = 100;
+  const withGroup = json(captureGameSave(project, played, 'probe'));
+  const later = createProject();
+  later.events = []; later.eventSheets = []; later.eventGroups = [];
+  const loaded = restoreGameSave(later, withGroup, 'probe').runtime;
+  // Before: refused whole as "invalid event group", so every save taken before a group was removed
+  // was unloadable.
+  assert.equal(loaded.groups.size, 0, 'the stale group is dropped, not fatal');
+});

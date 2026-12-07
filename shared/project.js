@@ -1765,6 +1765,13 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
     // A game-wide sheet runs on maps whose objects this level has never seen, so a rule on one may
     // only address the engine's own handles (`$player`, `$self`, `$world`, `$all`).
     const gameWide = event.sheetId !== undefined && sheets.find(sheet => sheet.id === event.sheetId)?.scope === 'game';
+    // Variables are level data too: a game-wide rule that writes one this map has and the next does
+    // not stops the game the moment the player takes the exit (`assignVariable` refuses a missing
+    // variable). Validation is the place to say so, while the rule is still being written.
+    const variableOnEveryLevel = name => (project.game?.levels || []).every(level =>
+      level.id === project.game.active ? Object.hasOwn(project.variables || {}, name)
+        : Object.hasOwn(level.data?.variables || {}, name));
+    const variableExists = name => gameWide ? variableOnEveryLevel(name) : Object.hasOwn(project.variables || {}, name);
     if (gameWide) {
       assert(event.ownerId === undefined && event.forEachType === undefined,
         'A rule that runs on every level cannot be owned by an object of one level');
@@ -1858,7 +1865,9 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
         assert(targetEntities(command.entityId).every(entity => nodeSignals(entity).includes(command.signal)),
           'Command references a signal not declared by its source object');
       }
-      if (definition.variable) assert(Object.hasOwn(project.variables, command.variable), 'Condition references an unknown variable');
+      if (definition.variable) assert(variableExists(command.variable),
+        gameWide ? `Event "${event.name || event.id}" runs on every level, so the variable "${command.variable}" has to exist on all of them`
+          : 'Condition references an unknown variable');
       if (command.type === 'variableCompare' && !isExpression(command.value)) {
         // The runtime compares strictly (`incompatible comparison types`) and a thrown condition
         // stops the whole game, mid-level, losing the player's progress — while the sheet and
@@ -2114,7 +2123,9 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
       validateCommand(action);
       if (action.type === 'showMessage') isExpression(action.message) ? expression(action.message) : text(action.message, 'Message', 500);
       if (['setVariable', 'addVariable'].includes(action.type)) {
-        assert(Object.hasOwn(project.variables, action.variable), 'Action references an unknown variable');
+        assert(variableExists(action.variable),
+          gameWide ? `Event "${event.name || event.id}" runs on every level, so the variable "${action.variable}" has to exist on all of them`
+            : 'Action references an unknown variable');
         if (isExpression(action.value)) expression(action.value);
         else {
           scalar(action.value);

@@ -268,6 +268,20 @@ test('a DEHACKED [STRINGS] block overrides the language table for what the playe
   assert.equal(project.strings.GOTARMOR, 'picked up a light armor vest.');
 });
 
+test('a DEHACKED [STRINGS] key is the English text to replace, not a keyword', () => {
+  // Freedoom 1's patch renames `"No Clipping 1"` and `"No Clipping 2"` this way. Writing those keys
+  // into the table as keywords made `validateProject` refuse the import outright ("Invalid language
+  // keyword"), so the whole IWAD could not be loaded — the patch substitutes by text, as a `Text`
+  // block does.
+  const dehacked = 'Patch File for DeHackEd v3.0\n\n[STRINGS]\nNo Clipping 1 = idclip\nNo Clipping 2 = iddt\n';
+  const { project } = importWadMap(minimalWad([['DEHACKED', Buffer.from(dehacked)]]), 'CUSTOM', {
+    languageSources: [{ name: 'language.enu', text: 'STSTR_NOMSG = "No Clipping 1";' }],
+  });
+  assert.equal(project.strings.STSTR_NOMSG, 'idclip');
+  assert.equal(project.strings['No Clipping 1'], undefined);
+  assert.equal(project.strings['No Clipping 2'], undefined);
+});
+
 /** A tilted quad as a GLB: flat at model x=0, 40 high at model x=100, spanning depth ±100. */
 function hillModelSource() {
   const verts = new Float32Array([0, 0, -100, 100, 40, -100, 100, 40, 100, 0, 0, 100]);

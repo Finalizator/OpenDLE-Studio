@@ -116,3 +116,32 @@ test('a scripted flashlight is switched by its rule, not twice by the rule and t
   stepRuntime(plain, plainState, 1 / 60, new Set(), new Set());
   assert.equal(plainState.flashlight.on, true, 'the engine key still works when no sheet scripts it');
 });
+
+test('a game-wide rule may only use variables that exist on every level', () => {
+  const project = createProject();
+  project.events = [];
+  project.assets = [];
+  project.variables = { ...(project.variables || {}), tally: 0 };
+  installScriptletRules(project, { id: 'probe', name: 'Probe', sheetId: 'engine_probe_sheet', scope: 'game' },
+    [{ id: 'engine_probe_rule', name: 'probe_rule', condition: { type: 'onStart' }, conditions: [], once: true,
+      actions: [{ type: 'addVariable', variable: 'tally', value: 1 }] }]);
+  const data = structuredClone(levelData(project));
+  project.game = { version: 1, entry: 'MAP01', active: 'MAP01', levels: [
+    { id: 'MAP01', name: 'First', next: 'MAP02', secretNext: null, data, assetIds: [] },
+    { id: 'MAP02', name: 'Second', next: null, secretNext: null,
+      data: { ...structuredClone(data), variables: {}, eventSheets: [], events: [], eventGroups: [] }, assetIds: [] },
+  ] };
+  // Before: this validated on MAP01 and then stopped the game on MAP02 with
+  // `Event "probe_rule" references missing variable "tally"` — the player's session ended at the exit.
+  assert.throws(() => validateProject(project, { gameLevelIds: ['MAP01', 'MAP02'] }),
+    /has to exist on all of them/);
+
+  // The variable on every level is the supported shape, and it runs on the second map.
+  project.game.levels[1].data.variables = { tally: 0 };
+  validateProject(project, { gameLevelIds: ['MAP01', 'MAP02'] });
+  selectGameLevel(project, 'MAP02');
+  const state = createRuntime(project, { gameMode: true, screen: 'playing' });
+  state.hasGame = true; state.playerStats.health = 100;
+  for (let index = 0; index < 3; index++) stepRuntime(project, state, 1 / 60, new Set());
+  assert.equal(state.variables.tally, 1);
+});

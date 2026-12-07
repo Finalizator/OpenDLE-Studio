@@ -61,8 +61,11 @@ export function gameScopedSheets(project) {
   };
 }
 
-/** Puts the game-wide sheets back into the live arrays; the caller's copies win. Idempotent. */
-function mergeGameScopedSheets(project, scoped) {
+/**
+ * Puts the game-wide sheets into a project's live arrays; the copies in `scoped` win. Idempotent, so
+ * it is safe both after loading level data and on a copy of it.
+ */
+export function applyGameScopedSheets(project, scoped) {
   if (!scoped) return;
   const ids = new Set(scoped.eventSheets.map(sheet => sheet.id));
   project.eventSheets = [...(project.eventSheets || []).filter(sheet => !ids.has(sheet.id)),
@@ -192,7 +195,7 @@ export function selectGameLevel(project, id) {
   // that counts, so a stale copy cannot switch the catalogue out from under the rules.
   delete data.addons;
   Object.assign(project, data);
-  mergeGameScopedSheets(project, scoped);
+  applyGameScopedSheets(project, scoped);
   game.active = id;
   return project;
 }
@@ -375,7 +378,7 @@ export function assembleGameLevels(entries, entryId, title, routes = new Map()) 
   // A game-wide sheet is not part of the level it was written on, so it is written once beside the
   // monster table; each level gets it back when it is selected. Merged after the level's own data,
   // whose arrays would otherwise replace it.
-  mergeGameScopedSheets(project, sharedGameSheets);
+  applyGameScopedSheets(project, sharedGameSheets);
   if (JSON.stringify(project).length > LIMITS.gameBytes) {
     throw new Error(`Imported game exceeds the ${LIMITS.gameBytes / 1024 / 1024} MiB portable project limit`);
   }

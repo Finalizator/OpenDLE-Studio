@@ -7,7 +7,7 @@
  * unmorph restores the original actor, its health and its frames.
  */
 
-import { projectActorIndex, setActorState } from './actor-runtime.js';
+import { actorFlag, actorOf, projectActorIndex, setActorState } from './actor-runtime.js';
 import { applyActorSpriteStates } from './sprite-animation.js';
 
 const TIC_RATE = 35;
@@ -67,6 +67,10 @@ export function morphEntity(project, state, entity, className, { duration = 0, s
   entity.health = Math.max(1, Math.round(entity.maxHealth * ratio));
   entity.radius = actor.radius ?? entity.radius;
   entity.height = actor.height ?? entity.height;
+  // Flight is the class's, like its size: a walker morphed into a Cacodemon has to fly, and a
+  // flyer morphed into a Zombieman has to walk. It was not restored at all, so the new form kept
+  // the old form's answer and the AI moved it on the wrong path.
+  entity.floating = actorFlag(actor, 'FLOAT', entity);
   entity.actorResolved = true;
   entity.actorState = undefined;
   setActorState(project, entity, 'Spawn', { restart: true });
@@ -99,6 +103,10 @@ export function unmorphEntity(project, state, entity, force = false) {
   entity.height = saved.height ?? entity.height;
   if (saved.spriteStates) entity.spriteStates = saved.spriteStates;
   if (saved.spriteAsset) entity.spriteAsset = saved.spriteAsset;
+  // The original's flight comes back with the rest of its shape, or a Cacodemon that spent the
+  // fight as a chicken would walk home.
+  const original = actorOf(project, entity);
+  entity.floating = original ? actorFlag(original, 'FLOAT', entity) : false;
   entity.morph = null;
   entity.actorResolved = true;
   entity.actorState = undefined;

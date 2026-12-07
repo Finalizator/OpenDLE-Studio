@@ -739,15 +739,25 @@ export function importWadMap(wad, mapName, { encodeImage, images, sounds = new M
   const patchedStrings = actorImport?.strings || {}, patchedTexts = actorImport?.texts || {};
   if (Object.keys(patchedStrings).length || Object.keys(patchedTexts).length) {
     project.strings ||= {};
-    Object.assign(project.strings, patchedStrings);
     // A `Text` block is `old text` followed by `new text` with no key, so it is matched against
     // the values already in the table.
-    for (const [from, to] of Object.entries(patchedTexts)) {
+    const substitute = (from, to) => {
       const old = from.trim();
+      let replaced = false;
       for (const [key, value] of Object.entries(project.strings)) {
-        if (typeof value === 'string' && value.trim() === old) project.strings[key] = to;
+        if (typeof value === 'string' && value.trim() === old) { project.strings[key] = to; replaced = true; }
       }
+      return replaced;
+    };
+    for (const [from, to] of Object.entries(patchedStrings)) {
+      // DEHACKED substitutes by text, not by keyword: a `[STRINGS]` key is normally the English
+      // sentence to replace (`"No Clipping 1" = "idclip"`), and only a keyword-shaped key that
+      // matched nothing is a table entry of its own. Writing every key in as a keyword made the
+      // table refuse the import ("Invalid language keyword"), so Freedoom 1 — whose DEHACKED
+      // patch renames two cheat messages — could not be imported at all.
+      if (!substitute(from, to) && /^[A-Za-z0-9_$.]+$/.test(from)) project.strings[from] = to;
     }
+    for (const [from, to] of Object.entries(patchedTexts)) substitute(from, to);
   }
   // Sound names in DECORATE/ZScript states are logical (`grunt/sight`), so the
   // SNDINFO table is compiled once into the project and resolves at playback.

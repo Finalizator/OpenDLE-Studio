@@ -5,6 +5,7 @@ import { createRuntime, stepRuntime } from '../shared/runtime.js';
 import { morphEntity, unmorphEntity, tickMorphs } from '../shared/morph.js';
 import { parseCameraTextures, bindCameraTexture } from '../shared/cameratextures.js';
 import { ACTIONS } from '../shared/actor-runtime.js';
+import { enemyFloats } from '../shared/combat.js';
 
 function actor(id, name, { health = 100, radius = 20, height = 56, sprite = 'MONS' } = {}) {
   return { id, name, flags: { MONSTER: true }, health, radius, height,
@@ -183,4 +184,28 @@ test('a morph and a camera binding survive saving and loading', async () => {
   assert.equal(loaded.actorName, 'Pig', 'the morph is part of the save');
   assert.ok(loaded.morph, 'and so is what it will restore');
   assert.deepEqual([...restored.runtime.cameraTextures], [['MONITOR', { cameraId: 'cam1', fov: 100 }]]);
+});
+
+test('flight belongs to the form: a morph to a flyer flies, and the original class gets it back', () => {
+  const project = morphProject();
+  // One walker and one flyer, told apart only by the class flag the AI reads.
+  project.actors.push({ ...actor('actor_float', 'FloatMon', { sprite: 'FLOA' }), flags: { MONSTER: true, FLOAT: true } });
+  project.assets.push({ id: 'asset_FLOA0', name: 'FLOA0', kind: 'sprite', width: 24, height: 24,
+    offsetX: 12, offsetY: 24, src: 'data:image/png;base64,iVBORw0KGgo=' });
+  project.map.entities.push({ id: 'float1', name: 'FloatMon', type: 'enemy', x: 128, y: 64, angle: 0,
+    health: 100, actorId: 'actor_float', actorName: 'FloatMon', spriteAsset: 'asset_FLOA0' });
+  const state = createRuntime(project);
+  const walker = state.entities.find(entity => entity.id === 'imp1');
+  const flyer = state.entities.find(entity => entity.id === 'float1');
+  assert.equal(enemyFloats(walker), false);
+  assert.equal(enemyFloats(flyer), true);
+
+  // Before: the morph swapped class, size, health and frames but never flight, so the new form kept
+  // the old form's answer and the AI moved it on the wrong path — a walking flyer, a flying walker.
+  morphEntity(project, state, walker, 'FloatMon');
+  assert.equal(enemyFloats(walker), true, 'the walker now flies');
+  morphEntity(project, state, flyer, 'Pig');
+  assert.equal(enemyFloats(flyer), false, 'the flyer now walks');
+  unmorphEntity(project, state, flyer, true);
+  assert.equal(enemyFloats(flyer), true, 'and the flyer gets its flight back');
 });

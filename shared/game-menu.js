@@ -470,12 +470,16 @@ export function installGameMenu(project, assets, definitions = [], warnings = []
       { binding: 'game:saveStatus', fontSize: 7 * sy });
   }
   function clearPage(name) {
+    // A paginated menu's later screens are pages of their own (`name_page2` …). Leaving them
+    // behind kept the earlier definition's rows: a mod that overrides a long stock options menu
+    // showed its rows *and* the base game's.
+    const doomed = [name, ...[...pages].filter(entry => entry.startsWith(`${name}_page`))];
     const removed = new Set(hud.elements.filter(item => project.events.some(event =>
-      event.condition.type === 'gameScreen' && event.condition.screen === name &&
+      event.condition.type === 'gameScreen' && doomed.includes(event.condition.screen) &&
       event.actions.some(action => action.elementId === item.id))).map(item => item.id));
     hud.elements = hud.elements.filter(item => !removed.has(item.id));
     project.events = project.events.filter(event => !event.actions.some(action => removed.has(action.elementId)) && !removed.has(event.condition.elementId));
-    pages.delete(name);
+    for (const entry of doomed) pages.delete(entry);
   }
   function installClassicOptions() {
     clearPage('settings'); clearPage('audio');
@@ -595,6 +599,13 @@ export function installGameMenu(project, assets, definitions = [], warnings = []
         }
         selectors.delete(pageName);
         page(pageName, menu.name, null, null, menu.kind === 'listmenu', 'none');
+        // Redefining the entry screen replaced the generated title page, and the TITLEPIC backdrop
+        // went with it: GZDoom keeps drawing `gameinfo.titlepage` behind a MainMenu, so a mod's
+        // own MainMenu left a transparent panel over a black canvas instead of the title screen.
+        if (pageName === project.gameMenus.entry && title) {
+          const backdrop = hud.elements.find(item => item.name === `${menu.name} background`);
+          if (backdrop) Object.assign(backdrop, { type: 'image', assetId: title.id, text: '' });
+        }
         let x = 86, y = 40, spacing = 16, activePage = pageName, pageNumber = 1;
         let currentFont = menuFont, currentTint = null;
         const applyFont = item => {
@@ -658,7 +669,7 @@ export function installGameMenu(project, assets, definitions = [], warnings = []
             // A directive missing its string (`StaticText 34, 24` with no third argument) leaves
             // nothing to draw; an empty row keeps the rest of the menu and the import alive.
             const text = type.startsWith('staticpatch') ? args[2] : label(args[2]) || '';
-            applyFont(element(pageName, image ? 'image' : 'text', text, Number(args[0]) - (type === 'staticpatchcentered' ? image.width / 2 : type === 'statictextcentered' ? 100 : 0), Number(args[1]),
+            applyFont(element(activePage, image ? 'image' : 'text', text, Number(args[0]) - (type === 'staticpatchcentered' ? image.width / 2 : type === 'statictextcentered' ? 100 : 0), Number(args[1]),
               image?.width || 200, image?.height || 12, { text: image ? '' : text,
                 align: type === 'statictextcentered' ? 'center' : 'left', ...(image ? { assetId: image.id } : {}) }));
           } else if (['patchitem', 'textitem', 'submenu', 'command'].includes(type)) {
@@ -707,7 +718,9 @@ export function installGameMenu(project, assets, definitions = [], warnings = []
         // GZDoom populates these rows at runtime, outside the MENUDEF text.
         if (menu.name.toLowerCase() === 'episodemenu') {
           for (const episode of episodes) {
-            applyFont(button(activePage, episode.name, y, episodeActions(episode), episode.patch, x));
+            // `name = "$TXT_EP1"` is a language reference here too, and the engine's own episode
+            // page resolves it; the MENUDEF copy drew the keyword.
+            applyFont(button(activePage, label(episode.name), y, episodeActions(episode), episode.patch, x));
             y += spacing;
           }
         } else if (menu.name.toLowerCase() === 'skillmenu') {
