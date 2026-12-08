@@ -7543,9 +7543,16 @@ async function beginPreview(gameMode = false, resumeSettings, start = false, lev
     // one more thing the collector had to walk on every pause. The editor shares it between
     // undo snapshots for the same reason.
     const playable = stripInactiveLevels(project, playing);
-    const snapshot = structuredClone({ ...playable, actors: undefined });
+    // The payloads are shared rather than copied, for the same reason as the actor table below:
+    // a project holding a 206 MB model is 289 MB of base64, and cloning it for every Play costs
+    // most of a gigabyte. That copy is what took the renderer down when Play was pressed on a
+    // level with one big model in it — the runtime only ever reads an asset, and the objects are
+    // copied so a write could not reach the editor's copy anyway.
+    const snapshot = structuredClone({ ...playable, actors: undefined, assets: [] });
     delete snapshot.actors;
     if (project.actors !== undefined) snapshot.actors = project.actors;
+    if (project.assets !== undefined) snapshot.assets = project.assets.map(asset => ({ ...asset }));
+    else delete snapshot.assets;
     if (snapshot.game) selectGameLevel(snapshot, playing);
     const restored = savedGame ? restoreGameSave(snapshot, savedGame, identity) : null;
     installIntermission(snapshot);

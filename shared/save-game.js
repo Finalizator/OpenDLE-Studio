@@ -133,6 +133,23 @@ function canonical(value) {
   return `{${Object.keys(value).filter(key => value[key] !== undefined).sort().map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`;
 }
 
+/**
+ * What one asset contributes to a save's identity, without its bytes.
+ *
+ * The identity is what refuses a save taken in a different game; it is not a signature. It used to
+ * be built from the whole project, so a level holding a 206 MB model meant serialising 289 MB of
+ * base64 — several times over, through a recursive canonicaliser that concatenates — and that is
+ * what took the renderer down the moment Play was pressed. A stored asset already carries a content
+ * hash in its file name; one that has never been saved is described by its length and its ends,
+ * which no genuinely different payload matches by accident.
+ */
+function identityAsset(asset) {
+  if (!asset || typeof asset !== 'object') return asset;
+  const { src, ...meta } = asset;
+  const payload = typeof src === 'string' ? src : '';
+  return { ...meta, bytes: payload.length, ends: payload.length > 128 ? `${payload.slice(0, 64)}…${payload.slice(-64)}` : payload };
+}
+
 /** Compute once from the unmodified preview project, including every level and embedded asset. */
 export async function gameSaveIdentity(project) {
   let content = project;
@@ -143,7 +160,9 @@ export async function gameSaveIdentity(project) {
       game: { ...project.game, active: project.game.entry, levels: project.game.levels.map(level =>
         level.id === project.game.active ? { ...level, data: activeData } : level) } };
   }
-  const text = canonical(content);
+  // Assets are described, never serialised: this is the whole point of `identityAsset`.
+  const text = canonical(content.assets === undefined ? content
+    : { ...content, assets: content.assets.map(identityAsset) });
   // `crypto.subtle` only exists in a secure context. The studio is happy to be opened over the
   // network (a phone on the same wifi, another machine on `http://192.168.…`), and there the
   // engine used to fail every preview with "Cannot read properties of undefined (reading

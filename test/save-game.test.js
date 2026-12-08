@@ -68,6 +68,25 @@ test('named monster RNG streams continue across carried level progress', () => {
   assert.equal(createRuntime(project).doomRandom.streams.size, 0, 'a new game starts fresh streams');
 });
 
+// Building the identity by serialising the whole project cost the renderer a gigabyte the moment
+// Play was pressed on a level holding a 206 MB model, and the window died before it loaded.
+test('a save identity describes the payloads instead of serialising them', async () => {
+  const payload = length => `data:audio/wav;base64,${'A'.repeat(64)}${'B'.repeat(Math.max(0, length - 128))}${'C'.repeat(64)}`;
+  const base = createProject();
+  base.assets = [];
+  const withPayload = src => ({ ...structuredClone(base), assets: [{ id: 'sound_a', name: 'Sound', kind: 'sound', src }] });
+  const identity = await gameSaveIdentity(withPayload(payload(2000000)));
+  assert.equal(await gameSaveIdentity(withPayload(payload(2000000))), identity, 'the same bytes give the same identity');
+  assert.notEqual(await gameSaveIdentity(withPayload(payload(2000001))), identity, 'a longer payload is a different game');
+  assert.notEqual(await gameSaveIdentity(withPayload(`${payload(2000000).slice(0, -1)}D`)), identity,
+    'a payload that ends differently is a different game');
+  // The middle of a payload is not read: this is a check against loading a save into the wrong
+  // game, not a signature, and reading 289 MB of base64 for every Play press is what crashed.
+  const middle = payload(2000000);
+  const swapped = `${middle.slice(0, 1000)}Z${middle.slice(1001)}`;
+  assert.equal(await gameSaveIdentity(withPayload(swapped)), identity);
+});
+
 test('identity covers all content, uses stable object order and ignores active campaign selection', async () => {
   const a = createProject(), b = createProject();
   a.assets = []; b.assets = [];
