@@ -105,8 +105,8 @@ under `data/`, one folder each, with a small list beside them:
 | `data/projects/<id>/project.json` | one stored project: the document, with a `file` where an asset's bytes were |
 | `data/projects/<id>/assets/*` | that project's models, images, sounds, music and fonts |
 | `data/projects/<id>/superseded-rev<rev>.json` | a copy a conflicting save replaced, kept so nothing is lost |
-| `data/projects/<id>.json` | the single file older installations wrote (still read, replaced on save) |
-| `data/project.json` | the single project file of an older installation |
+| `data/projects/<id>.json` | the single file older installations wrote (split into a folder on start) |
+| `data/project.json` | the single project file of an older installation (split into a folder on start) |
 
 The `<id>` is a file-safe slug of the project title (`Imported WAD game` →
 `imported-wad-game`), so an installation that still has the old single
@@ -135,8 +135,16 @@ revisions are explicit errors, never a silent fallback to a blank or old seed pr
 These guarantees cover ordinary write failures on a single running service; they are not a
 power-loss-durable database or coordination between two server processes sharing one data folder.
 
-The old one-file format is still read, so an installation that predates this is not stranded; the
-next save moves it into a folder and retires `projects/<id>.json`.
+The old one-file format is still read, so an installation that predates this is not stranded: the
+store splits it into a folder and retires `projects/<id>.json` at start-up, not at the next save.
+`ProjectStore.migrateStoredProjects()` walks the list once per start and converts every project
+that still keeps its payloads inline, so a 69 MiB `data/project.json` written by an older build
+becomes a 2.8 MiB document beside 703 asset files the first time the studio opens. A folder
+document is left alone, which makes this idempotent, and a read-only data folder only warns — the
+project stays readable and the next start tries again. The old single file is deleted only after
+the folder names every asset file it holds, so a half-written folder cannot take the last complete
+copy with it. A single-file document the list does not mention is not touched: nothing knows whose
+it is.
 
 **A saved project is self-contained.** Everything the project needs to load and play is in its
 folder: every asset payload is in `assets/` (and a `src` that is a URL or a `blob:` is refused by

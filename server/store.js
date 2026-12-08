@@ -125,6 +125,7 @@ export class ProjectStore {
     // in memory so opening and switching behave the same way.
     this.documents = new Map();
     if (this.directory) this.load();
+    if (this.directory) this.migrateStoredProjects();
     // Older imports reach only 36 units and 56 up, which cannot take an item from a
     // ledge; this is idempotent and the next save keeps it.
     upgradePickupReach(this.project);
@@ -352,6 +353,93 @@ export class ProjectStore {
       temporary: Boolean(this.activeEntry()?.temporary) };
   }
 
+  /**
+   * Splits a project that still keeps its assets as base64 inside one JSON file.
+   *
+   * The store has written the folder format for a while, but an installation that predates it — or
+   * a project copied in by hand — still holds every texture, sound and model as a data URL inside a
+   * single document. That is the format the person meant when they said a project should store its
+   * assets in their own formats: a hundred-megabyte `project.json` that has to be parsed whole to
+   * read one number, cannot be diffed, and grows again on every save.
+   *
+   * Opening the project is the moment to split it, and the split is exactly what the next save
+   * would have done. A folder document is left alone, so this is idempotent, and a read-only
+   * installation keeps working because a failure here only warns.
+   */
+  migrateEntry(entry, index = this.index) {
+    if (!this.directory || !entry) return false;
+    // A read-only folder is a reason to stop trying, not a reason to warn on every start.
+    this.migrationFailures = this.migrationFailures ?? new Set();
+    if (this.migrationFailures.has(entry.id)) return false;
+    // The write replaces the index, so it has to mutate the entry inside the copy that becomes it.
+    const next = structuredClone(index);
+    const target = next.projects?.find(candidate => candidate.id === entry.id) ?? entry;
+    let previousFile, saved;
+    try {
+      previousFile = this.fileFor(target);
+      if (!existsSync(previousFile)) return false;
+      saved = JSON.parse(readFileSync(previousFile, 'utf8'));
+      // Already a folder: nothing to split, so this is safe to run on every start.
+      if (isFolderDocument(saved)) return false;
+    } catch (error) {
+      this.migrationFailures.add(entry.id);
+      console.warn(`OpenDLE studio: ${entry.id} could not be checked for its storage format: ${error.message}`);
+      return false;
+    }
+    let project, revision;
+    try { ({ project, revision } = readSaved(previousFile)); }
+    catch (error) {
+      // A document that cannot be read is the loader's problem to report, not this one's.
+      return false;
+    }
+    // A migration of a project that is not the open one must not replace what is open.
+    const open = target.id === next.active ? null : { project: this.project, revision: this.revision };
+    try {
+      this.persist(target, project, revision, next);
+    } catch (error) {
+      this.migrationFailures.add(entry.id);
+      console.warn(`OpenDLE studio: ${entry.id} stays in one file for now: ${error.message}`);
+      return false;
+    }
+    if (open) {
+      this.project = open.project;
+      this.revision = open.revision;
+    }
+    // The payloads are files beside the document now, so the old single file is a second, inline
+    // copy of everything. It is only removed once the folder names every asset file it holds, so a
+    // half-written folder cannot take the last complete copy with it.
+    if (dirname(previousFile) !== dirname(this.fileFor(target)) && this.folderComplete(target)) {
+      try { rmSync(previousFile, { force: true }); }
+      catch (error) { console.warn(`OpenDLE studio: the old ${basename(previousFile)} could not be removed: ${error.message}`); }
+    }
+    return true;
+  }
+
+  /**
+   * Splits every project the store lists, not just the one this start opened.
+   *
+   * Migration on open leaves a project untouched until somebody opens it, which is fine for a
+   * document whose payloads are already files (checking one costs one small `project.json`) and
+   * wrong for the ones that are not: they keep growing on every save and cannot be read. One
+   * wasted read per folder-format project buys converting the rest on the first start.
+   */
+  migrateStoredProjects() {
+    for (const entry of [...this.index.projects]) this.migrateEntry(entry);
+  }
+
+  /** True when every asset file a saved folder document names is on disk. */
+  folderComplete(entry) {
+    let saved;
+    try { saved = JSON.parse(readFileSync(this.fileFor(entry), 'utf8')); } catch { return false; }
+    if (!isFolderDocument(saved)) return false;
+    const directory = dirname(this.fileFor(entry));
+    for (const asset of saved.project.assets || []) {
+      if (typeof asset.file !== 'string' || !asset.file) continue;
+      if (!existsSync(resolve(directory, asset.file))) return false;
+    }
+    return true;
+  }
+
   open(id) {
     const entry = this.index.projects.find(candidate => candidate.id === id);
     if (!entry) {
@@ -368,6 +456,7 @@ export class ProjectStore {
         throw error;
       }
       ({ project, revision } = readSaved(file));
+      this.migrateEntry(entry);
     } else {
       const saved = this.documents.get(entry.id);
       if (!saved) {

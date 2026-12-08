@@ -332,6 +332,52 @@ test('a studio project that was one JSON file moves into a folder and leaves no 
   assert.equal(existsSync(join(directory, 'projects', adopted.projectId, PROJECT_FILE)), true);
 });
 
+// Opening a project is enough to split it: an installation whose document predates the folder
+// format used to keep its base64 until somebody saved, so a 69 MiB project.json survived every
+// version that could have read it.
+test('starting the studio splits a single-file project without waiting for a save', t => {
+  const directory = withDirectory(t), path = join(directory, 'project.json');
+  const project = projectWithAssets();
+  const seeded = new ProjectStore(path);
+  const adopted = seeded.adopt(project, project.title);
+  // An installation from before the folder format: the document with its payloads inline.
+  const legacy = join(directory, 'projects', `${adopted.projectId}.json`);
+  writeFileSync(legacy, JSON.stringify({ project: seeded.snapshot().project, revision: adopted.revision }));
+  const index = JSON.parse(readFileSync(join(directory, 'projects.json'), 'utf8'));
+  index.projects[0].file = `projects/${adopted.projectId}.json`;
+  writeFileSync(join(directory, 'projects.json'), JSON.stringify(index));
+
+  const store = new ProjectStore(path);
+  assert.equal(store.snapshot().project.assets[0].src, dataUrl('audio/wav', 'RIFFaaaaWAVE'),
+    'the payloads are still data URLs in memory, which is what the renderer reads');
+  const document = readFileSync(join(directory, 'projects', adopted.projectId, PROJECT_FILE), 'utf8');
+  assert.equal(document.includes('data:'), false, 'the document on disk holds no base64 payloads');
+  assert.equal(document.includes('RIFFaaaaWAVE'.toString('base64')), false, 'not even the payload bytes');
+  const packed = JSON.parse(document);
+  assert.ok(packed.project.assets.every(asset => typeof asset.file === 'string'),
+    'every asset names the file its bytes live in');
+  for (const asset of packed.project.assets) assert.equal(existsSync(join(directory, 'projects', adopted.projectId, asset.file)), true);
+  assert.equal(existsSync(legacy), false, 'the inline copy is gone');
+  assert.equal(JSON.parse(readFileSync(join(directory, 'projects.json'), 'utf8')).projects[0].file,
+    `projects/${adopted.projectId}/${PROJECT_FILE}`, 'the index points at the folder');
+  assert.deepEqual(readdirSync(join(directory, 'projects', adopted.projectId, ASSET_DIRECTORY)).length, 2,
+    'the three payloads became two files, because the two identical sounds share one');
+});
+
+test('a legacy project at the top of the project folder is adopted, split and retired on start', t => {
+  const directory = withDirectory(t), path = join(directory, 'project.json');
+  const project = projectWithAssets();
+  // The first format: one `project.json` beside the index, with no project list at all.
+  writeFileSync(path, JSON.stringify(project));
+  const store = new ProjectStore(path);
+  assert.equal(store.snapshot().project.title, 'Folder project');
+  const id = store.snapshot().projectId;
+  assert.equal(existsSync(join(directory, 'projects', id, PROJECT_FILE)), true);
+  assert.equal(readFileSync(join(directory, 'projects', id, PROJECT_FILE), 'utf8').includes('data:'), false);
+  assert.equal(existsSync(path), false, 'the 69 MiB single file this replaces is retired');
+  assert.deepEqual(new ProjectStore(path).snapshot().project.assets[0].src, dataUrl('audio/wav', 'RIFFaaaaWAVE'));
+});
+
 // Self-containment is a property, not a promise: everything a project needs is in its folder, and
 // nothing in the document points at a file, a URL or another asset.
 test('a saved project is self-contained: no external reference survives the split', () => {
