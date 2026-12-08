@@ -49,6 +49,9 @@ const ICONS = {
   marker: { circles: [[7, 7, 3]], paths: ['M7 1v12M1 7h12'] },
   sprite: { paths: ['M2 2h10v10H2z', 'M3 9l3-3 2 2 3-4'], circles: [[4.5, 4.5, .8]] },
   panel: { paths: ['M3 2l8 2v8l-8-2z'] },
+  // A generated collision shape: the parent's boxed outline, dashed because it is only drawn in
+  // the editor and never in play.
+  collision: { paths: ['M2.6 2.6h8.8v8.8H2.6z', 'M2.6 2.6l8.8 8.8M11.4 2.6L2.6 11.4'], dashed: true },
 };
 
 const FALLBACK = { paths: ['M3.4 3.4h7.2v7.2H3.4z'] };

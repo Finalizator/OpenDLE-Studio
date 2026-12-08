@@ -157,6 +157,48 @@ rule branch is omitted and reported rather than running actions without that gat
 Unsupported actions can be omitted individually; a parent with surviving child
 rules keeps its conditions even when all of its own actions were omitted.
 
+## Generate a collision mesh
+
+A model drawn in a scene is not something the player can walk into until it has a
+body. Godot's **Mesh** menu builds one from the mesh itself; here the same three
+shapes are offered as **Generate collision mesh**:
+
+| Shape | What it collides as | Use it for |
+| --- | --- | --- |
+| Trimesh | The model's own faces | Static level geometry: walls, ramps, floors, cut Blockbench props. |
+| Convex hull | The hull of the same faces | Static props with a simpler contact, and any moving body. |
+| Bounding box | The size the model measured | A cheap stand-in, or a primitive mesh node. |
+
+1. Select a node with a **Model** or a mesh (**Box**, **Sphere**, and so on).
+2. In **Collision**, press **Generate collision mesh**.
+3. The node gains a **CollisionShape3D** child, measured from that node's own
+   geometry at its current scale, and the collider moves into the child: the
+   node no longer carries a separate **Physics** body.
+4. Turn on **Show collision mesh** in the child's **Collision** category to draw
+   it. It is invisible until then, and it is never drawn during play.
+
+A trimesh can only be static; choosing **Dynamic** or **Kinematic** for the body
+uses the convex hull of the same faces instead of quietly turning the shape into a
+box. **Re-measure** updates the stored size after the model or its scale changed;
+**Remove** deletes the shape and the node stops being solid. A collision shape
+follows the node above it, so move the node rather than the shape; selecting the
+shape on its own and transforming it is refused with that explanation.
+
+The generated shape stores only the mode, the body and the measured size — not the
+triangles. Play reads the parent's own model, so a shape can never drift from the
+mesh it was made from, and a project stays small.
+
+In the layout, select a model object and press **Generate collision mesh** in the
+**Collision mesh** section. The object is captured into a node scene, the
+collision shape is added under it, and the placed instance takes the object's
+place: one layout object that is now a node scene. Rules that named the old object
+name its copy. This is the layout-side equivalent of Godot's `-colonly` import
+suffix — the model is replaced by the thing that is solid.
+
+Godot's import-time name suffixes (`-col`, `-colonly`, `-convcol`) are not read
+from glTF node names here: a model is imported as one asset, so there is no
+per-node mesh to suffix. Generate the shape instead, in either editor.
+
 ## Projected terminal setup
 
 The example includes a keypad and chassis:

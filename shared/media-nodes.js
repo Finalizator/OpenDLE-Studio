@@ -1,5 +1,7 @@
 export const NODE_KINDS = Object.freeze([
   'node3d', 'marker', 'mesh', 'sprite', 'sound', 'projector', 'terminal', 'panel', 'light', 'zone', 'enemy', 'pickup', 'ramp', 'camera',
+  // A generated collision shape: the body its parent node gets. See `scene-nodes.js`.
+  'collision',
 ]);
 
 export const MEDIA_NODE_DEFAULTS = Object.freeze({

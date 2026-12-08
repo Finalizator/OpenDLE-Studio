@@ -21,7 +21,8 @@ import { nodeIcon } from './node-icons.js';
 import { askObjectExport, downloadNodeFile } from './export-object.js';
 import { askDeleteObject } from './delete-object.js';
 import { entityReferences, stripEntityReferences, rewriteEntityReferences, referenceLabel } from '/shared/references.js';
-import { SCENE_NODE_TYPES, createSceneNode, sceneNodeLabel, sceneNodeDimensions, sceneNodeSupportsTilt, transformSceneNodes } from '/shared/scene-nodes.js';
+import { SCENE_NODE_TYPES, COLLISION_NODE_TYPE, createSceneNode, addCollisionNode, collisionParent, collisionPhysics, resizeCollisionNode, sceneNodeLabel, sceneNodeDimensions, sceneNodeSupportsTilt, transformSceneNodes } from '/shared/scene-nodes.js';
+import { COLLISION_MODES, COLLISION_MODE_LABELS } from '/shared/model-collision.js';
 import { rotationDetent } from '/shared/gizmo-math.js';
 
 // A scene object editor laid out like Godot's scene dock and inspector: the node tree
@@ -32,8 +33,10 @@ import { rotationDetent } from '/shared/gizmo-math.js';
 /** Icons are text glyphs, one per object type, so the tree needs no image assets. */
 const TYPE_LABELS = { scene: 'Scene', enemy: 'Enemy', pickup: 'Pickup', light: 'Light', decoration: 'Decoration', ramp: 'Ramp', zone: 'Zone', camera: 'Camera' };
 const GRID = 32;
+/** The colour of a generated collision mesh, so it never reads as artwork. */
+const COLLISION_COLOR = '#f2a65a';
 /** Godot's inspector groups; a row is only shown when the object has that data. */
-const CATEGORIES = ['Transform', 'Node', 'Visual', 'Mesh', 'Sprite plane', 'Sound', 'Projector', 'Terminal', 'Panel', 'Model', 'Physics', 'Joints', 'Light', 'Camera', 'Interaction area', 'Script'];
+const CATEGORIES = ['Transform', 'Node', 'Visual', 'Mesh', 'Sprite plane', 'Sound', 'Projector', 'Terminal', 'Panel', 'Model', 'Collision', 'Physics', 'Joints', 'Light', 'Camera', 'Interaction area', 'Script'];
 
 export function createSceneObjectEditor({ callbacks }) {
   const state = {
@@ -688,6 +691,35 @@ export function createSceneObjectEditor({ callbacks }) {
     return input;
   }
 
+  /* ------------------------------------------------------------- collision */
+
+  const collisionChildOf = id => (scene()?.entities || []).find(entity => entity.collision && entity.parentId === id) || null;
+
+  /** Godot offers its mesh menu on a mesh; a node needs geometry before it can be made solid. */
+  function canGenerateCollision(entity) {
+    return Boolean(entity && !entity.collision && (entity.modelAsset || entity.mesh) && !collisionChildOf(entity.id));
+  }
+
+  function generateCollision(entity) {
+    const asset = (callbacks.assets() || []).find(candidate => candidate.id === entity.modelAsset) || null;
+    let created = null;
+    try {
+      editScene(next => { created = addCollisionNode(next, entity.id, { asset }); },
+        `Collision shape generated for ${entity.name}`);
+    } catch (error) { callbacks.status(error.message, true); return; }
+    if (!created) return;
+    select(created.id);
+    callbacks.status(`${created.name} generated from ${entity.name}; nothing is drawn until Show collision mesh is on`, false);
+  }
+
+  function generateButton(entity) {
+    const button = el('button', 'Generate collision mesh');
+    button.className = 'scene-collision-generate';
+    button.title = 'Build a CollisionShape3D child from this node\'s own geometry, the way Godot\'s mesh menu does';
+    button.addEventListener('click', () => generateCollision(entity));
+    return button;
+  }
+
   /**
    * A sprite or model slot. An imported game has thousands of sprites, so the row shows
    * the current asset and opens the searchable picker instead of a list of every asset.
@@ -1143,10 +1175,128 @@ export function createSceneObjectEditor({ callbacks }) {
           editor: numberEditor(target.modelScale ?? 32, { min: .001, max: 4096, step: 1, onChange: value => set('modelScale', value, 'Model scale updated') }),
         });
       }
+      if (!isRoot && canGenerateCollision(target) && visible('Collision mesh')) {
+        shown++;
+        propertyRow(dom.properties, { label: 'Collision mesh', value: '', editor: generateButton(target) });
+      }
+    });
+
+    // Godot's CollisionShape3D: a generated shape is a node of its own, with the mode that
+    // decides what the parent collides as and the switch that draws it in the editor.
+    if (!isRoot && target.collision) rows('Collision', () => {
+      const shape = target.collision;
+      const parent = collisionParent(current.entities, target);
+      if (visible('Shape')) {
+        shown++;
+        propertyRow(dom.properties, {
+          label: 'Shape', value: shape.mode,
+          editor: selectEditor(COLLISION_MODES.map(mode => [mode, COLLISION_MODE_LABELS[mode]]), shape.mode,
+            value => {
+              if (value === 'trimesh' && shape.body !== 'fixed') { callbacks.status('A moving body cannot be a trimesh; use the convex hull', true); renderInspector(); return; }
+              setPath('collision.mode', value, `Collision shape is now ${COLLISION_MODE_LABELS[value].toLowerCase()}`);
+            }),
+        });
+      }
+      if (visible('Body')) {
+        shown++;
+        propertyRow(dom.properties, {
+          label: 'Body', value: shape.body,
+          editor: selectEditor([['fixed', 'Static (fixed)'], ['dynamic', 'Rigid (dynamic)'], ['kinematic', 'Kinematic']], shape.body,
+            value => {
+              // A triangle mesh can only be a static body, so a moving body takes the hull of the
+              // same faces with it. Leaving the pair as it was wrote a shape the project rejects
+              // and the edit came back as a validation error with nothing to point at.
+              if (value !== 'fixed' && shape.mode === 'trimesh') {
+                try {
+                  editScene(next => {
+                    const node = next.entities.find(item => item.id === target.id);
+                    node.collision.body = value;
+                    node.collision.mode = 'convex';
+                  }, 'Collision body updated; a moving shape uses the convex hull');
+                } catch (error) { callbacks.status(error.message, true); }
+                callbacks.status('A moving collision shape cannot be a trimesh, so the hull of the same faces is used', false);
+                return;
+              }
+              setPath('collision.body', value, 'Collision body updated');
+            }),
+        });
+      }
+      for (const [key, label] of [['width', 'Size width'], ['height', 'Size height'], ['depth', 'Size depth']]) {
+        if (!visible(label)) continue;
+        shown++;
+        propertyRow(dom.properties, {
+          label, value: shape[key],
+          editor: numberEditor(shape[key], { min: .1, max: 65536, step: 1,
+            onChange: value => setPath(`collision.${key}`, value, 'Collision size updated') }),
+        });
+      }
+      if (visible('Show collision mesh')) {
+        shown++;
+        propertyRow(dom.properties, {
+          label: 'Show collision mesh', value: shape.show,
+          editor: checkEditor(shape.show, value => {
+            setPath('collision.show', value, value ? 'Collision mesh shown' : 'Collision mesh hidden');
+          }, 'Show collision mesh'),
+        });
+      }
+      if (visible('Regenerate')) {
+        shown++;
+        const asset = (callbacks.assets() || []).find(candidate => candidate.id === parent?.modelAsset) || null;
+        propertyRow(dom.properties, {
+          label: 'Regenerate', value: '',
+          editor: (() => {
+            const wrap = el('div', null, 'scene-collision-actions');
+            const again = el('button', 'Re-measure');
+            again.title = 'Measure the parent again, after its model or scale changed';
+            again.addEventListener('click', () => {
+              try {
+                editScene(next => { resizeCollisionNode(next, target.id, { asset }); }, 'Collision shape re-measured');
+              } catch (error) { callbacks.status(error.message, true); }
+            });
+            const remove = el('button', 'Remove');
+            remove.title = 'Delete this collision shape; the parent stops being solid';
+            remove.addEventListener('click', () => {
+              const parentId = target.parentId;
+              try {
+                editScene(next => {
+                  const index = next.entities.findIndex(item => item.id === target.id);
+                  if (index >= 0) next.entities.splice(index, 1);
+                }, 'Collision shape removed');
+              } catch (error) { callbacks.status(error.message, true); return; }
+              if (parentId) select(parentId);
+            });
+            wrap.append(again, remove);
+            return wrap;
+          })(),
+        });
+      }
+      const physics = collisionPhysics(current.entities, target);
+      if (physics && visible('Collides as')) {
+        shown++;
+        propertyRow(dom.properties, {
+          label: 'Collides as', value: '',
+          editor: el('span', physics.shape === 'model'
+            ? `The parent's ${physics.modelCollision === 'trimesh' ? 'faces' : 'convex hull'}, ${physics.body}`
+            : `A ${Math.round(physics.width)} × ${Math.round(physics.height)} × ${Math.round(physics.depth)} box, ${physics.body}`, 'muted'),
+        });
+      }
     });
 
     if (!isRoot) rows('Physics', () => {
       const config = target.physics;
+      const generated = collisionChildOf(target.id);
+      if (generated && visible('Collision shape')) {
+        shown++;
+        propertyRow(dom.properties, {
+          label: 'Collision shape', value: '',
+          editor: (() => {
+            const link = el('button', `${generated.name} (${COLLISION_MODE_LABELS[generated.collision.mode] || generated.collision.mode})`);
+            link.title = 'Select the generated shape in the tree';
+            link.addEventListener('click', () => select(generated.id));
+            return link;
+          })(),
+        });
+      }
       if (visible('Body')) {
         shown++;
         propertyRow(dom.properties, {
@@ -1724,7 +1874,26 @@ export function createSceneObjectEditor({ callbacks }) {
       const point = sceneToScreen(entity);
       if (point.x < -size || point.y < -size || point.x > width + size || point.y > height + size) continue;
       const picture = artworkImage(artworkOf(entity)?.src);
-      if (entity.panel) {
+      if (entity.collision) {
+        // A generated shape is drawn only when its own switch is on, which is what Godot's
+        // "Visible Collision Shapes" debug option does for every shape at once.
+        if (entity.collision.show) {
+          const width = Math.max(4, entity.collision.width * zoom), depth = Math.max(4, entity.collision.depth * zoom);
+          ctx.save();
+          ctx.translate(point.x, point.y);
+          ctx.rotate((entity.angle || 0) * Math.PI / 180);
+          ctx.strokeStyle = COLLISION_COLOR;
+          ctx.lineWidth = selected ? 2 : 1;
+          ctx.setLineDash([6, 4]);
+          ctx.strokeRect(-width / 2, -depth / 2, width, depth);
+          ctx.setLineDash([]);
+          ctx.restore();
+        }
+        ctx.strokeStyle = selected ? '#ffffff' : COLLISION_COLOR;
+        ctx.lineWidth = selected ? 2 : 1;
+        const half = Math.max(3, size / 4);
+        ctx.strokeRect(point.x - half, point.y - half, half * 2, half * 2);
+      } else if (entity.panel) {
         // Top-down a panel reads as a translucent strip as wide as the slab.
         const panelWidth = Math.max(4, entity.panel.width * zoom);
         const panelDepth = Math.max(3, (entity.panel.thickness || 2) * zoom);
@@ -2960,7 +3129,25 @@ export function createSceneObjectEditor({ callbacks }) {
     center: () => { centerView(); draw(); },
   };
 
+  /**
+   * Drops a selection the scene no longer holds.
+   *
+   * Undo and a delete made anywhere in the app replace the project, and a selected id that is gone
+   * would keep the inspector reading the scene root while the tree showed nothing — and the next
+   * drag would fail with "Selected scene node no longer exists" instead of doing nothing.
+   */
+  function reconcileSelection() {
+    const current = scene();
+    if (!current) return;
+    const ids = new Set((current.entities || []).map(entity => entity.id));
+    for (const id of [...state.selectedIds]) if (id !== current.id && !ids.has(id)) state.selectedIds.delete(id);
+    if (state.selection && state.selection !== current.id && !ids.has(state.selection)) {
+      state.selection = [...state.selectedIds].at(-1) || current.id;
+    }
+  }
+
   function renderAll() {
+    reconcileSelection();
     renderTabs();
     renderTree();
     renderInspector();

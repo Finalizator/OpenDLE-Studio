@@ -3,6 +3,7 @@ import { formDrag } from './gizmo-math.js';
 import { modelOrientation, modelPoseFromOrientation, rotateQuaternion, multiplyQuaternion, axisRotation } from './entity-visuals.js';
 import { MEDIA_NODE_DEFAULTS } from './media-nodes.js';
 import { jointWithin } from './joints.js';
+import { COLLISION_BODIES, collisionSize, effectiveCollisionMode } from './model-collision.js';
 
 const mesh = shape => ({ type: 'decoration', nodeKind: 'mesh',
   mesh: { ...MEDIA_NODE_DEFAULTS.mesh, shape } });
@@ -34,7 +35,19 @@ export const SCENE_NODE_TYPES = [
     defaults: { type: 'camera', nodeKind: 'camera', cameraFov: 90, cameraPitch: 0, cameraHeight: 48 } },
 ];
 
+/**
+ * A generated shape, not a catalog preset.
+ *
+ * A CollisionShape3D only means something underneath the node whose geometry it copies, so it is
+ * left out of the catalog a user browses and created by "Generate collision mesh" instead —
+ * the same way Godot's mesh menu builds the child rather than asking for it to be dragged in.
+ */
+export const COLLISION_NODE_TYPE = {
+  id: 'collision', name: 'CollisionShape3D', category: 'Physics',
+  description: 'A collision shape generated from its parent node; solid in play, invisible until shown.',
+};
 export function sceneNodeType(entity) {
+  if (entity.collision) return 'collision';
   if (entity.terminal) return entity.terminal.mode === 'keypad' ? 'keypad' : 'terminal';
   if (entity.mesh) return entity.mesh.shape;
   if (entity.spritePlane) return 'sprite';
@@ -46,12 +59,119 @@ export function sceneNodeType(entity) {
 }
 
 export function sceneNodeLabel(entity) {
+  if (entity.collision) return COLLISION_NODE_TYPE.name;
   return SCENE_NODE_TYPES.find(type => type.id === sceneNodeType(entity))?.name || entity.type;
 }
 
 export function sceneNodeSupportsTilt(entity) {
   return Boolean(entity.modelAsset || entity.mesh || entity.spritePlane && !entity.spritePlane.billboard
     || entity.projector || entity.terminal || ['node3d', 'marker', 'sound', 'light', 'camera'].includes(entity.nodeKind));
+}
+
+/** The node a generated collision shape belongs to, or null when its parent is gone. */
+export function collisionParent(entities, entity) {
+  if (!entity?.parentId) return null;
+  return (entities || []).find(item => item.id === entity.parentId) || null;
+}
+
+/**
+ * The body a generated collision shape gives its parent.
+ *
+ * The parent's own `physics` is not consulted: a node with a CollisionShape3D child is collided by
+ * that child, exactly as a StaticBody3D is by the shapes under it. A triangle mesh can only be a
+ * static shape, so a moving body is given the hull of the same faces rather than silently becoming
+ * a box the user never asked for.
+ */
+export function collisionPhysics(entities, entity) {
+  const collision = entity?.collision;
+  const parent = collisionParent(entities, entity);
+  if (!collision || !parent) return null;
+  const body = COLLISION_BODIES.includes(collision.body) ? collision.body : 'fixed';
+  // A primitive mesh node has no model triangles to read, so its shape is the box it is drawn as.
+  const mode = parent.modelAsset ? effectiveCollisionMode(collision.mode, body) : 'box';
+  const width = Math.max(.1, Number(collision.width) || 32);
+  const height = Math.max(.1, Number(collision.height) || 32);
+  const depth = Math.max(.1, Number(collision.depth) || 32);
+  return {
+    body, shape: mode === 'box' ? 'box' : 'model', ...(mode === 'box' ? {} : { modelCollision: mode }),
+    width, height, depth, radius: Math.max(width, depth) / 2,
+    mass: 1, friction: .7, restitution: 0, sensor: false, lockRotation: body !== 'dynamic',
+  };
+}
+
+/**
+ * The entities a level is actually played with: generated shapes are not things of their own.
+ *
+ * A collision shape has no artwork and no behaviour — it is the body its parent gets — so it never
+ * reaches the runtime as an object. Its parent takes the collider instead, in place of whatever
+ * `physics` an older copy of the node carried.
+ */
+export function applyCollisionNodes(entities) {
+  const configs = new Map();
+  for (const entity of entities || []) {
+    if (!entity.collision || !entity.parentId) continue;
+    const config = collisionPhysics(entities, entity);
+    if (config) configs.set(entity.parentId, config);
+  }
+  const out = [];
+  for (const entity of entities || []) {
+    if (entity.collision) continue;
+    const config = configs.get(entity.id);
+    // "No body" is a decision, not an absence: a node whose physics was switched off stays off,
+    // and the shape that is still attached to it is only editor data from then on.
+    out.push(config && entity.physics?.body !== 'none' ? { ...entity, physics: config } : entity);
+  }
+  return out;
+}
+
+/**
+ * Generates a collision shape for a node, the way Godot's "Create Collision Shape" menu does.
+ *
+ * The size is measured once and kept on the node, so the runtime needs no model parsing to build
+ * the box a primitive or a bounding-box shape uses, and the node stays readable in the project.
+ */
+export function addCollisionNode(scene, parentId, { asset = null, mode = 'trimesh', body = null, cache = null } = {}) {
+  const parent = (scene.entities || []).find(entity => entity.id === parentId);
+  if (!parent) throw new Error('Select the node that should become solid');
+  if (parent.collision) throw new Error('A collision shape cannot have a collision shape of its own');
+  if ((scene.entities || []).some(entity => entity.collision && entity.parentId === parentId))
+    throw new Error(`${parent.name} already has a collision shape`);
+  if (!parent.modelAsset && !parent.mesh) throw new Error(`Generate collision from a model or mesh node; ${parent.name} has no geometry of its own`);
+  const scale = parent.modelAsset ? Math.max(.001, Number(parent.modelScale) || 32) : 1;
+  const measured = parent.modelAsset ? collisionSize(asset, cache) : null;
+  const volume = measured || sceneNodeDimensions(parent) || { width: 32, height: 32, depth: 32 };
+  // A dynamic or kinematic object keeps its body: generating a shape must not turn a crate that
+  // falls into a wall that does not.
+  const chosenBody = COLLISION_BODIES.includes(body) ? body
+    : COLLISION_BODIES.includes(parent.physics?.body) ? parent.physics.body : 'fixed';
+  const chosen = parent.modelAsset ? effectiveCollisionMode(mode, chosenBody) : 'box';
+  const node = addSceneObject(scene, {
+    type: 'decoration', nodeKind: 'collision', name: uniqueSceneName(scene, COLLISION_NODE_TYPE.name),
+    x: parent.x, y: parent.y, ...(parent.z !== undefined ? { z: parent.z } : { elevation: parent.elevation || 0 }),
+    angle: parent.angle || 0, parentId,
+    collision: { mode: chosen, body: chosenBody, show: false,
+      width: Math.max(.1, volume.width * scale), height: Math.max(.1, volume.height * scale),
+      depth: Math.max(.1, volume.depth * scale) },
+  });
+  // The collider now lives in the child, so a hand-made one on the parent would be a second,
+  // contradicting shape. Generation replaces it rather than leaving both to fight.
+  delete parent.physics;
+  return node;
+}
+
+/** Re-measures a generated shape after the parent's model or scale changed. */
+export function resizeCollisionNode(scene, id, { asset = null, cache = null } = {}) {
+  const node = (scene.entities || []).find(entity => entity.id === id);
+  if (!node?.collision) throw new Error('That node is not a collision shape');
+  const parent = collisionParent(scene.entities, node);
+  if (!parent) throw new Error('A collision shape needs its parent node');
+  const scale = parent.modelAsset ? Math.max(.001, Number(parent.modelScale) || 32) : 1;
+  const volume = (parent.modelAsset ? collisionSize(asset, cache) : null) || sceneNodeDimensions(parent)
+    || { width: node.collision.width, height: node.collision.height, depth: node.collision.depth };
+  node.collision.width = Math.max(.1, volume.width * scale);
+  node.collision.height = Math.max(.1, volume.height * scale);
+  node.collision.depth = Math.max(.1, volume.depth * scale);
+  return node;
 }
 
 export function createSceneNode(scene, kind, options = {}) {
@@ -134,6 +254,10 @@ function resizeNode(entity, origin, factors) {
 export function transformSceneNodes(scene, baseline, id, mode, delta, grid = 0, selection = [id]) {
   const root = baseline.entities.find(node => node.id === id);
   if (!root) throw new Error('Selected scene node no longer exists');
+  // A generated shape is a component of the node above it: its position is the parent's, and the
+  // collider is measured from the parent's geometry, so moving the shape on its own would look
+  // like nothing happened. Saying so beats a drag that does nothing.
+  if (root.collision) throw new Error(`${root.name} is a collision shape; move the node it belongs to`);
   if (!['move', 'rotate', 'scale', 'form'].includes(mode)) throw new Error('Unknown node transform');
   const snap = value => grid > 0 ? Math.round(value / grid) * grid : value;
   const ids = new Set();
@@ -219,6 +343,18 @@ export function transformSceneNodes(scene, baseline, id, mode, delta, grid = 0, 
       if (base.z !== undefined) node.z = z;
       resizeNode(node, base, factors);
     }
+  }
+  // A generated shape is measured from the geometry above it, so resizing that geometry resizes
+  // the shape: leaving the stored size alone drew a bounding box the wrong size after a scale,
+  // and a box collider that no longer matched the model it was generated from.
+  if (mode === 'scale' || mode === 'form') for (const item of scene.entities) {
+    if (!item.collision || !ids.has(item.parentId)) continue;
+    // Scale resizes every selected branch, but Form only forms the primary node: a child's
+    // shape must not grow with a resize its own geometry never saw.
+    if (mode === 'form' && item.parentId !== id) continue;
+    item.collision.width = Math.min(65536, Math.max(.1, item.collision.width * factors.x));
+    item.collision.height = Math.min(65536, Math.max(.1, item.collision.height * factors.z));
+    item.collision.depth = Math.min(65536, Math.max(.1, item.collision.depth * factors.y));
   }
   for (const source of baseline.joints || []) {
     if (!jointWithin(source, ids)) continue;

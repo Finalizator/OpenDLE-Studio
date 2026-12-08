@@ -4,8 +4,10 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { rotationDetent } from '../shared/gizmo-math.js';
 import { newScene, addSceneObject, setSceneObjectAsset, addSceneObjectFromAsset } from '../shared/scenes.js';
-import { SCENE_NODE_TYPES, createSceneNode, sceneNodeDimensions, sceneNodeLabel, sceneNodeSupportsTilt, transformSceneNodes } from '../shared/scene-nodes.js';
+import { SCENE_NODE_TYPES, createSceneNode, sceneNodeDimensions, sceneNodeLabel, sceneNodeSupportsTilt, transformSceneNodes,
+  addCollisionNode, applyCollisionNodes } from '../shared/scene-nodes.js';
 import { createProject, validateProject } from '../shared/project.js';
+import { encodeGLB, dataURI } from '../shared/gltf.js';
 import { modelOrientation, modelPoseFromOrientation, rotateQuaternion, multiplyQuaternion, axisRotation } from '../shared/entity-visuals.js';
 
 test('node-editor pointer previews honor Alt movement precision and absolute 45-degree rotation detents', () => {
@@ -282,4 +284,124 @@ test('scaling a ramp changes its run and width, not an unused sprite scale', () 
   transformSceneNodes(scene, structuredClone(scene), across.id, 'scale', { scale: 3, axis: 'y' });
   assert.equal(across.ramp.width, width * 3);
   assert.equal(across.ramp.length, length);
+});
+
+/* --------------------------------------------------------------- collision */
+
+/** A real 4 x 8 x 2 model, so the generated size is measured from geometry and not a guess. */
+function modelAsset() {
+  const positions = new Float32Array([0, 0, 0, 4, 0, 0, 0, 8, 2]);
+  const binary = new Uint8Array(positions.buffer);
+  const json = {
+    asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [4, 8, 2] }],
+    bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: binary.length }],
+    buffers: [{ byteLength: binary.length }],
+  };
+  return { id: 'model_crate', kind: 'model', name: 'crate.glb', format: 'glb', animations: [],
+    src: dataURI(encodeGLB(json, binary), 'model/gltf-binary') };
+}
+const MODEL_ASSET = modelAsset();
+
+test('generating a collision mesh adds a CollisionShape3D child measured from the model', () => {
+  const scene = newScene('Solid');
+  const model = addSceneObject(scene, { type: 'decoration', name: 'Crate', x: 48, y: -16, modelAsset: MODEL_ASSET.id, modelScale: 10,
+    physics: { body: 'dynamic', shape: 'box', width: 8, height: 8, depth: 8, radius: 4, mass: 1, friction: .7, restitution: 0, sensor: false, lockRotation: false } });
+  const shape = addCollisionNode(scene, model.id, { asset: MODEL_ASSET });
+  assert.equal(sceneNodeLabel(shape), 'CollisionShape3D');
+  assert.equal(shape.parentId, model.id);
+  assert.deepEqual([shape.x, shape.y], [model.x, model.y], 'the shape is where the node it belongs to is');
+  assert.deepEqual([shape.collision.width, shape.collision.height, shape.collision.depth], [40, 80, 20],
+    'model bounds scaled by the node\'s own scale');
+  assert.equal(shape.collision.show, false, 'a generated shape is invisible until it is switched on');
+  assert.equal(model.physics, undefined, 'the collider moved into the child, it is not in two places');
+  assert.throws(() => addCollisionNode(scene, model.id, { asset: MODEL_ASSET }), /already has a collision shape/);
+  assert.throws(() => addCollisionNode(scene, shape.id, { asset: MODEL_ASSET }), /cannot have a collision shape/);
+  const plain = addSceneObject(scene, { type: 'decoration', name: 'Plain' });
+  assert.throws(() => addCollisionNode(scene, plain.id, {}), /no geometry of its own/);
+});
+
+test('a generated collision shape is the body its parent gets, and is not an object of its own', () => {
+  const scene = newScene('Solid');
+  const model = addSceneObject(scene, { type: 'decoration', name: 'Wall', x: 0, y: 0, modelAsset: MODEL_ASSET.id, modelScale: 8 });
+  const crate = addSceneObject(scene, { type: 'decoration', name: 'Loose', x: 64, y: 0 });
+  const shape = addCollisionNode(scene, model.id, { asset: MODEL_ASSET });
+  const runtime = applyCollisionNodes(scene.entities);
+  assert.equal(runtime.some(entity => entity.collision), false, 'no shape reaches play as an object');
+  const solid = runtime.find(entity => entity.id === model.id);
+  assert.equal(solid.physics.shape, 'model');
+  assert.equal(solid.physics.modelCollision, 'trimesh');
+  assert.equal(solid.physics.body, 'fixed');
+  assert.equal(runtime.find(entity => entity.id === crate.id).physics, undefined, 'a node without a shape stays a visual');
+  shape.collision.body = 'dynamic';
+  const moving = applyCollisionNodes(scene.entities).find(entity => entity.id === model.id);
+  assert.equal(moving.physics.modelCollision, 'convex', 'a moving body gets the hull, never a static trimesh');
+  assert.equal(moving.physics.body, 'dynamic');
+  shape.collision.mode = 'box';
+  const boxed = applyCollisionNodes(scene.entities).find(entity => entity.id === model.id);
+  assert.equal(boxed.physics.shape, 'box');
+  assert.deepEqual([boxed.physics.width, boxed.physics.height, boxed.physics.depth], [32, 64, 16]);
+  assert.equal(boxed.physics.modelCollision, undefined);
+});
+
+test('a collision shape follows its parent instead of drifting away from it', () => {
+  const scene = newScene('Solid');
+  const model = addSceneObject(scene, { type: 'decoration', name: 'Wall', x: 64, y: 64, modelAsset: MODEL_ASSET.id });
+  const shape = addCollisionNode(scene, model.id, { asset: MODEL_ASSET });
+  const baseline = structuredClone(scene);
+  assert.throws(() => transformSceneNodes(scene, baseline, shape.id, 'move', { x: 32 }), /move the node it belongs to/);
+  transformSceneNodes(scene, baseline, model.id, 'move', { x: 96, y: 32 }, 32);
+  assert.deepEqual([model.x, model.y, shape.x, shape.y], [160, 96, 160, 96], 'the branch moves together');
+});
+
+test('projects accept a generated collision shape and refuse the shapes that cannot work', () => {
+  const scene = newScene('Solid');
+  const model = addSceneObject(scene, { type: 'decoration', name: 'Wall', x: 0, y: 0, modelAsset: MODEL_ASSET.id });
+  addCollisionNode(scene, model.id, { asset: MODEL_ASSET });
+  const project = createProject('Collision');
+  project.assets = [structuredClone(MODEL_ASSET)];
+  project.scenes = [scene];
+  validateProject(project);
+  const broken = structuredClone(project);
+  broken.scenes[0].entities[1].collision.mode = 'nonsense';
+  assert.throws(() => validateProject(broken), /Invalid collision shape mode/);
+  const floating = structuredClone(project);
+  delete floating.scenes[0].entities[1].parentId;
+  assert.throws(() => validateProject(floating), /needs a parent node/);
+  const movingMesh = structuredClone(project);
+  movingMesh.scenes[0].entities[1].collision.body = 'dynamic';
+  assert.throws(() => validateProject(movingMesh), /cannot be a trimesh/);
+});
+
+test('a generated shape keeps the body the object already had and cannot be a moving trimesh', () => {
+  const scene = newScene('Bodies');
+  const falling = addSceneObject(scene, { type: 'decoration', name: 'Crate', x: 0, y: 0, modelAsset: MODEL_ASSET.id,
+    physics: { body: 'dynamic', shape: 'box', width: 8, height: 8, depth: 8, radius: 4, mass: 1, friction: .7, restitution: 0, sensor: false, lockRotation: false } });
+  const shape = addCollisionNode(scene, falling.id, { asset: MODEL_ASSET });
+  assert.equal(shape.collision.body, 'dynamic', 'a crate that falls does not become a wall');
+  assert.equal(shape.collision.mode, 'convex', 'and a moving body gets the hull, not a trimesh');
+  validateProject(Object.assign(createProject('Bodies'), { assets: [MODEL_ASSET], scenes: [{ ...scene }] }));
+});
+
+test('forming one node does not resize a sibling child\'s generated shape', () => {
+  const scene = newScene('Form');
+  const root = addSceneObject(scene, { type: 'decoration', name: 'Root', x: 0, y: 0, mesh: { shape: 'box', width: 64, height: 64, depth: 64, color: '#8aa2c8', opacity: 1 } });
+  const child = addSceneObject(scene, { type: 'decoration', name: 'Child', x: 64, y: 0, mesh: { shape: 'box', width: 32, height: 32, depth: 32, color: '#8aa2c8', opacity: 1 }, parentId: root.id });
+  const rootShape = addCollisionNode(scene, root.id, {});
+  const childShape = addCollisionNode(scene, child.id, {});
+  const before = { root: rootShape.collision.width, child: childShape.collision.width };
+  transformSceneNodes(scene, structuredClone(scene), root.id, 'form', { axis: 'x', side: 1, amount: 32 });
+  assert.notEqual(rootShape.collision.width, before.root, 'the formed node\'s shape follows it');
+  assert.equal(childShape.collision.width, before.child, 'a shape under an untouched branch keeps its size');
+});
+
+test('a node whose body was switched off stays off, even with a shape still attached', () => {
+  const scene = newScene('Off');
+  const model = addSceneObject(scene, { type: 'decoration', name: 'Wall', x: 0, y: 0, modelAsset: MODEL_ASSET.id });
+  addCollisionNode(scene, model.id, { asset: MODEL_ASSET });
+  model.physics = { body: 'none' };
+  const runtime = applyCollisionNodes(scene.entities);
+  assert.equal(runtime.find(entity => entity.id === model.id).physics.body, 'none',
+    'an explicit "no body" beats the shape that is still attached');
 });

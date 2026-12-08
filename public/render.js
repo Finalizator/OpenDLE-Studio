@@ -2542,6 +2542,10 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         addWorldNode(entity);
         return;
       }
+      // A generated collision shape is the body its parent gets, not artwork: it never draws in
+      // play, and the node editor is where its wireframe is shown. Falling through would have
+      // asked for a missing sprite and painted a placeholder where a collider is.
+      if (entity.collision) return;
       if (entity.panel) { addPanel(entity); return; }
       // A zone is a volume, not a thing: no artwork in play, a translucent box while editing.
       if (entity.type === 'zone') { if (editor) addZone(entity); return; }

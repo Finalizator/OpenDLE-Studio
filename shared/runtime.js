@@ -79,6 +79,7 @@ import {
 } from './gravity.js';
 import { damagePlayer, canSeePlayer, canHearPlayer, canSeeTarget, moveEnemy, launchProjectile, advanceProjectiles, soundEvent, randomDamage, geometryDistance, entityDistance, playerReachesEntity, enemyHitscan, enemyAttackChance, enemyFloats, floorAt } from './combat.js';
 import { brushVolumes } from './brushes.js';
+import { applyCollisionNodes } from './scene-nodes.js';
 import { swimTarget, waterSpeedScale } from './water.js';
 import { createTerrainSurface } from './terrain-surface.js';
 import { useWall, crossedWalls, moveSector, advanceSectors, PLAYER_TOUCH } from './world-motion.js';
@@ -280,8 +281,11 @@ export function skillBitFor(settings = {}) {
 /** Live object state for a project: skill-filtered copies with per-instance variables. */
 export function runtimeEntities(project, settings = {}) {
   const skillBit = skillBitFor(settings);
-  return structuredClone(project.map.entities).filter(entity => entity.type === 'player' || !entity.skillMask || (entity.skillMask & skillBit))
+  const entities = structuredClone(project.map.entities).filter(entity => entity.type === 'player' || !entity.skillMask || (entity.skillMask & skillBit))
     .map(entity => ({ ...entity, variables: { ...(entity.variables || {}) } }));
+  // A generated collision shape is the body its parent gets, not an object of its own: the shape
+  // node never reaches play, and its parent is collided by it.
+  return applyCollisionNodes(entities);
 }
 
 export { acsVariableStore } from './acs-state.js';

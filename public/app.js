@@ -88,7 +88,7 @@ import { upgradePickupReach, installDroppedPickupRules } from '/shared/doom-hud.
 import { upgradeCrusherRules } from '/shared/doom-specials.js';
 import { upgradeSurfAirAccelerate } from '/shared/source-motion.js';
 import { suggestedArea, ZONE_AREA } from '/shared/areas.js';
-import { captureScene, placeSceneInstance, sceneIsEmpty, newScene } from '/shared/scenes.js';
+import { captureScene, placeSceneInstance, replaceObjectsWithScene, sceneIsEmpty, newScene } from '/shared/scenes.js';
 import { layoutEntityIds, layoutSelection, sceneInstanceOf, upgradeSceneInstances } from '/shared/entity-groups.js';
 import { transformSelection } from '/shared/scene-edit.js';
 import { translateJoints } from '/shared/joints.js';
@@ -98,6 +98,8 @@ import { applyNodeFile, parseNodeFile, planNodeFileInstall, exportNodeFile, layo
 import { askObjectExport, downloadNodeFile } from './export-object.js';
 import { askDeleteObject } from './delete-object.js';
 import { entityReferences, referenceLabel } from '/shared/references.js';
+import { addCollisionNode } from '/shared/scene-nodes.js';
+import { COLLISION_MODE_LABELS } from '/shared/model-collision.js';
 import { openAssetPicker, PICTURE_KINDS, MODEL_KINDS } from './asset-picker.js';
 import { captureModelPreview, modelPreviewAllowed } from './model-thumbnail.js';
 import { createPixiEditor, isEditableImage, PIXIEDITOR_KINDS } from './pixieditor.js';
@@ -3056,6 +3058,17 @@ function renderInspector() {
             field(parent, 'Playback speed', input(animation.speed, 'number', value => changeAnimation('speed', value)));
             parent.append(checkbox('Auto-play animation', animation.autoPlay, value => changeAnimation('autoPlay', value)),
               checkbox('Loop animation', animation.loop, value => changeAnimation('loop', value)));
+          }
+          // Godot's Mesh menu: a mesh can become a solid without leaving the inspector. The shape
+          // it makes is a node, so it is shown and edited in the node editor, where the wireframe
+          // is drawn — this section reports the collider and gets out of the way.
+          parent.append(make('h2', 'Collision mesh'));
+          const shape = collisionShapeOf(item.id);
+          if (shape) {
+            parent.append(make('p', `${shape.name} is a ${(COLLISION_MODE_LABELS[shape.collision.mode] || shape.collision.mode).toLowerCase()} collider measured from this model's own geometry. It moves, turns and scales with the object, it is never drawn in play, and its wireframe is drawn in the node editor once Show collision mesh is on.`, 'info'));
+          } else {
+            parent.append(button('Generate collision mesh', guard(() => generateCollisionForObject(item.id))));
+            parent.append(make('p', 'Makes this model solid from its own faces, the way Godot\'s mesh menu does: the object becomes a node scene with a CollisionShape3D under it, and the scene instance takes the model\'s place. Nothing is drawn until you turn on Show collision mesh in the node editor.', 'info'));
           }
         }
         }
@@ -8956,6 +8969,49 @@ function placeScene(sceneId) {
   selection = { kind: 'entity', id: placed.group.rootId };
   render();
 }
+/** The generated collision shape under a layout object, if it has one. */
+function collisionShapeOf(id) {
+  return (project.map.entities || []).find(entity => entity.collision && entity.parentId === id) || null;
+}
+
+/**
+ * Godot's Mesh > Create Collision Shape, for an object in the layout.
+ *
+ * Godot turns the mesh it is given into a CollisionShape3D child and, for a file imported with the
+ * `-colonly` suffix, replaces the mesh with the body that shape makes. This does the same thing with
+ * the node scene the layout already understands: the model is captured into a scene, a generated
+ * shape is added under it, and the scene instance takes the model's place, so the object that is
+ * walked into and the object that is drawn are the same node from then on. Every rule that named
+ * the old object names the new one, because a duplicate is only a replacement if its scripts follow.
+ */
+function generateCollisionForObject(id) {
+  const entity = project.map.entities.find(candidate => candidate.id === id);
+  if (!entity) throw new Error('That object no longer exists');
+  if (entity.collision) throw new Error('A collision shape cannot have a collision shape of its own');
+  if (!entity.modelAsset) throw new Error(`Select an object with a 3D model; ${entity.name} has none`);
+  if (collisionShapeOf(id)) throw new Error(`${entity.name} already has a collision shape`);
+  const asset = (project.assets || []).find(candidate => candidate.id === entity.modelAsset) || null;
+  // The whole placed scene, when the object is part of one: replacing half a group would leave
+  // the rest pointing at an object that no longer exists.
+  const ids = layoutEntityIds(project, [id]);
+  let rootId = null, sceneName = '';
+  edit(next => {
+    const { scene, placed } = replaceObjectsWithScene(next, ids, {
+      name: uniqueSceneName(entity.name),
+      prepare: captured => {
+        const node = captured.entities.find(copy => copy.modelAsset === entity.modelAsset) || captured.entities[0];
+        addCollisionNode(captured, node.id, { asset });
+      },
+    });
+    rootId = placed.group.rootId; sceneName = scene.name;
+  }, 'Collision mesh generated as a node scene');
+  if (rootId) {
+    selection = { kind: 'entity', id: rootId };
+    render();
+  }
+  status(`Collision mesh generated: ${entity.name} is now the node scene "${sceneName}" with a CollisionShape3D under it. Turn on Show collision mesh in the node editor to see the shape.`);
+}
+
 function captureSceneFromSelection(scope) {
   const player = project.map.entities.find(entity => entity.type === 'player');
   let ids, name;

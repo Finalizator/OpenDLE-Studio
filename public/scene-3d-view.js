@@ -14,6 +14,7 @@ import * as THREE from 'three/webgpu';
 import { createBrowserRenderer } from './renderer-backend.js';
 import { GLTFLoader } from '/vendor/three-addons/loaders/GLTFLoader.js';
 import { clone as cloneModel } from '/vendor/three-addons/utils/SkeletonUtils.js';
+import { ConvexGeometry } from '/vendor/three-addons/geometries/ConvexGeometry.js';
 import { decodeDataURI, readModel, validateModelDocument } from '/shared/gltf.js';
 import { PANEL_DEFAULTS } from '/shared/panel.js';
 import { WEDGE_INDICES, wedgeCorners } from '/shared/ramp.js';
@@ -28,6 +29,10 @@ import { createWorldNodeObject, setWorldNodePose } from './world-media.js';
 import { registerSpecularGlossinessExtension } from './specular-glossiness.js';
 
 const MODEL_LIGHTING = { fill: .9, key: 2.8, rim: .6 };
+/** A generated collision mesh is drawn in one colour no artwork uses, so it never reads as a model. */
+const COLLISION_COLOR = '#f2a65a';
+/** A hull is built from these many sampled vertices; a scan with a million of them needs no more. */
+const COLLISION_HULL_POINTS = 4096;
 /** Doom sprites are one pixel to the unit, so artwork with no size still draws. */
 const DEFAULT_SPRITE = { width: 32, height: 40 };
 
@@ -309,11 +314,72 @@ export async function createScene3dView(canvas) {
     }
   }
 
+  /**
+   * A generated collision shape, drawn the way Godot draws debug collision.
+   *
+   * The shape is measured from the parent node's own geometry, so the preview is built from the
+   * same model the parent draws: its faces for a trimesh, the hull of those faces for a convex
+   * shape, and the box the collider is for a bounding box. Nothing is drawn until the node's own
+   * Show collision mesh is on — a shape that is always visible is a shape you cannot tell from
+   * artwork.
+   */
+  function buildCollision(entity, group) {
+    const collision = entity.collision;
+    if (!collision.show) return group;
+    const parent = entities.find(item => item.id === entity.parentId);
+    const asset = parent?.modelAsset ? assetsById.get(parent.modelAsset) : null;
+    const material = new THREE.MeshBasicMaterial({ color: COLLISION_COLOR, wireframe: true,
+      transparent: true, opacity: .85, depthWrite: false });
+    const scale = Math.max(.001, Number(parent?.modelScale) || 32);
+    const native = nativeSpace(group);
+    if (!asset || collision.mode === 'box') {
+      // A bounding box, or a primitive node with no model: the size the node measured.
+      const box = new THREE.Mesh(new THREE.BoxGeometry(collision.width, collision.height, collision.depth), material);
+      box.position.set(0, collision.height / 2, 0);
+      box.userData.collision = true;
+      native.add(box);
+      return group;
+    }
+    modelFor(asset).then(loaded => {
+      if (group.userData.disposed) return;
+      const object = cloneModel(loaded.scene);
+      object.updateMatrixWorld(true);
+      if (collision.mode === 'convex') {
+        const points = [];
+        object.traverse(node => {
+          const attribute = node.geometry?.attributes?.position;
+          if (!attribute) return;
+          const stride = Math.max(1, Math.ceil(attribute.count / COLLISION_HULL_POINTS));
+          const vertex = new THREE.Vector3();
+          for (let index = 0; index < attribute.count; index += stride) {
+            vertex.fromBufferAttribute(attribute, index).applyMatrix4(node.matrixWorld);
+            points.push(vertex.clone());
+          }
+        });
+        if (points.length < 4) return;
+        const hull = new THREE.Mesh(new ConvexGeometry(points), material);
+        hull.scale.setScalar(scale);
+        hull.quaternion.fromArray(modelOrientation(parent));
+        hull.userData.collision = true;
+        native.add(hull);
+      } else {
+        object.traverse(node => { if (node.geometry) node.material = material; });
+        object.scale.setScalar(scale);
+        object.quaternion.fromArray(modelOrientation(parent));
+        object.userData.collisionRoot = true;
+        native.add(object);
+      }
+      report();
+    }).catch(error => { group.userData.error = error.message; report(); });
+    return group;
+  }
+
   function buildEntity(entity) {
     const group = new THREE.Group();
     group.position.set(entity.x, entity.y, entity.z ?? entity.elevation ?? 0);
     group.rotation.z = (Number(entity.angle) || 0) * Math.PI / 180;
     group.userData.entityId = entity.id;
+    if (entity.collision) return buildCollision(entity, group);
     const modelAsset = entity.modelAsset ? assetsById.get(entity.modelAsset) : null;
     if (entity.spritePlane || entity.projector || entity.terminal || entity.mesh) {
       const entry = createWorldNodeObject(THREE, entity, { texture: mediaTexture(entity, group),

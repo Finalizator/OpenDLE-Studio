@@ -339,3 +339,53 @@ test('moving an instance reuses media geometry, while scaling or changing artwor
   assert.deepEqual(liveProjectPlan(placed.entities, options).swap, [terminal.id, chassis.id]);
   assert.deepEqual(liveProjectPlan([{ ...terminal, terminal: undefined, spriteAsset: 'picture' }], options).swap, [terminal.id]);
 });
+
+test('a bare model becomes a node scene whose generated shape is the body it gets', async () => {
+  const { encodeGLB, dataURI } = await import('../shared/gltf.js');
+  const { addCollisionNode, applyCollisionNodes } = await import('../shared/scene-nodes.js');
+  const { replaceObjectsWithScene } = await import('../shared/scenes.js');
+  const positions = new Float32Array([0, 0, 0, 4, 0, 0, 0, 8, 2]);
+  const binary = new Uint8Array(positions.buffer);
+  const asset = { id: 'model_wall', kind: 'model', name: 'wall.glb', format: 'glb', animations: [],
+    src: dataURI(encodeGLB({ asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+      accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [4, 8, 2] }],
+      bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: binary.length }], buffers: [{ byteLength: binary.length }] },
+    binary), 'model/gltf-binary') };
+  const project = createProject('Collision');
+  project.assets = [asset];
+  const wall = { id: 'wall', type: 'decoration', name: 'Wall', x: 128, y: 96, angle: 0, modelAsset: asset.id, modelScale: 8,
+    signals: ['hit'] };
+  const lamp = { id: 'lamp', type: 'light', name: 'Lamp', x: 400, y: 400, angle: 0, light: { color: '#ffffff', intensity: 1, radius: 128 } };
+  project.map.entities.push(wall, lamp);
+  project.events = [{ id: 'rule', name: 'Wall hit', ownerId: wall.id, enabled: true, once: false,
+    condition: { type: 'onSignal', entityId: wall.id, signal: 'hit' }, conditions: [],
+    actions: [{ type: 'emitSignal', entityId: wall.id, signal: 'hit', value: 'go' }] }];
+  validateProject(project);
+
+  const { scene, placed, mapping } = replaceObjectsWithScene(project, [wall.id], {
+    name: 'Wall',
+    prepare: captured => addCollisionNode(captured, captured.entities[0].id, { asset }),
+  });
+
+  assert.equal(project.scenes.length, 1);
+  assert.equal(scene.entities.length, 2, 'the model and its shape');
+  assert.equal(project.map.entities.some(entity => entity.id === wall.id), false, 'the bare model is gone');
+  assert.equal(project.map.entities.some(entity => entity.id === lamp.id), true, 'other objects stay');
+  const model = placed.entities.find(entity => entity.modelAsset === asset.id);
+  const shape = placed.entities.find(entity => entity.collision);
+  assert.ok(model && shape);
+  assert.deepEqual([model.x, model.y], [128, 96], 'the model did not move');
+  assert.equal(shape.parentId, model.id);
+  // The rule that named the old object names its copy, and it is not also still in the layout.
+  assert.equal(project.events.length, 1);
+  assert.equal(project.events[0].condition.entityId, model.id);
+  assert.equal(project.events[0].ownerId, model.id);
+  assert.equal(mapping.get(wall.id), model.id);
+  // Being walked into: the runtime drops the shape and collides the model with it.
+  const runtime = applyCollisionNodes(project.map.entities);
+  const solid = runtime.find(entity => entity.id === model.id);
+  assert.equal(solid.physics.modelCollision, 'trimesh');
+  assert.equal(runtime.some(entity => entity.collision), false);
+  validateProject(project);
+});

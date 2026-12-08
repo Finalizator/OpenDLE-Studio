@@ -6,6 +6,7 @@ import { decodeDataURI, readModel, validateModelDocument } from './gltf.js';
 import { CORE_ACTIONS, CORE_CONDITIONS, ENGINE_CONDITIONS, ENGINE_ACTIONS, INPUT_KEYS, engineCommand } from './engine-script.js';
 import { validateEventStructure, TRIGGER_CONDITIONS } from './events.js';
 import { MODEL_FACING_SEMANTICS } from './entity-visuals.js';
+import { COLLISION_MODES, COLLISION_BODIES } from './model-collision.js';
 import { INSTANCE_PICKABLE_TYPES, FOR_EACH_TYPES, INSTANCE_PROPERTY_NAMES, INSTANCE_TYPES, compareInstanceProperty } from './instance-properties.js';
 export { CAMERA_DEFAULTS } from './instance-properties.js';
 import { LIGHTING_DEFAULTS, LIGHTING_MODES, LIGHTING_LIMITS } from './lighting.js';
@@ -523,6 +524,18 @@ export function validateEntity(entity, { assetRef, clipRef, modelRef, assets = [
     for (const key of ['width', 'height', 'depth']) number(entity.mesh[key], `Mesh ${key}`, .1, 4096);
     assert(colorPattern.test(entity.mesh.color), 'Mesh color must be #rrggbb');
     if (entity.mesh.opacity !== undefined) number(entity.mesh.opacity, 'Mesh opacity', 0, 1);
+  }
+  if (entity.collision !== undefined) {
+    object(entity.collision, 'Collision shape');
+    const shape = entity.collision;
+    assert(COLLISION_MODES.includes(shape.mode), 'Invalid collision shape mode');
+    assert(COLLISION_BODIES.includes(shape.body), 'Invalid collision body type');
+    assert(typeof shape.show === 'boolean', 'Collision shape visibility must be true or false');
+    for (const key of ['width', 'height', 'depth']) number(shape[key], `Collision ${key}`, .1, 65536);
+    // A shape is its parent's collider: without the node above it there is no geometry to be the
+    // collision of, and the generator never writes one.
+    assert(Boolean(entity.parentId), 'A collision shape needs a parent node');
+    assert(shape.body === 'fixed' || shape.mode !== 'trimesh', 'A moving collision shape cannot be a trimesh');
   }
   if (entity.spriteStates !== undefined) {
     object(entity.spriteStates, 'Sprite state mappings');

@@ -3,7 +3,7 @@
 // into a map as one thing. Instances are copies, exactly like the rest of the editor
 // data. A placed copy keeps one editor-only group so its parts cannot be moved apart.
 import { MAX_JOINTS, newJointId, pruneJoints, remapJoint, jointWithin, transformJoint } from './joints.js';
-import { stripEntityReferences, commandTargets, REFERENCE_FIELDS } from './references.js';
+import { stripEntityReferences, commandTargets, REFERENCE_FIELDS, rewriteEntityReferences } from './references.js';
 import { bakePathRamp } from './paths.js';
 import { createSceneInstanceGroup } from './entity-groups.js';
 import { isExpression, parseExpression, rewriteExpressionObjects } from './expressions.js';
@@ -206,6 +206,32 @@ export function placeSceneInstance(project, scene, options = {}) {
     name: scene.name, sceneId: scene.id, rootId, id: placed.prefix,
   });
   return placed;
+}
+
+/**
+ * Replaces layout objects with a placed instance of a scene that carries them.
+ *
+ * This is how a bare model becomes a node scene: an object that is only a mesh has nowhere to keep
+ * a CollisionShape3D, so the object is captured, the caller adds whatever the scene needs, and the
+ * instance takes the captured objects' place. Rules that named them are re-pointed at their copies
+ * — a replacement that leaves scripts behind is not a replacement — and the events and joints that
+ * travel inside the scene are removed from the layout so nothing is scripted twice.
+ */
+export function replaceObjectsWithScene(project, entityIds, { name, prepare = null } = {}) {
+  const ids = [...new Set(entityIds)];
+  const scene = captureScene(project, ids, { name });
+  prepare?.(scene);
+  project.scenes ||= [];
+  project.scenes.push(scene);
+  const placed = placeSceneInstance(project, scene, { x: scene.origin.x, y: scene.origin.y });
+  const mapping = new Map(scene.entities.map((copy, index) => [copy.id, placed.entities[index].id]));
+  const carried = new Set((scene.events || []).map(event => event.id));
+  const replaced = new Set(ids);
+  project.events = (project.events || []).filter(event => !carried.has(event.id));
+  project.map.entities = project.map.entities.filter(entity => !replaced.has(entity.id));
+  project.map.joints = (project.map.joints || []).filter(joint => !replaced.has(joint.a) && !replaced.has(joint.b));
+  rewriteEntityReferences(project, mapping);
+  return { scene, placed, mapping };
 }
 
 /** True when the scene has something to draw, so empty scenes can be reported. */

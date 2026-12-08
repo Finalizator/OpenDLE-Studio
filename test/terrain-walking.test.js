@@ -17,6 +17,8 @@ import { dataURI, encodeGLB } from '../shared/gltf.js';
 import { createTerrainSurface, modelBounds, terrainEntity } from '../shared/terrain-surface.js';
 import { advanceProjectiles, canSeePlayer, floorAt, geometryDistance, moveEnemy, playerReachesEntity, SIGHT_RANGE } from '../shared/combat.js';
 import { modelAssetTriangles } from '../shared/model-geometry.js';
+import { newScene, addSceneObject, placeSceneInstance } from '../shared/scenes.js';
+import { addCollisionNode } from '../shared/scene-nodes.js';
 
 await R.init();
 const triangulate = (outer, holes) => ShapeUtils.triangulateShape(outer.map(point => new Vector2(point.x, point.y)),
@@ -218,4 +220,26 @@ test('an item lying on a slope can be picked up', () => {
   state.player.z = slope;
   assert.ok(slope > 50, `the slope is high here (${Math.round(slope)})`);
   assert.equal(playerReachesEntity(state, item, 36, 112, 32), true, 'the sphere is within reach');
+});
+
+test('a model made solid by a generated collision shape is ground the engine walks on', () => {
+  const asset = slopeAsset();
+  const scene = newScene('Slope');
+  // The scene is a node tree, and the shape is a child of the node it collides, exactly as the
+  // node editor builds it; the placed instance is what the level holds.
+  const node = addSceneObject(scene, { type: 'decoration', name: 'Slope', x: 0, y: 0, modelAsset: asset.id, modelScale: 1 });
+  addCollisionNode(scene, node.id, { asset });
+  const project = createProject();
+  project.events = [];
+  project.assets = [...(project.assets || []), asset];
+  project.scenes = [scene];
+  placeSceneInstance(project, scene, { x: 0, y: 0 });
+  validateProject(project);
+  const state = createRuntime(project);
+  assert.equal(state.entities.some(entity => entity.collision), false, 'the shape is not an object in play');
+  const solid = state.entities.find(entity => entity.modelAsset === asset.id);
+  assert.equal(solid.physics.shape, 'model', 'the parent is collided by its shape');
+  assert.equal(solid.physics.modelCollision, 'trimesh');
+  assert.ok(state.terrainSurface, 'and the ground lookup was built from the derived collider');
+  assert.ok(floorAt(state, { x: 20, y: 180 }) > 50, 'the slope is walkable ground');
 });

@@ -1,4 +1,5 @@
 import { modelAssetTriangles } from './model-geometry.js';
+import { applyCollisionNodes } from './scene-nodes.js';
 
 /**
  * The walkable surface of a model.
@@ -100,7 +101,9 @@ function heightOn(triangle, x, y) {
  */
 export function createTerrainSurface(project, cache) {
   const surfaces = [];
-  for (const entity of project?.map?.entities || []) {
+  // Generated collision shapes are the body their parent gets, so the ground is the parent's:
+  // reading the raw objects here missed every model made solid with one.
+  for (const entity of applyCollisionNodes(project?.map?.entities)) {
     const physics = entity.physics;
     if (!entity.modelAsset || !physics || physics.body === 'none' || physics.shape !== 'model') continue;
     // A hull collider is a solid approximation, not a surface: its triangles do not describe the
