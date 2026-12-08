@@ -195,12 +195,12 @@ export function createAddonsPanel(nodes, { project, edit, status = () => {}, fet
         await host?.sync();
       }));
     }
-    actions.append(button('Remove', () => {
+    actions.append(button('Remove', async () => {
       const removal = addonUsage(project(), addon.id);
       const message = removal.length
         ? `Remove "${addon.name}"? ${removal.length} rule(s) use its commands and will lose them. Everything else it added is removed too.`
         : `Remove "${addon.name}" and everything it added?`;
-      if (!askConfirm(message)) return;
+      if (!await askConfirm(message)) return;
       let result = null;
       // The removal is refused while something still draws with what the addon brought; saying so beats
       // a console stack and a project that no longer saves.

@@ -531,7 +531,7 @@ export function createSceneObjectEditor({ callbacks }) {
     const owned = (current.events || []).filter(event => event.ownerId && ids.has(event.ownerId)).length;
     const label = subtree.length > 1 ? `${entity.name} and ${subtree.length - 1} grouped node(s)` : entity.name;
     if (!outside.length) {
-      if (owned && !askConfirm(`Delete ${label}? Its ${owned} event(s) go with it. You can undo this change.`)) return;
+      if (owned && !await askConfirm(`Delete ${label}? Its ${owned} event(s) go with it. You can undo this change.`)) return;
       editScene(next => removeSceneObjects(next, id), 'Node deleted');
       select(current.id);
       return;

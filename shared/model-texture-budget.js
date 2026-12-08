@@ -1,12 +1,16 @@
 /**
- * How much decoded texture memory one model brings into the 3D view.
+ * How much decoded texture memory the level's models bring into the 3D view.
  *
- * The limits protect the editor from an enormous export: a 4096 texture per image, and 64 million
- * decoded pixels across every model in the level — enough for four 4096 textures, which is what a
- * normal game model exports, and far below what a careless one does. Only **model** textures count — a level's own
- * walls, flats and sprites are already accounted for by their own loader, and counting them here
- * made the editor refuse a perfectly ordinary model once a big map was open, with a message about
- * "model textures" that the user could do nothing about.
+ * The per-image limit is still a hard one: 4096 is the largest any exporter means to produce, and
+ * `fittedTextureSize` draws a bigger picture smaller rather than handing the GPU 256 MB of one
+ * texture. The level total is a **budget, not a refusal**: a model that would push the level past it
+ * is drawn with its textures scaled down to fit. Refusing it used to fail the whole 3D view — the
+ * person saw a preview that would not load and a message telling them to export a 216 MB scan again,
+ * which is not a decision an editor should make for them.
+ *
+ * Only **model** textures count — a level's own walls, flats and sprites are already accounted for
+ * by their own loader, and counting them here made the editor refuse a perfectly ordinary model once
+ * a big map was open, with a message about "model textures" that the user could do nothing about.
  */
 export const MODEL_TEXTURE_LIMITS = Object.freeze({ maxSize: 4096, maxPixels: 64 * 1024 * 1024 });
 
@@ -39,13 +43,13 @@ export function modelImages(scene) {
 }
 
 /**
- * Adds one model's images to a running total and refuses an oversized one.
+ * Adds one model's images to a running total, without ever refusing it.
  *
  * `seen` and `pixels` are carried by the caller across models, so two models that share an image
- * pay for it once. Returns the updated totals.
+ * pay for it once. An image with no readable size counts as nothing: the loader has already failed
+ * the model for that, and a budget is not the place to report it.
  */
-export function measureModelTextures(scene, { seen = new Set(), pixels = 0, name = 'Model' } = {},
-  { maxSize = MODEL_TEXTURE_LIMITS.maxSize, maxPixels = MODEL_TEXTURE_LIMITS.maxPixels } = {}) {
+export function modelTexturePixels(scene, { seen = new Set(), pixels = 0 } = {}) {
   if (!(seen instanceof Set)) throw new TypeError('Model texture accounting needs a seen-images set');
   if (!Number.isFinite(pixels) || pixels < 0) throw new RangeError('Model texture accounting needs a pixel total');
   let total = pixels;
@@ -53,18 +57,20 @@ export function measureModelTextures(scene, { seen = new Set(), pixels = 0, name
     if (seen.has(image)) continue;
     seen.add(image);
     const width = Number(image.width), height = Number(image.height);
-    if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) {
-      throw new Error(`Model ${name} has a texture with no readable size`);
-    }
-    total += width * height;
-    if (width > maxSize || height > maxSize) {
-      throw new Error(`Model ${name} has a ${width}x${height} texture; a model texture may be at most ${maxSize}x${maxSize}. `
-        + 'Export it smaller, or point the model at an engine texture.');
-    }
-    if (total > maxPixels) {
-      throw new Error(`Model ${name} pushes the level's model textures to ${(total / 1048576).toFixed(1)} million pixels; `
-        + `the limit is ${(maxPixels / 1048576).toFixed(0)} million. Export the biggest model textures smaller.`);
-    }
+    if (Number.isFinite(width) && Number.isFinite(height) && width >= 1 && height >= 1) total += width * height;
   }
   return { seen, pixels: total };
+}
+
+/**
+ * How much to shrink one model's textures so the level stays inside its budget.
+ *
+ * Decoded area scales with the square of the width, so half the pixels is 71% of the width. Never
+ * zero: the smallest a picture can be drawn is one pixel, and a model of ten thousand tiny pictures
+ * is allowed to overflow the budget rather than be replaced by nothing.
+ */
+export function fitScaleForBudget(pixels, remaining) {
+  if (!Number.isFinite(pixels) || pixels <= 0) return 1;
+  if (!Number.isFinite(remaining) || remaining >= pixels) return 1;
+  return Math.max(1 / 4096, Math.sqrt(Math.max(remaining, 1) / pixels));
 }

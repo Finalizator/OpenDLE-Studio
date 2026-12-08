@@ -98,6 +98,7 @@ import { applyNodeFile, parseNodeFile, planNodeFileInstall, exportNodeFile, layo
 import { askObjectExport, downloadNodeFile } from './export-object.js';
 import { askDeleteObject } from './delete-object.js';
 import { entityReferences, referenceLabel } from '/shared/references.js';
+import { assetUsage, removeAsset } from '/shared/asset-removal.js';
 import { addCollisionNode } from '/shared/scene-nodes.js';
 import { COLLISION_MODE_LABELS } from '/shared/model-collision.js';
 import { openAssetPicker, PICTURE_KINDS, MODEL_KINDS } from './asset-picker.js';
@@ -1122,9 +1123,24 @@ async function savePendingProject() {
   while (projectOperationPending) await projectOperationPending;
   await projectAutosave.flush();
 }
+/**
+ * Saves the open document, then replaces it — and says so when the save is what failed.
+ *
+ * A project too large to serialize (`JSON.stringify` throws "Invalid string length" at roughly half
+ * a gigabyte of text) used to make every document-changing menu item do nothing at all: the save
+ * threw, the handler stopped, and the person saw a menu that appeared broken. The failure is now a
+ * question with the reason in it, so losing the unsaved edits is a decision rather than an accident,
+ * and the document that the menu was asked for is still reachable.
+ */
 async function replaceDocument(next, message) {
   const generation = documentGeneration;
-  await savePendingProject();
+  try {
+    await savePendingProject();
+  } catch (error) {
+    const proceed = await askConfirm(`The open project could not be saved: ${error.message}\n\n`
+      + 'Replace it anyway? Its unsaved edits will be lost.', { danger: true, confirmLabel: 'Replace anyway' });
+    if (!proceed) throw error;
+  }
   if (generation !== documentGeneration) throw new Error('A different document was opened while saving. Retry opening this project.');
   replace(next, message);
 }
@@ -3690,12 +3706,12 @@ function renderScriptlets() {
     // Some scriptlets can build a whole map to try themselves on — the surf one needs an empty
     // room rather than ramps jammed into an imported WAD.
     if (scriptlet.build) card.append(button(scriptlet.buildLabel || 'Build a new map', async () => {
-      if (!askConfirm(`${scriptlet.buildDetail || 'Replace this project with a new one?'} You can undo this change.`)) return;
+      if (!await askConfirm(`${scriptlet.buildDetail || 'Replace this project with a new one?'} You can undo this change.`)) return;
       await replaceDocument(scriptlet.build(createProject()), `${scriptlet.name}: new empty map built`);
       renderScriptlets();
     }, 'primary'));
-    if (present) card.append(button('Remove its rules', () => {
-      if (!askConfirm(`Remove the ${scriptlet.name} scriptlet and its ${installed} rules? Undo restores them.`)) return;
+    if (present) card.append(button('Remove its rules', async () => {
+      if (!await askConfirm(`Remove the ${scriptlet.name} scriptlet and its ${installed} rules? Undo restores them.`)) return;
       edit(next => scriptletLibrary.removeScriptlet(next, scriptlet.id), `${scriptlet.name} scriptlet removed`, { cloneAll: true });
       renderScriptlets();
     }, 'danger'));
@@ -4328,8 +4344,8 @@ function renderEvents() {
           if (value) sheet.scope = 'game'; else delete sheet.scope;
         }, value ? `${currentSheet.name} now runs on every level` : `${currentSheet.name} belongs to this level again`)));
     properties.append(
-      button('Delete sheet and rules', () => {
-        if (!askConfirm(`Delete ${currentSheet.name} and its rules? Undo restores them.`)) return;
+      button('Delete sheet and rules', async () => {
+        if (!await askConfirm(`Delete ${currentSheet.name} and its rules? Undo restores them.`)) return;
         edit(next => removeEventSheet(next, currentSheet.id), 'Event sheet deleted');
       }, 'danger'));
   }
@@ -4913,12 +4929,12 @@ function renderArrays(parent) {
       button('+ Column', () => editArray({ columns: columns + 1 })),
       button('− Column', () => editArray({ columns: Math.max(1, columns - 1) })),
       button(array.type === 'number' ? 'Type: number' : 'Type: text', () => editArray({ type: array.type === 'number' ? 'string' : 'number' })),
-      button('Delete array', () => {
+      button('Delete array', async () => {
         // A rule that still names it would be a project that no longer validates, so the delete is
         // refused while anything reads it — the same contract deleting a referenced variable has.
         const references = arrayReferences(project, name);
         if (references) throw new Error(`${references} rule(s) still use "${name}"; change them first`);
-        if (!askConfirm(`Delete the array "${name}" and its ${rows * columns} cells? Undo restores it.`)) return;
+        if (!await askConfirm(`Delete the array "${name}" and its ${rows * columns} cells? Undo restores it.`)) return;
         edit(next => { removeArray(next, name); }, `Array ${name} deleted`);
       }));
     box.append(toolbar);
@@ -7020,9 +7036,12 @@ async function saveProject() {
 }
 async function reloadProject(initial = false) {
   return withProjectOperation(async () => {
-    const discarding = !initial && dirty;
-    if (discarding && !askConfirm('Discard unsaved edits and load the server project? Discarded edits are removed from the browser backup.')) return;
+    // The edit version is read before the question, not after it: asking takes a moment, and an
+    // edit that lands while the person is reading the question is still an edit the response must
+    // not overwrite.
     const version = editVersion;
+    const discarding = !initial && dirty;
+    if (discarding && !await askConfirm('Discard unsaved edits and load the server project? Discarded edits are removed from the browser backup.')) return;
     const result = await api('/api/project');
     if (version !== editVersion) throw new Error('Project changed while loading. Your current edits were kept; retry loading when ready.');
     cutTool?.cancel();
@@ -7039,7 +7058,7 @@ async function reloadProject(initial = false) {
     // window's project has no draft of its own to restore, and asking on every window was noise.
     if (initial && globalThis.__opendleWindows?.isMain !== false) {
       recovery = recoverProject(result, localStorage.getItem('opendle-draft'), localStorage.getItem('opendle-draft-metadata'));
-      if (recovery.recovery === 'conflict' && askConfirm('A different unsaved browser draft exists. Restore it instead of the server project? Choose Cancel to load the server project; the draft remains available in Restore draft.')) {
+      if (recovery.recovery === 'conflict' && await askConfirm('A different unsaved browser draft exists. Restore it instead of the server project? Choose Cancel to load the server project; the draft remains available in Restore draft.')) {
         project = recovery.draft; dirty = true;
         bindProject({ projectId: null, revision: 0 });
       } else { project = recovery.project; dirty = recovery.dirty; }
@@ -7372,7 +7391,7 @@ $('show-statusbar').addEventListener('click', () => {
 $('capture-mouse').addEventListener('click', captureMouse);
 async function openEditorWindow(buttonId, route, destination) {
   if (dirty) {
-    if (!askConfirm(`Save the current project before opening it in ${destination}? Your unsaved edits must be saved to transfer them.`)) return;
+    if (!await askConfirm(`Save the current project before opening it in ${destination}? Your unsaved edits must be saved to transfer them.`)) return;
     await savePendingProject();
     if (dirty) throw new Error(`Newer edits remain unsaved. Save again before opening ${destination}.`);
   }
@@ -7400,7 +7419,7 @@ async function beginPreview(gameMode = false, resumeSettings, start = false, lev
   }
   validateProject(project);
   const gaps = importedGameplayGaps(project);
-  if (project.events.length === 0 && gaps.length && !askConfirm('This is a geometry-only import with no gameplay rules. Weapons, enemies and pickups will not work. Cancel and restore your gameplay draft or reimport the WAD. Continue with a geometry-only preview?')) return;
+  if (project.events.length === 0 && gaps.length && !await askConfirm('This is a geometry-only import with no gameplay rules. Weapons, enemies and pickups will not work. Cancel and restore your gameplay draft or reimport the WAD. Continue with a geometry-only preview?')) return;
   previewLoading = true; $('play').disabled = true; $('play-game').disabled = true; $('play-level').disabled = true;
   const version = editVersion;
   const generation = ++previewGeneration;
@@ -7469,7 +7488,7 @@ async function beginPreview(gameMode = false, resumeSettings, start = false, lev
         settings = gameSettings(migrateGameSettings(saved));
       }
       catch (error) {
-        if (!askConfirm(`Saved game settings are invalid: ${error.message}. Reset them?`)) throw error;
+        if (!await askConfirm(`Saved game settings are invalid: ${error.message}. Reset them?`)) throw error;
         settings = gameSettings();
         localStorage.setItem(settingsStorageKey, JSON.stringify({ ...settings, version: GAME_SETTINGS_VERSION }));
       }
@@ -7502,7 +7521,9 @@ async function beginPreview(gameMode = false, resumeSettings, start = false, lev
     if (generation !== previewGeneration) throw new Error('Preview was stopped while loading.');
     const preview = await createPreview($('preview'), snapshot, nextRuntime, {
       virtualMeshSettings,
-      onMediaError: message => mouseStatus(message, true),
+      // A model whose textures had to be drawn smaller is a note that outlives the next status
+      // line: the status bar is overwritten the moment the scene finishes loading.
+      onMediaError: message => { mouseStatus(message, true); playtestLog.warn('render', message); },
     });
     if (generation !== previewGeneration) { preview.dispose(); throw new Error('Preview was stopped while loading.'); }
     if (version !== editVersion) { preview.dispose(); throw new Error('Project changed while preview loaded. Play again.'); }
@@ -7740,7 +7761,7 @@ $('save-files-input').addEventListener('change', async () => {
       // Importing a file a player already has would throw their own save away without a word,
       // so it asks first — the same courtesy a rule's save gives before it overwrites a slot.
       if (saveFileKeys().includes(parsed.name) &&
-        !askConfirm(`Replace the save file ${parsed.name} in this browser? The one already there is lost.`)) {
+        !await askConfirm(`Replace the save file ${parsed.name} in this browser? The one already there is lost.`)) {
         kept.add(parsed.name); continue;
       }
       writeSaveFile(parsed.name, serializeSaveFile(parsed));
@@ -8202,7 +8223,7 @@ $('redo').addEventListener('click', () => {
   globalThis.__opendleWindows?.commit(project);
 });
 $('new').addEventListener('click', guard(async () => {
-  if (askConfirm('Create a new project? You can undo this change.')) await replaceDocument(installEngineScripts(createProject(), { organizeStarter: true }), 'New project created with editable Engine sheets');
+  if (await askConfirm('Create a new project? You can undo this change.')) await replaceDocument(installEngineScripts(createProject(), { organizeStarter: true }), 'New project created with editable Engine sheets');
 }));
 /**
  * Quake-family `.map` import: as a clean project, or as another layout in this one.
@@ -8420,7 +8441,7 @@ $('map-file').addEventListener('change', guard(async () => {
 $('restore').addEventListener('click', guard(async () => {
   const draft = localStorage.getItem('opendle-draft');
   if (!draft) throw new Error('There is no local draft in this browser');
-  if (!askConfirm('Restore your last browser draft? You can undo this change.')) return;
+  if (!await askConfirm('Restore your last browser draft? You can undo this change.')) return;
   let parsed;
   try { parsed = draftProject(draft); }
   catch (error) { throw new Error(`The browser draft is not valid JSON (${error.message}). Export or clear it before restoring.`); }
@@ -8554,7 +8575,7 @@ $('project-file').addEventListener('change', guard(async event => {
     if (!response.ok) throw new Error(payload.error || `The project archive could not be read (HTTP ${response.status})`);
     next = validateProject(payload.project);
   } else next = validateProject(JSON.parse(await file.text()));
-  if (!askConfirm('Open this project? You can undo this change.')) return;
+  if (!await askConfirm('Open this project? You can undo this change.')) return;
   await replaceDocument(next, 'Project opened');
   await adoptDocument();
 }));
@@ -9275,10 +9296,10 @@ function ensureSceneObjectEditor() {
           captureIntoSceneObject(id);
         } catch (error) { status(error.message, true); }
       },
-      deleteScene(id) {
+      async deleteScene(id) {
         const scene = (project.scenes || []).find(item => item.id === id);
         if (!scene) return;
-        if (!askConfirm(`Delete the scene object "${scene.name}"? Objects already placed from it in the layout are kept.`)) return;
+        if (!await askConfirm(`Delete the scene object "${scene.name}"? Objects already placed from it in the layout are kept.`)) return;
         edit(next => { next.scenes = (next.scenes || []).filter(item => item.id !== id); }, `Scene ${scene.name} deleted`);
         openSceneIds = openSceneIds.filter(candidate => candidate !== id);
         sceneObjectEditor?.close(id);
@@ -9516,8 +9537,8 @@ $('script-scope').addEventListener('change', () => {
 });
 $('scene-script').addEventListener('click', () => openScript('$scene'));
 $('layout-events').addEventListener('click', () => openScript('$all'));
-$('install-engine').addEventListener('click', guard(() => {
-  if (askConfirm('Install editable FPS starter rules and switch movement to event scripts? This is NOT complete Doom compatibility. Existing rules are preserved.')) {
+$('install-engine').addEventListener('click', guard(async () => {
+  if (await askConfirm('Install editable FPS starter rules and switch movement to event scripts? This is NOT complete Doom compatibility. Existing rules are preserved.')) {
     edit(installEngineScripts, 'Editable Engine starter installed; existing rules preserved');
     openScript(`$sheet:${project.eventSheets.find(sheet => sheet.section === 'engine').id}`);
   }
@@ -9677,7 +9698,7 @@ async function deleteObjects(ids) {
   if (!outside.length) {
     const detail = [targets.length > 1 ? `${targets.length} objects` : names[0],
       ownedEvents ? `${ownedEvents} attached event${ownedEvents === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
-    if (ownedEvents && !askConfirm(`Delete ${detail}? You can undo this change.`)) return;
+    if (ownedEvents && !await askConfirm(`Delete ${detail}? You can undo this change.`)) return;
   } else {
     const answer = await askDeleteObject({
       names, references, ownedEvents,
@@ -9708,14 +9729,14 @@ function deleteLayoutObject(id) {
  * it no longer has does not validate — which is why deleting a route anything followed used to do
  * nothing but report an error.
  */
-function deletePath(id) {
+async function deletePath(id) {
   const path = (project.paths || []).find(item => item.id === id);
   if (!path) throw new Error('That path no longer exists');
   const { followers, actions, ramps } = pathReferences(project, id);
   const detail = [ramps.length ? `${ramps.length} ramp${ramps.length === 1 ? '' : 's'} baked into static meshes` : '',
     followers.length ? `${followers.length} object${followers.length === 1 ? '' : 's'} stopped following it` : '',
     actions.length ? `${actions.length} action${actions.length === 1 ? '' : 's'} removed` : ''].filter(Boolean).join(', ');
-  if (detail && !askConfirm(`Delete "${path.name}"? ${detail}. You can undo this change.`)) return;
+  if (detail && !await askConfirm(`Delete "${path.name}"? ${detail}. You can undo this change.`)) return;
   edit(next => removePath(next, id), `Path "${path.name}" deleted${detail ? ` (${detail})` : ''}`);
   if (activePathId === id) activePathId = null;
   if (selection?.id === id || selection?.pathId === id) selection = null;
@@ -9727,12 +9748,12 @@ function deletePath(id) {
  * Like deleting a set of objects: Ctrl+click is for acting on several things at once, so Delete
  * must mean all of them rather than the one whose arrows happen to be on screen.
  */
-function deleteSelectedPaths(primaryId) {
+async function deleteSelectedPaths(primaryId) {
   const ids = selectedPathIds();
   const targets = ids.includes(primaryId) && ids.length > 1 ? ids : [primaryId];
   const names = targets.map(id => (project.paths || []).find(path => path.id === id)?.name || id);
   const rampCount = targets.reduce((count, id) => count + pathReferences(project, id).ramps.length, 0);
-  if ((targets.length > 1 || rampCount) && !askConfirm(`Delete ${targets.length} routes (${names.join(', ')})?${rampCount ? ` ${rampCount} linked ramps will be baked into static meshes.` : ''} You can undo this change.`)) return;
+  if ((targets.length > 1 || rampCount) && !await askConfirm(`Delete ${targets.length} routes (${names.join(', ')})?${rampCount ? ` ${rampCount} linked ramps will be baked into static meshes.` : ''} You can undo this change.`)) return;
   let released = 0, dropped = 0;
   edit(next => {
     for (const id of targets) {
@@ -9867,8 +9888,8 @@ function assetTileMenu(tile, event) {
       { label: 'Place at the view', run: () => guard(() => placeScene(scene.id))() },
       { label: 'Rename\u2026', run: guard(() => renameSceneObject(scene.id)) },
       { separator: true },
-      { label: 'Delete scene object', danger: true, run: guard(() => {
-        if (!askConfirm(`Delete the scene object "${scene.name}"? Objects already placed from it are kept.`)) return;
+      { label: 'Delete scene object', danger: true, run: guard(async () => {
+        if (!await askConfirm(`Delete the scene object "${scene.name}"? Objects already placed from it are kept.`)) return;
         edit(next => { next.scenes = (next.scenes || []).filter(item => item.id !== scene.id); }, `Scene ${scene.name} deleted`);
         openSceneIds = openSceneIds.filter(candidate => candidate !== scene.id);
         if (activeSceneId === scene.id) { activeSceneId = openSceneIds.at(-1) || null; if (activeSceneId) sceneObjectEditor?.open(activeSceneId); }
@@ -9905,6 +9926,26 @@ function assetTileMenu(tile, event) {
   items.push({ separator: true });
   items.push({ label: 'Rename asset\u2026', run: guard(() => renameAsset(asset)) });
   items.push({ label: 'Copy name', run: () => copyText(asset.name, `"${asset.name}"`) });
+  items.push({ label: 'Copy id', run: () => copyText(asset.id, asset.id) });
+  items.push({ separator: true });
+  // Removing an asset has to take every name of it: a dangling id makes the project unsaveable,
+  // because the validator refuses a project that points at an asset it does not hold.
+  items.push({ label: 'Remove from project\u2026', danger: true, run: guard(async () => {
+    const usage = assetUsage(project, asset.id);
+    const detail = usage.length
+      ? ` It is used in ${usage.length} place${usage.length === 1 ? '' : 's'} (${usage.slice(0, 3).join(', ')}${usage.length > 3 ? `, and ${usage.length - 3} more` : ''}); those references go with it.`
+      : ' Nothing in this project uses it.';
+    if (!await askConfirm(`Remove "${asset.name}" from the project?${detail} You can undo this change.`,
+      { danger: true, confirmLabel: 'Remove' })) return;
+    let result = null;
+    edit(next => { result = removeAsset(next, asset.id); }, `${asset.name} removed from the project`);
+    const extra = [result?.cleared ? `${result.cleared} reference${result.cleared === 1 ? '' : 's'} cleared` : '',
+      result?.materials?.length ? `${result.materials.length} material${result.materials.length === 1 ? '' : 's'} without maps removed` : '',
+      result?.clips?.length ? `${result.clips.length} empty sprite clip${result.clips.length === 1 ? '' : 's'} removed` : '']
+      .filter(Boolean).join(', ');
+    if (extra) status(`${asset.name} removed: ${extra}.`);
+    renderAssets();
+  }) });
   contextMenu(event, items, { label: `${asset.name} actions` });
 }
 
@@ -10551,8 +10592,8 @@ function installContextMenus() {
       { label: 'Capture the selected layout objects', run: guard(() => captureIntoSceneObject(scene.id)) },
       { label: 'Export as a file\u2026', run: guard(() => exportSceneObject(scene)) },
       { separator: true },
-      { label: 'Delete scene object', danger: true, run: guard(() => {
-        if (!askConfirm(`Delete the scene object "${scene.name}"? Objects already placed from it are kept.`)) return;
+      { label: 'Delete scene object', danger: true, run: guard(async () => {
+        if (!await askConfirm(`Delete the scene object "${scene.name}"? Objects already placed from it are kept.`)) return;
         edit(next => { next.scenes = (next.scenes || []).filter(item => item.id !== scene.id); }, `Scene ${scene.name} deleted`);
         openSceneIds = openSceneIds.filter(candidate => candidate !== scene.id);
         if (activeSceneId === scene.id) { activeSceneId = openSceneIds.at(-1) || null; if (activeSceneId) sceneObjectEditor?.open(activeSceneId); }

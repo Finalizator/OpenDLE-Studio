@@ -34,7 +34,15 @@ function panelFixture(project, scriptletLibrary) {
       return elements.get(id);
     },
     make: (tag, textContent) => ({ ...element(), tag, textContent }),
-    button: (textContent, action) => { const result = { textContent, action }; buttons.push(result); return result; },
+    // The app wraps every button in `guard`, so an async handler's failure is reported instead of
+    // escaping as an unhandled rejection. The fixture has to do the same: the panel handlers ask a
+    // question first now, which makes them async.
+    button: (textContent, action) => {
+      const result = { textContent, action };
+      result.action = async (...args) => { try { return await action(...args); } catch (error) { context.lastError = error; } };
+      buttons.push(result);
+      return result;
+    },
     cloneProjectData, cloneProjectForEdit, createProject,
     editHistoryLimit: () => 10, confirm: () => true, askConfirm: () => context.confirm(), openScript() {},
     commit(next) { history.push(context.project); context.project = next; },
@@ -139,7 +147,7 @@ test('invalid or excessive Source ramp counts fail before modifying the sheet or
   }
 });
 
-test('the Scriptlets panel can remove empty sheets and leftover Source ramps with no rules', () => {
+test('the Scriptlets panel can remove empty sheets and leftover Source ramps with no rules', async () => {
   for (const scriptlet of ENGINE_SCRIPTLETS) {
     const project = withArtwork();
     const sheetId = installScriptlet(project, scriptlet.id);
@@ -147,7 +155,7 @@ test('the Scriptlets panel can remove empty sheets and leftover Source ramps wit
     const fixture = panelFixture(project, { scriptlets: [scriptlet], errors: [], installScriptlet, removeScriptlet });
     const remove = fixture.buttons.find(button => button.textContent === 'Remove its rules');
     assert.ok(remove, `${scriptlet.id}: an empty sheet must still be removable`);
-    remove.action();
+    await remove.action();
     assert.ok(!fixture.context.project.eventSheets.some(sheet => sheet.id === sheetId));
   }
   const project = buildSurfTestMap(createProject());
@@ -158,12 +166,12 @@ test('the Scriptlets panel can remove empty sheets and leftover Source ramps wit
   const fixture = panelFixture(project, { scriptlets: [scriptlet], errors: [], installScriptlet, removeScriptlet });
   const remove = fixture.buttons.find(button => button.textContent === 'Remove its rules');
   assert.ok(remove, 'ramps must remain removable after deleting the sheet manually');
-  remove.action();
+  await remove.action();
   assert.ok(!fixture.context.project.map.entities.some(entity => entity.type === 'ramp'));
   validateProject(fixture.context.project);
 });
 
-test('custom install and removal cannot mutate live shared campaign data when the edit fails', () => {
+test('custom install and removal cannot mutate live shared campaign data when the edit fails', async () => {
   for (const operation of ['install', 'remove']) {
     const project = withArtwork();
     project.actors = { definitions: [{ name: 'Original actor' }] };
@@ -179,13 +187,14 @@ test('custom install and removal cannot mutate live shared campaign data when th
     const fixture = panelFixture(project, { scriptlets: [scriptlet], errors: [],
       installScriptlet: mutate, removeScriptlet: mutate });
     const action = fixture.buttons.find(button => button.textContent === (operation === 'install' ? 'Add to project' : 'Remove its rules'));
-    assert.throws(() => action.action(), /Custom callback failed/);
+    await action.action();
+    assert.match(fixture.context.lastError?.message || '', /Custom callback failed/, `${operation}: the failure is reported`);
     assert.deepEqual(project, before, `${operation}: a refused edit must not change the live document`);
     assert.equal(fixture.history.length, 0);
   }
 });
 
-test('successful custom scriptlet edits leave their undo snapshots isolated', () => {
+test('successful custom scriptlet edits leave their undo snapshots isolated', async () => {
   const project = withArtwork();
   project.actors = { definitions: [{ name: 'Original actor' }] };
   project.game = { levels: [{ name: 'Original level' }] };
@@ -197,7 +206,7 @@ test('successful custom scriptlet edits leave their undo snapshots isolated', ()
       draft.game.levels[0].name = 'New level';
       return 'new_sheet';
     } });
-  fixture.buttons.find(button => button.textContent === 'Add to project').action();
+  await fixture.buttons.find(button => button.textContent === 'Add to project').action();
   assert.deepEqual(fixture.history[0], before, 'undo must preserve all original data');
   assert.equal(fixture.context.project.assets[0].name, 'New asset');
 });

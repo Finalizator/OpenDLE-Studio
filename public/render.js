@@ -59,7 +59,7 @@ import { WEDGE_INDICES, wedgeCorners } from '/shared/ramp.js';
 import { createWorldNodeObject, createWorldTerminalController, gameplayCrosshairVisible, setWorldNodePose } from './world-media.js';
 import { chunkFoliage, chunkVisible, foliageInstanceCount, foliageOf, instanceTransform, transformQuaternion } from '../shared/foliage.js';
 import { brushFaceRecord } from '/shared/brush-batch.js';
-import { fittedTextureSize, measureModelTextures } from '/shared/model-texture-budget.js';
+import { MODEL_TEXTURE_LIMITS, fitScaleForBudget, fittedTextureSize, modelTexturePixels } from '/shared/model-texture-budget.js';
 import { PHYSICS_SCALE } from '/shared/physics.js';
 import { contactObjects, contactWaterDrops } from '/shared/reference-water-contact.js';
 import { createReferenceWaterRuntime } from './reference-water-runtime.js';
@@ -1153,7 +1153,14 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
      * refusing the model. A Blockbench export cannot always be re-exported smaller, and the drawing
      * code is happy with the fitted image.
      */
-    function fitModelTextures(root) {
+    /**
+     * Draws a model's textures at a size the level can hold.
+     *
+     * `scale` is the share of the original width to keep: 1 keeps every picture as exported, and a
+     * smaller one is what the level's pixel budget allows. The per-image limit applies on top, so a
+     * 8192 texture is drawn at 4096 even when the budget is wide open.
+     */
+    function fitModelTextures(root, { scale = 1 } = {}) {
       const images = new Map();
       root.traverse(node => {
         const list = node.material ? (Array.isArray(node.material) ? node.material : [node.material]) : [];
@@ -1164,8 +1171,8 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         }
       });
       for (const [image, texture] of images) {
-        const fit = fittedTextureSize(image.width, image.height);
-        if (!fit?.scaled || typeof document === 'undefined') continue;
+        const fit = fittedTextureSize(Math.round(image.width * scale), Math.round(image.height * scale));
+        if (!fit || fit.width === image.width && fit.height === image.height || typeof document === 'undefined') continue;
         const canvas = document.createElement('canvas');
         canvas.width = fit.width; canvas.height = fit.height;
         const context = canvas.getContext('2d');
@@ -1174,7 +1181,9 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         context.drawImage(image, 0, 0, fit.width, fit.height);
         texture.image = canvas;
         texture.needsUpdate = true;
-        canvas.dataset = canvas.dataset || {};
+        // `dataset` on a canvas is a read-only view of its data attributes; assigning it threw, and
+        // the throw took the whole 3D preview with it the first time a model actually had to be
+        // fitted — which is every model over the level's texture budget.
         canvas.dataset.fittedFrom = `${image.width}x${image.height}`;
       }
       return root;
@@ -1205,10 +1214,19 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         }
       });
       if (resourceErrors.size) throw new Error(`Model ${asset.name} has ${resourceErrors.size} unreadable resources; check its exported textures/buffers`);
-      fitModelTextures(loaded.scene);
-      Object.assign(modelTextureAccounting, measureModelTextures(loaded.scene, {
-        ...modelTextureAccounting, name: asset.name,
-      }));
+      // The budget decides how big this model's textures are drawn, not whether the level loads: a
+      // model over it is fitted to the room that is left and the editor says so. Refusing the model
+      // failed the whole preview, which is what "the 3D view crashes" looked like from the outside.
+      const room = Math.max(1, MODEL_TEXTURE_LIMITS.maxPixels - modelTextureAccounting.pixels);
+      const own = modelTexturePixels(loaded.scene, { pixels: 0 }).pixels;
+      const scale = fitScaleForBudget(own, room);
+      fitModelTextures(loaded.scene, { scale });
+      Object.assign(modelTextureAccounting, modelTexturePixels(loaded.scene, modelTextureAccounting));
+      if (scale < 1) onMediaError(`Model ${asset.name}: its textures are drawn at ${Math.round(scale * 100)}% `
+        + `so the level's model textures stay inside the editor's ${Math.round(MODEL_TEXTURE_LIMITS.maxPixels / 1048576)} million pixel budget.`);
+      if (modelTextureAccounting.pixels > MODEL_TEXTURE_LIMITS.maxPixels) onMediaError(
+        `The level's model textures are over the editor's ${Math.round(MODEL_TEXTURE_LIMITS.maxPixels / 1048576)} million pixel `
+        + 'budget; they are drawn anyway, and the 3D view may load slowly.');
       modelAssets.set(id, loaded);
       const local = new THREE.Box3().setFromObject(loaded.scene);
       if (!local.isEmpty()) modelBounds.set(id, local);

@@ -12,7 +12,7 @@ import { parseLanguage, resolveString as resolveLanguageString } from '../shared
 import { gameSettings, GAME_SETTINGS_VERSION, migrateGameSettings } from '../shared/game-settings.js';
 import { gameModuleClosure } from '../server/game-build.js';
 import * as THREE from 'three/webgpu';
-import { fittedTextureSize, measureModelTextures } from '../shared/model-texture-budget.js';
+import { MODEL_TEXTURE_LIMITS, fitScaleForBudget, fittedTextureSize, modelTexturePixels } from '../shared/model-texture-budget.js';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -192,34 +192,28 @@ test('the preview texture budget counts the model, not the level around it', () 
   const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
   mesh.material.map = texture(1024, 1024);
   model.add(mesh);
-  const accounting = measureModelTextures(model, { seen: new Set(), pixels: 0, name: 'crate' });
+  const accounting = modelTexturePixels(model, { seen: new Set(), pixels: 0 });
   assert.equal(accounting.pixels, 1024 * 1024, 'only the model texture is counted');
 
   // The same model twice does not pay twice for the image it shares.
-  const again = measureModelTextures(model, accounting);
+  const again = modelTexturePixels(model, accounting);
   assert.equal(again.pixels, 1024 * 1024);
 
-  // A texture past the per-image limit is fitted to it before it is measured, never stretched.
+  // A texture past the per-image limit is fitted to it before it is drawn, never stretched.
   assert.deepEqual(fittedTextureSize(8192, 8192), { width: 4096, height: 4096, scaled: true });
   assert.deepEqual(fittedTextureSize(8192, 2048), { width: 4096, height: 1024, scaled: true });
   assert.deepEqual(fittedTextureSize(2048, 1024), { width: 2048, height: 1024, scaled: false });
   assert.equal(fittedTextureSize(0, 10), null);
-  const huge = new THREE.Scene();
-  const bigMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
-  bigMesh.material.map = texture(8192, 8192);
-  huge.add(bigMesh);
-  assert.throws(() => measureModelTextures(huge, { name: 'huge' }),
-    /Model huge has a 8192x8192 texture/, 'a caller that forgot to fit it still gets a clear refusal');
 
-  // And the running total across models is still enforced.
-  const many = Array.from({ length: 40 }, () => {
-    const scene = new THREE.Scene();
-    const item = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
-    item.material.map = texture(1024, 1024);
-    scene.add(item);
-    return scene;
-  });
+  // The level total is a target for how large a model is drawn, not a refusal: a model over it is
+  // scaled down to the room that is left, and a model that fits is left alone.
+  assert.equal(fitScaleForBudget(1024 * 1024, MODEL_TEXTURE_LIMITS.maxPixels), 1, 'a model inside the budget keeps its size');
+  const half = fitScaleForBudget(2 * 1024 * 1024, 1024 * 1024);
+  assert.ok(Math.abs(half - Math.SQRT1_2) < 1e-9, `half the pixels is ${half} of the width`);
+  assert.equal(fitScaleForBudget(0, 0), 1);
+  assert.ok(fitScaleForBudget(1024 * 1024, 0) > 0, 'a full budget still draws the model, only smaller');
+  // Two models sharing the same picture pay for it once, however many models are measured.
   let total = { seen: new Set(), pixels: 0 };
-  assert.throws(() => { for (const scene of many) total = measureModelTextures(scene, total, { maxPixels: 4 * 1024 * 1024 }); },
-    /pushes the level's model textures to/);
+  for (let index = 0; index < 40; index++) total = modelTexturePixels(model, total);
+  assert.equal(total.pixels, 1024 * 1024, 'a shared image is never counted twice');
 });

@@ -98,8 +98,8 @@ export function createTimesheetPanel(nodes, {
     change(next => { (next.timesheets ||= []).push(sheet); }, `Timesheet "${sheet.name}" added`);
   }
 
-  function deleteTimesheet(sheet) {
-    if (!askConfirm(`Delete the timeline "${sheet.name}" and its ${sheet.cues.length} cue(s)? You can undo this change.`)) return;
+  async function deleteTimesheet(sheet) {
+    if (!await askConfirm(`Delete the timeline "${sheet.name}" and its ${sheet.cues.length} cue(s)? You can undo this change.`)) return;
     selectedId = null; selectedCue = null;
     let released = 0, rules = 0;
     change(next => {

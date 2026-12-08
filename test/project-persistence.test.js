@@ -44,8 +44,18 @@ function fixture(api = async () => {}) {
         addEventListener: (event, handler) => listeners.set(`${id}:${event}`, handler) });
       return elements.get(id);
     },
-    localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+    // `removeItem` is what a discarded draft goes through; without it the fixture reported a
+    // TypeError where the code under test expected its own error.
+    localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value),
+      removeItem: key => storage.delete(key) },
     status: (message, error = false) => notices.push({ message, error }),
+    // The undo/redo handlers the fixture runs call these; they belong to the brush tools, which
+    // are not part of a save-path test.
+    closeBrushAmend() {}, meshKnifeDraft: null, cancelMeshKnife() {}, refreshTerrainPanel() {},
+    brushMode: undefined,
+    syncMultiSelection() {}, __opendleWindows: null, multiSelection: [], multiSelectionKind: null,
+    lastPrimarySelection: null, selectionKey: value => (value?.kind && value?.id ? `${value.kind}:${value.id}` : null),
+    MULTI_KINDS: new Set(['entity', 'sector', 'brush', 'path', 'brushFace', 'brushVertex', 'brushEdge']),
     api, validateProject, draftProject, recoverProject, writeProjectDraft, upgradeSceneInstances, confirm: () => true, askConfirm: () => context.confirm(),
     draftTooLarge: () => (context.project.assets?.length || 0) > 300 || (context.project.game?.levels.length || 0) > 4,
     historyLimit: () => 10, syncRampModels() {}, render() {}, clearDraft() {}, fitMap() {}, renderSceneObjectTabs() {},
@@ -61,9 +71,12 @@ function fixture(api = async () => {}) {
   });
   vm.runInContext([
     between('const projectAutosave =', '// The Project tree').replace('const projectAutosave =', 'projectAutosave ='),
-    between('function persistDraft()', 'function clearDraft()'),
-    between('function bindProject(', '/** How many steps'),
+    // The slice ends where the draft backup ends; `clearDraft` was the AI sidebar's helper and went
+    // with that panel, so the marker is the comment that follows `persistDraft` now.
+    between('function persistDraft()', '// Rings are recomputed only when the geometry changed'),
+    between('function bindProject(', '/**\n * How many steps'),
     between('function commit(', '/** Stored projects, newest first'),
+    between('async function reloadProject(', '\nfunction ') ,
     between('/** A 409 the editor can answer itself', '/**\n * Drains'),
     between("$('projects').addEventListener", "$('undo').addEventListener"),
     between('window.opendleSaveBeforeClose =', 'async function start()'),
@@ -402,13 +415,22 @@ test('a project switch saves the previous project before opening the next one', 
   assert.equal(elements.get('dirty').textContent, 'Saved');
 });
 
-test('a failed save prevents project replacement or switching instead of discarding edits', async () => {
+test('a failed save asks before a replacement discards the edits, and keeps them when it is declined', async () => {
   const { context, listeners } = fixture(async () => { throw new Error('Service unavailable'); });
   context.$('projects').value = 'second';
+  // A save that cannot complete used to make every document-changing menu item do nothing. The
+  // person is now told why and asked; declining keeps the document exactly as it was.
+  context.confirm = () => false;
   await assert.rejects(listeners.get('projects:change')(), /Service unavailable/);
   await assert.rejects(context.replaceDocument(createProject(), 'New'), /Service unavailable/);
   assert.equal(context.project.title, 'First');
   assert.equal(context.dirty, true);
+
+  // Accepting the question is the other half: the replacement is reachable when the person
+  // chooses to lose what could not be saved.
+  context.confirm = () => true;
+  await context.replaceDocument(createProject(), 'New');
+  assert.notEqual(context.project.title, 'First');
 });
 
 test('browser unload still warns while a project is unsaved or a disk operation is pending', () => {

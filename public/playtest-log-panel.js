@@ -145,7 +145,7 @@ export function createPlaytestLogPanel(nodes, { list, read, clear, status = () =
   });
   nodes.clear?.addEventListener('click', async () => {
     if (!sessions.length) return;
-    if (!askConfirm(`Delete all ${sessions.length} playtest log file(s)? This cannot be undone.`)) return;
+    if (!await askConfirm(`Delete all ${sessions.length} playtest log file(s)? This cannot be undone.`)) return;
     try {
       const result = await clear();
       selected = null; detail = null;
