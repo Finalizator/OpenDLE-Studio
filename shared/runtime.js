@@ -547,12 +547,64 @@ export function lookPlayer(state, movementX, movementY) {
   if (state.hudState.cursor) return;
   movementX *= state.settings.sensitivity;
   movementY *= state.settings.sensitivity * (state.settings.invertY ? -1 : 1);
+  const freeCamera = freeCameraViews.get(state);
+  if (freeCamera) {
+    freeCamera.angle += movementX * .002 * 180 / Math.PI;
+    freeCamera.cameraPitch = clamp(freeCamera.cameraPitch - movementY * .002 * 180 / Math.PI, -85, 85);
+    return;
+  }
   if (state.scriptedInput) {
     state.input.mouseX += movementX; state.input.mouseY += movementY; return;
   }
   state.player.angle += movementX * .002;
   const limit = 85 * Math.PI / 180;
   state.player.pitch = Math.max(-limit, Math.min(limit, state.player.pitch - movementY * .002));
+}
+
+const freeCameraViews = new WeakMap();
+
+export function freeCameraView(state) {
+  return freeCameraViews.get(state) || null;
+}
+
+function enableFreeCamera(state, speed) {
+  const player = state.player;
+  const sector = sectorAt(state.sectors, player.x, player.y);
+  const feet = Number.isFinite(player.z) ? player.z : sector?.floorHeight ?? 0;
+  const eye = eyePosition(player, feet);
+  const direction = viewDirection(player);
+  freeCameraViews.set(state, {
+    id: '$free_camera',
+    x: eye[0], y: eye[1], z: eye[2],
+    angle: Math.atan2(direction[1], direction[0]) * 180 / Math.PI,
+    cameraPitch: Math.asin(clamp(direction[2], -1, 1)) * 180 / Math.PI,
+    cameraFov: state.settings.fov,
+    speed,
+  });
+}
+
+function setFreeCamera(state, action) {
+  const current = freeCameraViews.get(state);
+  if (action.enabled === 'no' || action.enabled === 'toggle' && current) {
+    freeCameraViews.delete(state);
+    return;
+  }
+  const speed = clamp(action.speed ?? 600, 1, 8192);
+  if (current) { current.speed = speed; return; }
+  enableFreeCamera(state, speed);
+}
+
+function advanceFreeCamera(camera, keys, dt) {
+  const forward = Number(keys.has('KeyW')) - Number(keys.has('KeyS'));
+  const strafe = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
+  const vertical = Number(keys.has('Space')) - Number(keys.has('ControlLeft')) - Number(keys.has('ControlRight'));
+  const length = Math.hypot(forward, strafe, vertical);
+  if (!length) return;
+  const yaw = camera.angle * Math.PI / 180, pitch = camera.cameraPitch * Math.PI / 180;
+  const speed = camera.speed * (keys.has('ShiftLeft') || keys.has('ShiftRight') ? 3 : 1) * dt / length;
+  camera.x += (Math.cos(pitch) * Math.cos(yaw) * forward - Math.sin(yaw) * strafe) * speed;
+  camera.y += (Math.cos(pitch) * Math.sin(yaw) * forward + Math.cos(yaw) * strafe) * speed;
+  camera.z += (Math.sin(pitch) * forward + vertical) * speed;
 }
 
 /**
@@ -1187,15 +1239,28 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
   const waterScale = water ? waterSpeedScale(water.level, water.settings) : 1;
   const swimming = water ? water.level >= 2 : false;
   const speed = runMultiplier * bunnyhop.multiplier;
+  const freeCamera = freeCameraViews.get(state);
+  if (freeCamera) {
+    advanceFreeCamera(freeCamera, keys, dt);
+    state.playerClock = 0;
+    state.playerJumpQueued = false;
+    state.turnHeld = 0;
+    resetMomentum(state);
+    state.motion = { x: 0, y: 0, z: 0 };
+    state.speed = 0;
+    state.bob = 0;
+    state.bobTimer = 0;
+  }
   state.playerClock = (state.playerClock || 0) + dt * TIC_RATE;
   const wholeTics = Math.floor(state.playerClock + 1e-6);
-  const tics = Math.min(wholeTics, MAX_PLAYER_TICS);
+  const tics = freeCamera ? 0 : Math.min(wholeTics, MAX_PLAYER_TICS);
   state.playerClock -= wholeTics;
+  if (freeCamera) state.playerClock = 0;
   // A project can run Half-Life's movement instead of Doom's; see shared/source-motion.js.
   const sourceModel = state.motionModel === 'source' ? state.motionSettings : null;
   state.physics?.syncWorld();
   state.physics?.beginPlayerFrame?.();
-  state.playerJumpQueued ||= Boolean(jumpHeld);
+  state.playerJumpQueued ||= Boolean(jumpHeld && !freeCamera);
   const playerJump = state.playerJumpQueued;
   if (tics) state.playerJumpQueued = false;
   if (tics && !sourceModel && !swimming && state.physics?.preparePlayerTic) {
@@ -2407,6 +2472,9 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
               if (rumbleAllowed(state)) pushRumble(state, { strength: action.strength, seconds: action.seconds });
               break;
             // ---- Cameras ---------------------------------------------------------------------
+            case 'setFreeCamera':
+              setFreeCamera(state, action);
+              break;
             case 'createCamera': {
               // A camera made during play is a real object, like a spawned one: it can be found by
               // name in the next rule, follows, glides and is saved with the level.

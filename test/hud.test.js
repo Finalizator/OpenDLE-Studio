@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createProject, validateProject } from '../shared/project.js';
 import { installEngineScripts } from '../shared/engine-script.js';
 import { hudElement, hudViewport, hudRect, createHUDState, advanceHUD, hudText, installDefaultHUD, removeHUDElements, removeHUDAnimations,
-  hudScreens, hudScreenOf, hudScreenShown, MAIN_HUD_SCREEN, MAX_HUD_SCREENS } from '../shared/hud.js';
+  removeHUDScreens, hudScreens, hudScreenOf, hudScreenShown, hudBinding, recordHUDFrame, MAIN_HUD_SCREEN, MAX_HUD_SCREENS } from '../shared/hud.js';
 import { parseHUDCSS } from '../shared/hud-style.js';
 import { createRuntime, stepRuntime, lookPlayer } from '../shared/runtime.js';
 import { applyTool } from '../server/tools.js';
@@ -114,6 +114,13 @@ test('HUD bindings display actual engine stats, variables and expiring messages 
   state.message = 'Literal {text}'; state.messageTime = 1; assert.equal(hudText(element, state), 'Literal {text}');
   assert.equal(project.variables.score, 0);
 });
+test('the FPS HUD binding reports measured frames without entering saved runtime state', () => {
+  const state = createRuntime(fixture());
+  recordHUDFrame(state, 0);
+  for (let frame = 1; frame <= 30; frame++) recordHUDFrame(state, frame * (1000 / 60));
+  assert.equal(hudBinding('fps', state), 60);
+  assert.equal(Object.hasOwn(state, 'fps'), false);
+});
 test('HUD animations interpolate, loop, finish once, hold final values and support discrete frames', () => {
   const project = fixture(), target = project.hud.elements[0];
   const clip = { id: 'test_clip', name: 'Test', duration: 1, loop: false, autoPlay: true,
@@ -223,6 +230,16 @@ test('deleting a HUD animation releases the rules that started it', () => {
   const removed = removeHUDAnimations(project, ['clip']);
   assert.deepEqual([removed.clips, removed.commands, removed.rules], [1, 1, 1], 'the rule existed only to start it');
   assert.doesNotThrow(() => validateProject(project));
+});
+test('deleting a HUD screen releases its show actions and empty rules', () => {
+  const project = fixture();
+  project.hud.screens = [{ id: 'temporary', name: 'Temporary' }];
+  rule(project, { type: 'always' }, [{ type: 'showHudScreen', screen: 'temporary', mode: 'show' }]);
+  validateProject(project);
+  const removed = removeHUDScreens(project, 'temporary');
+  assert.equal(removed.screens, 1);
+  assert.equal(project.events.some(event => event.actions.some(action => action.screen === 'temporary')), false);
+  validateProject(project);
 });
 
 test('font assets stay portable and cannot be assigned as world or HUD images', () => {

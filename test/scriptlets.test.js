@@ -6,7 +6,7 @@ import { cloneProjectData, cloneProjectForEdit, createProject, validateProject }
 import { ENGINE_SCRIPTLETS, installScriptlet, removeScriptlet, scriptletById } from './scriptlet-library.js';
 import { buildSurfTestMap, installSourceMovementScriptlet } from '../scriptlets/source-movement.js';
 import { hudScreenShown, installDefaultHUD } from '../shared/hud.js';
-import { createRuntime, stepRuntime } from '../shared/runtime.js';
+import { createRuntime, stepRuntime, lookPlayer, freeCameraView } from '../shared/runtime.js';
 import { newScene, addSceneObject } from '../shared/scenes.js';
 import { newJoint } from '../shared/joints.js';
 import { createCue, createTimesheet } from '../shared/timesheet.js';
@@ -452,6 +452,43 @@ test('the visual novel scriptlet installs two HUD screens a zone spawns, and rem
   assert.equal(project.events.filter(event => event.sheetId === sheet.id).length, 0, 'and the rules');
   // The game HUD itself is not the scriptlet's to remove.
   assert.ok(project.hud.elements.some(element => element.name === 'Crosshair'));
+});
+
+test('free camera and FPS scriptlets compose in either order and remove cleanly', () => {
+  for (const order of [['free-camera', 'fps-counter'], ['fps-counter', 'free-camera']]) {
+    const project = createProject();
+    for (const id of order) installScriptlet(project, id);
+    validateProject(project);
+
+    const fpsScreen = project.fpsCounterScreenId;
+    const freeCameraSheet = project.eventSheets.find(sheet => sheet.scriptletId === 'free-camera');
+    const startRule = project.events.find(event => event.sheetId === freeCameraSheet.id && event.name === 'free_camera_start');
+    assert.ok(!startRule.actions.some(action => action.type === 'showHudScreen' && action.screen === fpsScreen && action.mode === 'hide'));
+
+    const state = createRuntime(project, { screen: 'playing', gameMode: true });
+    stepRuntime(project, state, .05, new Set());
+    assert.equal(hudScreenShown(state, 'main'), false);
+    assert.equal(hudScreenShown(state, fpsScreen), true);
+
+    const camera = freeCameraView(state);
+    assert.ok(camera, 'free flight starts with the level');
+    const start = { x: camera.x, y: camera.y, z: camera.z, angle: camera.angle };
+    const player = { x: state.player.x, y: state.player.y, z: state.player.z };
+    lookPlayer(state, 40, 0);
+    stepRuntime(project, state, .05, new Set(['KeyW', 'Space', 'ShiftLeft']));
+    assert.ok(camera.x > start.x, 'W flies forward');
+    assert.ok(camera.z > start.z, 'Space flies upward');
+    assert.notEqual(camera.angle, start.angle, 'mouse movement turns the free camera');
+    assert.deepEqual({ x: state.player.x, y: state.player.y, z: state.player.z }, player, 'the player stays put while the camera flies');
+
+    stepRuntime(project, state, .05, new Set(), new Set(['F2']));
+    assert.equal(freeCameraView(state), null, 'F2 returns to the player view');
+    assert.equal(removeScriptlet(project, 'fps-counter'), true);
+    assert.equal(removeScriptlet(project, 'free-camera'), true);
+    validateProject(project);
+    assert.equal(project.hud.screens.length, 0);
+    assert.equal(project.hud.elements.filter(element => element.screenId).length, 0);
+  }
 });
 
 test('the scriptlets live in their own editor tab, not in the event sheet tree', () => {

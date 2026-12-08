@@ -22,7 +22,10 @@ game's, not the level's, so it survives a level change: its sheet is marked
 **Runs on every level of the game**, and its rules are the feature's scripts —
 the hint, `Flashlight: set the beam` (colour, intensity, reach, cone, shadows)
 and `Flashlight: switch the beam on or off` on the configured key. The same
-values are edited in the Environment tab, which keeps those rules in step).
+values are edited in the Environment tab, which keeps those rules in step),
+**Free camera** (hide the gameplay UI and fly with WASD/mouse, Space/Control and
+Shift; F2 toggles flight) and **FPS counter** (a small top-right HUD readout,
+which remains visible when Free camera is installed too).
 
 **Only install trusted local code.** Modules run in Studio with the editor's
 privileges, not in a sandbox. Folder discovery only lists and serves files;

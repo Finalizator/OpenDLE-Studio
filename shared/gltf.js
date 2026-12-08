@@ -318,7 +318,6 @@ export async function bundleModel(file, files, id) {
   if ((json.extensionsUsed || []).some(extension => unsupported.has(extension))) throw new Error('Compressed model extensions are not supported; export uncompressed GLB/glTF');
   if ((json.extensionsUsed || []).some(extension => !supported.has(extension))) warnings.push('Optional glTF extensions may not be supported by the renderer.');
   if (format === 'gltf') bytes = new TextEncoder().encode(JSON.stringify(json));
-  else bytes = encodeGLB(json, binary);
   return { asset: { id, name: file.name.slice(0, 100), kind: 'model', format, src: dataURI(bytes, format === 'glb' ? 'model/gltf-binary' : 'model/gltf+json'), ...metadata }, warnings };
 }
 

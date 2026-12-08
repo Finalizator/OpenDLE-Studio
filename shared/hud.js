@@ -19,6 +19,8 @@ export const MAX_HUD_ELEMENTS = 512;
  */
 export const MAIN_HUD_SCREEN = 'main';
 export const MAX_HUD_SCREENS = 32;
+const HUD_FPS_WINDOW_MS = 500;
+const hudFrameRates = new WeakMap();
 const limits = {
   x: [-16384, 16384], y: [-16384, 16384], width: [-16384, 16384], height: [-16384, 16384],
   opacity: [0, 1], scale: [.01, 20], rotation: [-3600, 3600], value: [-1e9, 1e9],
@@ -121,6 +123,19 @@ export function removeHUDElements(project, ids) {
   if (project.gameMenus?.elementIds) project.gameMenus.elementIds = project.gameMenus.elementIds.filter(id => !wanted.has(id));
 
   releaseCommands(project, command => wanted.has(command?.elementId), removed);
+  return removed;
+}
+
+/** Deletes owned HUD screens and releases any rules or timeline cues that address them. */
+export function removeHUDScreens(project, ids) {
+  const wanted = new Set([].concat(ids));
+  const removed = { screens: 0, commands: 0, rules: 0 };
+  project.hud.screens = (project.hud.screens || []).filter(screen => {
+    if (!wanted.has(screen.id)) return true;
+    removed.screens++;
+    return false;
+  });
+  releaseCommands(project, command => command?.type === 'showHudScreen' && wanted.has(command.screen), removed);
   return removed;
 }
 
@@ -369,9 +384,26 @@ export function hudBinding(binding, state) {
     return connected || state.hudState?.controller || state.controllerStatus
       || (state.settings?.gamepadEnabled === false ? 'Controllers are off' : 'No controller connected');
   }
+  if (binding === 'fps') return hudFrameRates.get(state)?.fps ?? 0;
   if (binding === 'message') return state.settings?.messages === false ? '' : state.messageTime > 0 ? state.message : '';
   if (binding.startsWith('var:')) return state.variables[binding.slice(4)];
   return playerBinding(binding, state);
+}
+
+/** Record a display-frame timestamp for the runtime's lightweight FPS HUD binding. */
+export function recordHUDFrame(state, now) {
+  if (!state || !Number.isFinite(now)) return;
+  let sample = hudFrameRates.get(state);
+  if (!sample) {
+    hudFrameRates.set(state, { startedAt: now, frames: 0, fps: 0 });
+    return;
+  }
+  sample.frames++;
+  const elapsed = now - sample.startedAt;
+  if (elapsed < HUD_FPS_WINDOW_MS) return;
+  sample.fps = Math.round(sample.frames * 1000 / elapsed);
+  sample.startedAt = now;
+  sample.frames = 0;
 }
 
 export function hudText(element, state) {

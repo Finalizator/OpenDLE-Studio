@@ -41,6 +41,8 @@ Do not treat scriptlets downloaded from strangers as harmless project data.
 | [`spray.js`](../scriptlets/spray.js) | Adds one key-pressed spray rule | Import image artwork; default key is T (`KeyT`) |
 | [`source-movement.js`](../scriptlets/source-movement.js) | Adds two Half-Life/Source movement rules | Inspect `source_movement` constants; normal install does not add ramps |
 | [`visual-novel.js`](../scriptlets/visual-novel.js) | Adds two HUD screens, a zone and three rules | Walk into the zone it places near the player start; **Continue** and **Leave** drive the dialogue |
+| [`free-camera.js`](../scriptlets/free-camera.js) | Hides existing gameplay HUD screens and enables free flight | WASD + mouse; Space/Control move vertically, Shift boosts, F2 toggles free flight |
+| [`fps-counter.js`](../scriptlets/fps-counter.js) | Adds a small top-right FPS HUD screen and one start rule | Install alongside Free camera to keep the counter visible while the rest of the HUD is hidden |
 
 **Half-Life movement and surf** additionally offers **Build a new empty surf
 map**. This replaces the whole document with a demo room, surf ramp, return ramp
@@ -57,6 +59,12 @@ start, and one engine sheet with three rules. The mechanism it demonstrates is o
 takes over the screen: lay the elements out on their own screen in the HUD designer, then show and
 hide that screen from the event sheet. Reinstalling replaces the screens, elements, zone and rules it
 made; removing it deletes all of them and leaves the game HUD alone.
+
+**Free camera** starts with a collision-free flying view and hides the main HUD plus existing custom
+HUD screens. Its F2 action toggles between the free camera and the view that was active before it.
+**FPS counter**
+is an ordinary editable HUD screen; Free camera deliberately leaves that screen visible when both
+scriptlets are installed.
 
 ## Reinstall, remove, update and undo
 

@@ -37,6 +37,7 @@
     "automation:shaders": "node tools/automation/run.mjs shaders",
     "automation:maps": "node tools/automation/run.mjs maps",
     "automation:game": "node tools/automation/run.mjs game",
+    "automation:scriptlets": "node tools/automation/run.mjs scriptlets",
     "automation:close": "node tools/automation/run.mjs close"
   },
   "dependencies": {

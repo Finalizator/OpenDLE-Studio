@@ -11,6 +11,7 @@
 import { createPreview } from '/render.js';
 import { createAudioPlayer } from '/audio.js';
 import { createHUDView } from '/hud-view.js';
+import { recordHUDFrame } from '/shared/hud.js';
 import { createRuntime, stepRuntime, lookPlayer } from '/shared/runtime.js';
 import { controllerSnapshot, gamepadLook, playRumble, readGamepads, rumbleEffect, stopRumble } from '/shared/gamepad.js';
 import { capsLockState } from '/shared/caps-lock.js';
@@ -952,6 +953,7 @@ function frame(now) {
     }
     engine.audio?.update(runtime);
     engine.preview?.render(runtime, runtime.gameScreen === 'playing' || runtime.ambientWorld ? dt : 0);
+    recordHUDFrame(runtime, now);
     engine.hud?.update(runtime);
     const text = !engine.snapshot.hud && runtime.messageTime > 0 ? String(runtime.message || '') : '';
     $('message').textContent = text;

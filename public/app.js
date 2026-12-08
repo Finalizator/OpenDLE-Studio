@@ -82,7 +82,7 @@ import { createShaderEnginePanel } from './shader-engine-panel.js';
 import { createAddonHost } from './addons-host.js';
 import { alignModelToRoute, driveRouteTimesheet } from '/shared/timesheet-recipe.js';
 import { installGameMenu } from '/shared/game-menu.js';
-import { installDefaultHUD, hudScreens, MAIN_HUD_SCREEN } from '/shared/hud.js';
+import { installDefaultHUD, hudScreens, MAIN_HUD_SCREEN, recordHUDFrame } from '/shared/hud.js';
 import { MAX_ARRAYS, MAX_ARRAY_CELLS, arrayReferences, removeArray, setArray } from '/shared/arrays.js';
 import { upgradePickupReach, installDroppedPickupRules } from '/shared/doom-hud.js';
 import { upgradeCrusherRules } from '/shared/doom-specials.js';
@@ -99,7 +99,7 @@ import { askObjectExport, downloadNodeFile } from './export-object.js';
 import { askDeleteObject } from './delete-object.js';
 import { entityReferences, referenceLabel } from '/shared/references.js';
 import { openAssetPicker, PICTURE_KINDS, MODEL_KINDS } from './asset-picker.js';
-import { captureModelPreview } from './model-thumbnail.js';
+import { captureModelPreview, modelPreviewAllowed } from './model-thumbnail.js';
 import { createPixiEditor, isEditableImage, PIXIEDITOR_KINDS } from './pixieditor.js';
 import { RENDER_RESOLUTIONS } from '/shared/render-resolution.js';
 import { installIntermission } from '/shared/intermission.js';
@@ -4959,7 +4959,7 @@ let assetsRendered = '';
 // Thumbnails for models imported before previews existed: captured once per session.
 const modelPreviews = new Map(), modelPreviewPending = new Set();
 function scheduleModelPreview(asset) {
-  if (modelPreviewPending.has(asset.id) || modelPreviews.has(asset.id)) return;
+  if (!modelPreviewAllowed(asset) || modelPreviewPending.has(asset.id) || modelPreviews.has(asset.id)) return;
   modelPreviewPending.add(asset.id);
   captureModelPreview(asset).then(preview => {
     modelPreviewPending.delete(asset.id);
@@ -8073,6 +8073,7 @@ function frame(now) {
       frameParts.render = performance.now() - frameStart - frameParts.step - frameParts.audio;
       reportPlaytestFailures(runtime);
       reportFrameStalls(runtime);
+      recordHUDFrame(runtime, now);
       syncHUDCursor(); syncStatusBarButton(); hudView?.update(runtime);
       acsHud?.update(runtime, acsViewBox());
       if (!musicReported && audioPlayer?.musicInfo) {
@@ -8876,8 +8877,11 @@ async function importModelFiles(files) {
   const assets = [], warnings = [];
   for (const file of sources) {
     const result = await bundleModel(file, files, newId('asset'));
-    // The library shows a snapshot of the model; capturing can fail on odd drivers.
-    const preview = await captureModelPreview(result.asset).catch(() => null);
+    // A thumbnail decodes every embedded texture; large imports remain intact without that extra
+    // full-model pass, which can use more memory than the source asset itself.
+    const previewAllowed = modelPreviewAllowed(result.asset);
+    const preview = previewAllowed ? await captureModelPreview(result.asset).catch(() => null) : null;
+    if (!previewAllowed) warnings.push(`${file.name}: imported without an automatic thumbnail to limit extra memory.`);
     assets.push(preview ? { ...result.asset, preview } : result.asset); warnings.push(...result.warnings);
   }
   if (version !== editVersion) throw new Error('Project changed during model import. Retry.');
@@ -8896,7 +8900,7 @@ async function placeTerrainModel({ bytes, binary, name }) {
   const version = editVersion;
   const file = new File([bytes], `${name || 'Terrain'}.glb`, { type: binary ? 'model/gltf-binary' : 'model/gltf+json' });
   const result = await bundleModel(file, [file], newId('asset'));
-  const preview = await captureModelPreview(result.asset).catch(() => null);
+  const preview = modelPreviewAllowed(result.asset) ? await captureModelPreview(result.asset).catch(() => null) : null;
   if (version !== editVersion) throw new Error('Project changed during the terrain export. Export again.');
   const asset = { ...result.asset, name: String(name || 'Terrain').slice(0, 100), ...(preview ? { preview } : {}) };
   const player = project.map.entities.find(entity => entity.type === 'player');

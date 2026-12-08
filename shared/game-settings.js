@@ -48,7 +48,7 @@ export const GAME_BINDINGS = {
 };
 export const GAME_HUD_BINDINGS = [...Object.keys(GAME_SETTINGS).map(key => `setting:${key}`),
   ...Object.keys(GAME_BINDINGS).map(key => `key:${key}`), 'game:screen', 'game:binding',
-  ...Array.from({ length: 6 }, (_, index) => `game:save${index + 1}`), 'game:saveStatus', 'game:controller'];
+  ...Array.from({ length: 6 }, (_, index) => `game:save${index + 1}`), 'game:saveStatus', 'game:controller', 'fps'];
 
 export function setGameScreen(state, target) {
   if (state.intermission && !state.intermission.confirmed && target !== 'intermission') return;

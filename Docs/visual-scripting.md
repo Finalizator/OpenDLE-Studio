@@ -675,6 +675,13 @@ A camera placed in a level and marked **Look through this camera when the level
 starts** opens the level on that view. `followCamera` makes a camera ride an
 object (the player included), and `cameraFovCompare` reads the field of view the
 view is actually using, which is how a zoom rule can wait for its own end.
+`Camera: enable or disable free flight` creates a temporary collision-free view
+at the player's eyes. It flies with WASD, looks with the mouse, moves vertically
+with Space and Control, and speeds up with Shift; disabling it resumes the view
+that was active before it. The **Free camera (hide gameplay UI)** scriptlet
+wires this to level start and F2, and keeps the separate FPS Counter screen
+visible if that scriptlet is installed too. The action's `enabled` field accepts
+`yes`, `no`, or `toggle`; `speed` sets movement units per second.
 
 ## 8. Limits
 
@@ -980,6 +987,7 @@ keep their existing global-variable output.
 | set camera position | `setCameraPosition` | — | camera, x, y, z |
 | set camera angle and pitch | `setCameraAngle` | — | camera, angle, pitch |
 | set camera field of view | `setCameraFov` | — | camera, fov |
+| enable or disable free flight | `setFreeCamera` | — | enabled, speed |
 | move a camera over time | `moveCamera` | — | camera, x, y, z, angle, pitch, seconds, easing |
 | make a camera follow an object | `followCamera` | — | camera, target, copyAngle |
 | set local variable | `setObjectVariable` | yes | variable, value |

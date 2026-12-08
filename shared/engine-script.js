@@ -25,7 +25,7 @@ import { acsScriptRules } from './map-scripts.js';
 // Every key a creator can bind to an event, including the letters Doom leaves free, so
 // scriptlets such as the spray can be rebound from the event sheet.
 export const INPUT_KEYS = ['Tab', 'Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Mouse0', 'Mouse2',
-  'ShiftLeft', 'ShiftRight', 'ControlLeft',
+  'F1', 'F2', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight',
   ...['W', 'A', 'S', 'D', 'E', 'F', 'Q', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', 'G', 'H', 'J', 'K', 'L', 'Z', 'X', 'C', 'V', 'B', 'N', 'M'].map(letter => `Key${letter}`),
   ...Array.from({ length: 9 }, (_, index) => `Digit${index + 1}`)];
 const numeric = (name, value, min, max) => ({ name, value, kind: 'number', min, max });
@@ -393,6 +393,8 @@ export const ENGINE_ACTIONS = [
     cameraRef('camera', '$active'), numeric('angle', 0, -3600, 3600), numeric('pitch', 0, -89, 89)] },
   { type: 'setCameraFov', label: 'Camera: set field of view', fields: [
     cameraRef('camera', '$active'), numeric('fov', 90, 10, 170)] },
+  { type: 'setFreeCamera', label: 'Camera: enable or disable free flight', fields: [
+    choice('enabled', 'yes', ['yes', 'no', 'toggle']), numeric('speed', 600, 1, 8192)] },
   { type: 'moveCamera', label: 'Camera: move over time', fields: [
     cameraRef('camera', '$active'), numeric('x', 0, -65536, 65536), numeric('y', 0, -65536, 65536),
     { ...numeric('z', undefined, -32768, 32768), optional: true },

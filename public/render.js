@@ -22,7 +22,7 @@ import { MAX_DRAWN_LIGHTS, selectLights, lightSettings, lightPosition, lightDire
 import { flashlightBeam } from '/shared/flashlight.js';
 import { lightContributionNode, viewFacingNormalNode } from './reference-water-lighting.js';
 import { cameraSettings, cameraVerticalFov, clipPlanes, orthogonalExtent, cameraSeesLayer } from '/shared/camera-settings.js';
-import { wallSegments } from '/shared/runtime.js';
+import { freeCameraView, wallSegments } from '/shared/runtime.js';
 import { switchPairs } from '/shared/switches.js';
 import { screenTint } from '/shared/player-state.js';
 import { GLTFLoader } from '/vendor/three-addons/loaders/GLTFLoader.js';
@@ -3352,8 +3352,8 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       // and they are built in two separate passes. It is not necessarily a camera object — a
       // ChangeCamera special points this at whichever actor the map nominated — so the filter is
       // on the id alone, and a viewer with no `cameraFov` films at the game's setting.
-      const cameraEntity = state.viewCamera
-        ? state.entities.find(entry => entry.id === state.viewCamera) : null;
+      const cameraEntity = freeCameraView(state) || (state.viewCamera
+        ? state.entities.find(entry => entry.id === state.viewCamera) : null);
       if (!editor) {
         const detail = state.settings.lowDetail ? 2 : 1;
         // The status bar belongs to gameplay: GZDoom draws the game view alone on a title

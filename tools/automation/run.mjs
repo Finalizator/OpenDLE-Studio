@@ -51,6 +51,10 @@ const scenarios = {
   shaders: () => import('./scenarios/shaders.mjs'),
   maps: () => import('./scenarios/maps.mjs'),
   game: () => import('./scenarios/game.mjs'),
+  scriptlets: async () => {
+    const scenario = await import('./scenarios/game.mjs');
+    return { run: scenario.runScriptlets, needsStudio: false };
+  },
   'play-pointer': () => import('./scenarios/play-pointer.mjs'),
   'sprite-mirror': () => import('./scenarios/sprite-mirror.mjs'),
   'sprite-ghost': () => import('./scenarios/sprite-ghost.mjs'),

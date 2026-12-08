@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { PNG } from 'pngjs';
 import { createProject, validateProject } from '../shared/project.js';
-import { bundleModel, dataURI } from '../shared/gltf.js';
+import { bundleModel, dataURI, decodeDataURI, encodeGLB } from '../shared/gltf.js';
 import { modelFixture } from './fixtures/model.js';
 
 // Browser modules address shared code from the server root, which Node cannot resolve.
@@ -15,7 +15,7 @@ registerHooks({
     return nextResolve(specifier, context);
   },
 });
-const { captureModelPreview } = await import('../public/model-thumbnail.js');
+const { captureModelPreview, modelPreviewAllowed, MAX_MODEL_PREVIEW_SOURCE_CHARS } = await import('../public/model-thumbnail.js');
 
 // Minimal Canvas2D stand-in: the thumbnail renderer only needs image pixels in and
 // a PNG out, so a real browser is not required to check it.
@@ -96,6 +96,19 @@ test('a broken model source yields no preview instead of throwing', async () => 
   await withBrowserStubs(async () => {
     assert.equal(await captureModelPreview({ src: 'data:model/gltf-binary;base64,AAAA', format: 'glb' }), null);
   });
+});
+
+test('large model imports skip only the optional thumbnail pass', async () => {
+  const src = `data:model/gltf-binary;base64,${'A'.repeat(MAX_MODEL_PREVIEW_SOURCE_CHARS)}`;
+  assert.equal(modelPreviewAllowed({ src }), false);
+  assert.equal(await captureModelPreview({ src, format: 'glb' }), null);
+});
+
+test('bundling a GLB keeps the original binary without allocating a re-encoded copy', async () => {
+  const original = encodeGLB({ asset: { version: '2.0' }, scenes: [{ nodes: [] }], scene: 0, nodes: [] }, new Uint8Array([1, 2, 3, 4]));
+  const file = new File([original], 'preserve.glb');
+  const { asset } = await bundleModel(file, [file], 'preserve_asset');
+  assert.deepEqual(decodeDataURI(asset.src), original);
 });
 
 test('embedded glTF geometry and buffer-view images both appear in its library thumbnail', async () => {

@@ -18,6 +18,8 @@ import { brushGeometry } from '../../../shared/brushes.js';
 import { ProjectStore } from '../../../server/store.js';
 import { installDefaultHUD } from '../../../shared/hud.js';
 import { installGameMenu } from '../../../shared/game-menu.js';
+import { installFreeCameraScriptlet } from '../../../scriptlets/free-camera.js';
+import { installFPSCounterScriptlet } from '../../../scriptlets/fps-counter.js';
 import { createPortableBuild } from '../../../server/export-build.js';
 import { gamePortFor } from '../../../server/game-port.js';
 import { connect as netConnect } from 'node:net';
@@ -169,9 +171,17 @@ async function launchPlayer(appDir, executable) {
 }
 
 export async function run(context) {
+  return runScenario(context, false);
+}
+
+export async function runScriptlets(context) {
+  return runScenario(context, true);
+}
+
+async function runScenario(context, scriptletMode) {
   const steps = [];
   try {
-    return await scenario(context, steps);
+    return await scenario(context, steps, scriptletMode);
   } catch (error) {
     // A CDP-level failure ("the connection closed") otherwise arrives with no idea how far the run
     // got, which is exactly the case where the trail matters.
@@ -185,7 +195,7 @@ export async function run(context) {
   }
 }
 
-async function scenario(_context, steps) {
+async function scenario(_context, steps, scriptletMode = false) {
   const check = (name, ok, detail) => {
     steps.push({ name, ok: Boolean(ok), ...(detail === undefined ? {} : { detail }) });
     if (!ok) {
@@ -198,11 +208,25 @@ async function scenario(_context, steps) {
   // its levels are real, and it is the project a bug report comes from. A machine with no library
   // falls back to a small authored fixture that carries a HUD and menus of its own — a project
   // without them never reached the export at all.
-  const { project: library, source } = await testProject();
+  const { project: library, source } = scriptletMode
+    ? (() => {
+      const project = createProject();
+      project.title = 'Free Camera and FPS Counter';
+      installDefaultHUD(project);
+      installGameMenu(project);
+      return { project, source: 'fixture' };
+    })()
+    : await testProject();
   // The build's title becomes its slug, its userData folder and its single-instance lock. A copy of
   // this game installed by the person using the machine would otherwise own both, so the window the
   // scenario starts would hand its arguments to that one and quit.
   const project = { ...library, title: `${library.title} (automation)` };
+  if (scriptletMode) {
+    installFreeCameraScriptlet(project);
+    installFPSCounterScriptlet(project);
+  }
+  const fpsCounterScreen = project.fpsCounterScreenId;
+  const fpsCounterText = project.fpsCounterElementIds?.[1];
   if (process.env.OPENDLE_AUTOMATION_REFERENCE_WATER === '1') {
     const active = project.game?.levels?.find(level => level.id === project.game.entry);
     if (!active || active.id !== project.game.active || !project.map.brushes?.length) {
@@ -314,6 +338,20 @@ async function scenario(_context, steps) {
       { timeout: process.env.OPENDLE_AUTOMATION_REFERENCE_WATER === '1' ? 60000 : 30000, label: 'a running level' })
       .catch(error => { check('the level starts', false, error.message); });
     check('the level starts', playState?.screen === 'playing', playState);
+    if (scriptletMode) {
+      const counter = await waitForGame(page, `(() => {
+        const node = document.querySelector('#hud [data-hud-id="${fpsCounterText}"] .hud-content');
+        const status = window.__game.status();
+        if (!node || !/^FPS [1-9][0-9]*$/.test(node.textContent.trim())) return null;
+        const rect = node.closest('[data-hud-id]')?.getBoundingClientRect();
+        return { text: node.textContent.trim(), screens: status.screens,
+          topRight: Boolean(rect && rect.top < 40 && rect.right >= innerWidth - 24) };
+      })()`, { timeout: 10000, label: 'the top-right FPS counter to display a measured rate' });
+      check('free camera hid the main gameplay HUD', counter.screens.includes('main:off'), counter);
+      check('the FPS screen remained visible beside the free camera', counter.screens.includes(`${fpsCounterScreen}:on`), counter);
+      check('the FPS counter is rendered in the top-right corner', counter.text.startsWith('FPS ') && counter.topRight, counter);
+      return { source, checks: steps.length, counter };
+    }
     if (process.env.OPENDLE_AUTOMATION_REFERENCE_WATER === '1') {
       const water = await waitForGame(page, `document.querySelector('#view')?.dataset.referenceWater === '1'
         ? { ...document.querySelector('#view').dataset } : null`,

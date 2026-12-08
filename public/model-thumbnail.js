@@ -4,6 +4,11 @@
 import { decodeDataURI, modelAccessor, modelBufferBytes, modelTriangleIndices, readModel } from '/shared/gltf.js';
 
 const MAX_EDGE = 4096;
+export const MAX_MODEL_PREVIEW_SOURCE_CHARS = 24 * 1024 * 1024;
+
+export function modelPreviewAllowed(asset) {
+  return typeof asset?.src === 'string' && asset.src.length <= MAX_MODEL_PREVIEW_SOURCE_CHARS;
+}
 
 const multiply = (a, b) => {
   const out = new Array(16).fill(0);
@@ -66,6 +71,7 @@ function imagePixels(image, json, binary) {
  * model cannot be read. Textured, lit and framed like the preview shows it.
  */
 export async function captureModelPreview(asset, { size = 128 } = {}) {
+  if (!modelPreviewAllowed(asset)) return null;
   try {
     const bytes = decodeDataURI(asset.src);
     const { json, binary } = readModel(bytes, asset.format);
