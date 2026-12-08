@@ -2244,7 +2244,10 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
       assert(!actorNames.has(actor.name.toLowerCase()), `Duplicate actor name: ${actor.name}`);
       actorNames.add(actor.name.toLowerCase());
       if (actor.doomedNum !== null && actor.doomedNum !== undefined) number(actor.doomedNum, 'Actor editor number', 0, 65535);
-      for (const key of ['health', 'speed', 'damage', 'painChance', 'radius', 'height', 'mass', 'reactionTime', 'fastSpeed']) {
+      // `speed: null` is "the class wrote no Speed", which is how inheritance reaches the engine
+      // default; every other number here is a written value.
+      assert(actor.speed === undefined || actor.speed === null || Number.isFinite(actor.speed), 'Actor speed must be a number');
+      for (const key of ['health', 'damage', 'painChance', 'radius', 'height', 'mass', 'reactionTime', 'fastSpeed']) {
         if (actor[key] !== undefined) number(actor[key], `Actor ${key}`, -1, 1e12);
       }
       if (actor.defThreshold !== undefined) number(actor.defThreshold, 'Actor defThreshold', 0, 1000000);

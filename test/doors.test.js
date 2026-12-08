@@ -19,7 +19,10 @@ import { readProjectArchive } from '../server/project-archive.js';
 
 function properties(project, sectorId = 'door') {
   const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const start = source.indexOf('function renderDoorProperties('), end = source.indexOf('\nfunction renderInspector(', start);
+  // The slice has to end where the door inspector ends. `renderInspector` is thousands of lines
+  // further down, so the old marker dragged every function between them into the sandbox — and the
+  // first one that touched `$` broke the whole file.
+  const start = source.indexOf('function renderDoorProperties('), end = source.indexOf('\nfunction renderBrushTypeControls(', start);
   assert.ok(start >= 0 && end > start);
   const fields = new Map(), checks = [], buttons = [];
   const parent = { append() {} };

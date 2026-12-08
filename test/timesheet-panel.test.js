@@ -407,7 +407,7 @@ test('app clipboard routing reserves the visible timesheet instead of copying ma
   const context = vm.createContext({
     document: { addEventListener: (type, callback) => { keydown = callback; } },
     $: id => id === 'timesheet-panel' ? panel : { disabled: false, click() { undo++; } },
-    runtime: null,
+    runtime: null, selection: null, scriptScope: '$all', sceneMode: '2d', brushMode: undefined,
     timesheetPanel: { handleClipboardKey(event) { cueKeys++; event.preventDefault(); } },
     copySelectedEntities() { entityCopies++; return true; }, pasteEntities() { entityPastes++; return true; },
   });

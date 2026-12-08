@@ -336,6 +336,10 @@ test('volume/mute feed actual gain nodes, and browser music loops independently 
   const p = menuProject(), gains = [], sources = [];
   const sound = p.assets.find(asset => asset.kind === 'sound');
   p.assets.push({ ...sound, id: 'test_music', name: 'music/test.wav', music: true });
+  // The level has to *name* the track: a music asset nobody points at is never played, so the
+  // assertion below could only ever pass by accident.
+  p.environment.music = 'music/test.wav';
+  p.environment.musicAsset = 'test_music';
   class Context {
     destination = {};
     resume() { return Promise.resolve(); }
@@ -346,7 +350,7 @@ test('volume/mute feed actual gain nodes, and browser music loops independently 
   }
   const s = createRuntime(p), audio = createAudioPlayer(p, error => { throw new Error(error); }, Context);
   s.settings.volume = .3; s.settings.musicVolume = .7; audio.update(s);
-  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(gains[0].gain.value, .3); assert.equal(gains[1].gain.value, .7);
   assert.equal(sources[0].loop, true);
   s.settings.muted = true; audio.update(s);

@@ -60,9 +60,21 @@ function normalizeAxis(axis) {
   return { x: +(x / length).toFixed(4), y: +(y / length).toFixed(4), z: +(z / length).toFixed(4) };
 }
 
+/**
+ * The height of an object's middle, in map units.
+ *
+ * `z` is a world height and wins over `elevation`, which is measured from the sector floor —
+ * the same rule `entityOrigin` and the physics body use. Reading `elevation` only put a joint
+ * between two objects at `z: 96` at 32 instead of 128, so the hinge hung a floor below them.
+ */
+function objectMiddle(entity) {
+  const base = Number.isFinite(entity?.z) ? entity.z : (entity?.elevation || 0);
+  return base + (entity?.physics?.height || 32) / 2;
+}
+
 /** The middle of two objects, which is where a new joint is anchored. */
 export function jointAnchorBetween(first, second) {
-  const height = entity => (entity?.elevation || 0) + (entity?.physics?.height || 32) / 2;
+  const height = objectMiddle;
   if (!first) return { x: Math.round(second?.x || 0), y: Math.round(second?.y || 0), z: Math.round(height(second)) };
   if (!second) return { x: Math.round(first.x || 0), y: Math.round(first.y || 0), z: Math.round(height(first)) };
   return { x: Math.round((first.x + second.x) / 2), y: Math.round((first.y + second.y) / 2),

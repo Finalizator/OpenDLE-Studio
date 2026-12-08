@@ -516,7 +516,7 @@ export function missileProjectile(project, name) {
   const actor = missileActor(project, name);
   if (!actor) return null;
   const clips = actorProjectileClips(project, actor);
-  return { name: actor.name, actorId: actor.id, speed: (actor.speed || 10) * TIC_RATE, damage: actor.damage ?? 0,
+  return { name: actor.name, actorId: actor.id, speed: (actor.speed ?? 10) * TIC_RATE, damage: actor.damage ?? 0,
     collisionRadius: actor.radius ?? 0, height: actor.height ?? 0, damageType: actor.damageType || null,
     clipId: clips.fly, impactClipId: clips.impact,
     seeker: actor.flags?.SEEKERMISSILE === true };
@@ -968,13 +968,15 @@ function mancubusVolley(ctx, first, second) {
 }
 
 /** Spawns a projectile actor owned by an enemy, aimed at its target. */
-export function spawnActorProjectile(project, state, owner, projectileName, { speed = 0, damage = null, angle = null, sourceHeightOffset = 0, seekTarget = false } = {}) {
+// `speed: null` means "use the actor's own Speed"; 0 is a real speed (a mine that does not
+// travel), so the two cannot share one falsy default.
+export function spawnActorProjectile(project, state, owner, projectileName, { speed = null, damage = null, angle = null, sourceHeightOffset = 0, seekTarget = false } = {}) {
   const aim = actorTarget(state, owner);
   const index = projectilesByName(project);
   const actor = index.byName.get(String(projectileName).toLowerCase()) ||
     index.byId.get(`actor_${String(projectileName).toLowerCase().replace(/[^a-z0-9_]/g, '_')}`);
   const clips = actor ? actorProjectileClips(project, actor) : { fly: null, impact: null };
-  const missileSpeed = speed || actor?.speed || 10;
+  const missileSpeed = speed ?? actor?.speed ?? 10;
   const damageValue = damage ?? actor?.damage ?? 0;
   const radians = (angle ?? Math.atan2(aim.y - owner.y, aim.x - owner.x)) + shadowOffset(project, state, owner, aim, 22.5);
   const originZ = floorAt(state, owner) + sourceHeightOffset + 32;
@@ -1561,7 +1563,7 @@ export const ACTIONS = {
       if (!enemy) { setActorTarget(entity, null); return; }
       setActorTarget(entity, enemy);
     }
-    const speed = (entity.actorSpeed || actor.speed || 8) * TIC_RATE * (ctx.fast || state.settings?.fastMonsters ? 2 : 1);
+    const speed = (entity.actorSpeed ?? actor.speed ?? 8) * TIC_RATE * (ctx.fast || state.settings?.fastMonsters ? 2 : 1);
     const fast = ctx.fast || state.settings?.fastMonsters;
     const move = (newDirection = false) => moveEnemy(state, entity, speed, 1 / TIC_RATE,
       targetPosition(state, entity), { doomChase: true, newDirection });
@@ -1614,7 +1616,7 @@ export const ACTIONS = {
   A_Wander(ctx) {
     const { state, entity, actor } = ctx;
     if (canSeePlayer(state, entity, SIGHT_RANGE)) { setActorState(ctx.project, entity, 'See'); return; }
-    moveEnemy(state, entity, (actor.speed || 8) * TIC_RATE * .5, 1 / TIC_RATE);
+    moveEnemy(state, entity, (actor.speed ?? 8) * TIC_RATE * .5, 1 / TIC_RATE);
   },
   A_FaceTarget(ctx) {
     const { state, entity } = ctx;
@@ -2243,7 +2245,7 @@ export const ACTIONS = {
     const target = state.entities.find(candidate => candidate.id === brain.targets[brain.cursor % brain.targets.length]);
     brain.cursor = (brain.cursor + 1) % brain.targets.length;
     if (!target) return;
-    const speed = Math.max(1, Number(projectActorIndex(project).byName.get('spawnshot')?.speed) || 10);
+    const speed = Math.max(1, projectActorIndex(project).byName.get('spawnshot')?.speed ?? 10);
     const from = { x: entity.x, y: entity.y, z: (entity.z ?? floorAt(state, entity)) + Math.min(32, (entity.height || 56) * .5) };
     const to = { x: target.x, y: target.y, z: (target.z ?? floorAt(state, target)) + Math.min(32, (target.height || 56) * .5) };
     const cube = spawnLiveActor(project, state, 'SpawnShot', from);
@@ -3571,7 +3573,7 @@ export function weaponAttackFor(project, actionName, args = [], named = {}) {
     const resolved = missileActor(project, name);
     const amount = Number(resolved?.damage);
     // An actor's `speed` is map units a tic; the rest of the engine works in units a second.
-    const actorSpeed = Number(resolved?.speed) * TIC_RATE;
+    const actorSpeed = Number(resolved?.speed ?? 0) * TIC_RATE;
     const attack = { kind: 'missile', missile: resolved?.name || name,
       damage: Number.isFinite(amount) && amount > 0 ? amount : damage, diceSides: 8,
       speed: Number.isFinite(actorSpeed) && actorSpeed > 0 ? actorSpeed : fallbackSpeed, radius,
@@ -3614,7 +3616,7 @@ export function weaponAttackFor(project, actionName, args = [], named = {}) {
       if (!resolved) return { missing: className };
       return { attack: { kind: 'missile', missile: resolved.name, actorId: resolved.id,
         damage: resolved.damage > 0 ? resolved.damage : 1, diceSides: 8,
-        speed: (Number(resolved.speed) || 10) * TIC_RATE,
+        speed: (resolved.speed == null ? 10 : Number(resolved.speed)) * TIC_RATE,
         radius: 0, seeker: resolved.flags?.SEEKERMISSILE === true,
         angle: numArg(ctx, 1, 0), spawnofs: numArg(ctx, 3, 0), spawnheight: numArg(ctx, 4, 0),
         pitch: numArg(ctx, 6, 0) } };

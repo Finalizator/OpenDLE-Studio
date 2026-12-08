@@ -85,7 +85,7 @@ export function analyseMonster(project, actor) {
     // `A_Chase` moves `speed` map units once per See frame, and a classic See frame lasts four
     // tics — 8 units every four tics, which is 70 a second, not 280. The rule moves the monster
     // every frame, so the speed it is given is that average, and the walk matches GZDoom's.
-    speed: Math.round((Number(actor.speed) || 8) * 35 / chaseStepTics(actor)),
+    speed: Math.round(Number(actor.speed ?? 8) * 35 / chaseStepTics(actor)),
     seeStepTics: chaseStepTics(actor),
     radius: Number(actor.radius) || 20,
     // P_CheckMeleeRange: MELEERANGE - 20 + the monster's radius.

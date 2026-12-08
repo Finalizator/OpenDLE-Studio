@@ -146,7 +146,11 @@ export function compileActorRecord(actor, { knownActors = new Map(), index = 0 }
     // Mods use `Health 0x7FFFFFFF` for invulnerable props and other extreme
     // values, so every property is clamped to a finite, engine-safe range.
     health: clamp(numberProp(properties, 'Health', 0), 0, 2147483647),
-    speed: clamp(numberProp(properties, 'Speed', 0), -100000, 100000),
+    // `null` means the class did not write a Speed at all, which is not the same as `Speed 0`:
+    // the runtime substitutes the engine default for the first and must keep zero for the second
+    // (a turret, a mine, a monster a rule has stopped). Collapsing the two into 0 made every
+    // speed-less mod actor stationary while a deliberately stationary one walked.
+    speed: prop(properties, 'Speed') === undefined ? null : clamp(numberProp(properties, 'Speed', 0), -100000, 100000),
     damage: clamp(numberProp(properties, 'Damage', 0), 0, 1000000),
     painChance: clamp(numberProp(properties, 'PainChance', 0), 0, 256),
     painChances,
