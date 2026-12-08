@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { modelBounds, modelForwardAngle, measureAssetForward } from '../shared/model-forward.js';
-import { dataURI, encodeGLB } from '../shared/gltf.js';
+import { modelBounds, modelForwardAngle, measureAssetBounds, measureAssetForward } from '../shared/model-forward.js';
+import { dataURI, encodeGLB, modelMetadata } from '../shared/gltf.js';
 
 /**
  * A one-mesh glTF document whose single box is `size` units, so the measurements are the only
@@ -37,6 +37,7 @@ test('the measurement follows the node transforms, the way a renderer places the
   const bounds = modelBounds(turned);
   assert.ok(Math.abs(bounds.size[2] - 3) < 1e-9, `the long side is Z after the turn, got ${bounds.size}`);
   assert.ok(Math.abs(bounds.size[0] - 1) < 1e-9);
+  assert.deepEqual(modelMetadata(turned).modelBounds, bounds, 'imports retain the same lightweight bounds');
   // A scaled node counts too.
   assert.equal(modelForwardAngle(box([1, 1, 2], { translation: [4, 0, 0] })), 90);
 });
@@ -68,6 +69,7 @@ test('the measurement is taken from the asset itself, so an unpreviewed model st
   const glb = encodeGLB(box([1, 1, 3]), null);
   const asset = { id: 'm', kind: 'model', name: 'truck.glb', src: dataURI(glb, 'model/gltf-binary') };
   assert.equal(measureAssetForward(asset), 90);
+  assert.deepEqual(measureAssetBounds(asset), modelBounds(box([1, 1, 3])));
   const gltf = JSON.stringify(box([3, 1, 1]));
   const bytes = Uint8Array.from(gltf, character => character.charCodeAt(0));
   assert.equal(measureAssetForward({ id: 'g', kind: 'model', name: 'crate.gltf', src: dataURI(bytes, 'model/gltf+json') }), 0);

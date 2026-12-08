@@ -25,6 +25,7 @@ const scenarios = {
   'mesh-knife': () => import('./scenarios/mesh-knife.mjs'),
   'brush-vertices': () => import('./scenarios/brush-vertices.mjs'),
   'node-transform': () => import('./scenarios/node-transform.mjs'),
+  'model-pivot': () => import('./scenarios/model-pivot.mjs'),
   'sector-selection': () => import('./scenarios/sector-selection.mjs'),
   'wall-opening': () => import('./scenarios/wall-opening.mjs'),
   menus: () => import('./scenarios/menus.mjs'),

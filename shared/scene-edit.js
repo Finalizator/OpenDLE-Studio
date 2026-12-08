@@ -1,6 +1,6 @@
 import { sectorAt, sectorGeometry } from './sectors.js';
 import { axisField } from './gizmo-math.js';
-import { entityOrigin } from './entity-visuals.js';
+import { entityOrigin, modelPivotOffset } from './entity-visuals.js';
 import { layoutSelection, sceneInstanceOf } from './entity-groups.js';
 import { transformSceneNodes } from './scene-nodes.js';
 import { translateJoints } from './joints.js';
@@ -115,6 +115,34 @@ function scaleVisual(item, origin, factor) {
     (origin[key] ?? (item.modelAsset ? 32 : 1)) * factor));
 }
 
+export function scaleVisualAtPivot(project, item, origin, factor, pivotOffset) {
+  const initialScale = origin.modelScale ?? 32;
+  const initialX = origin.x, initialY = origin.y;
+  const oldFloor = sectorAt(sectorGeometry(project), initialX, initialY)?.floorHeight || 0;
+  const initialHeight = entityOrigin(origin, oldFloor)[1];
+  scaleVisual(item, origin, factor);
+  if (!origin.modelAsset || !pivotOffset) return;
+  const actualFactor = item.modelScale / initialScale;
+  const height = initialHeight + pivotOffset.z * (1 - actualFactor);
+  item.x = initialX + pivotOffset.x * (1 - actualFactor);
+  item.y = initialY + pivotOffset.y * (1 - actualFactor);
+  const newFloor = sectorAt(sectorGeometry(project), item.x, item.y)?.floorHeight || 0;
+  item.elevation = height - newFloor;
+  if (origin.z !== undefined) item.z = height;
+}
+
+export function placeModelAtBase(project, item, bounds, point) {
+  const offset = modelPivotOffset(item, bounds, 'base');
+  if (!offset) return false;
+  item.x = point.x - offset.x;
+  item.y = point.y - offset.y;
+  const height = point.z - offset.z;
+  const floor = sectorAt(sectorGeometry(project), item.x, item.y)?.floorHeight || 0;
+  item.elevation = height - floor;
+  if (item.z !== undefined) item.z = height;
+  return true;
+}
+
 export function transformSelection(project, selection, mode, delta, grid) {
   selection = layoutSelection(project, selection);
   if (selection?.kind === 'entity' && ([selection.id, ...(selection.group || [])].some(id => sceneInstanceOf(project, id))
@@ -158,7 +186,7 @@ export function transformSelection(project, selection, mode, delta, grid) {
   }
   if (mode === 'form') throw new Error('Form applies to a zone or an object with an interaction area');
   if (mode === 'scale') {
-    scaleVisual(item, item, delta.scale);
+    scaleVisualAtPivot(project, item, item, delta.scale, delta.pivotOffset);
     return;
   }
   if (selection.kind === 'wall') {
@@ -327,7 +355,7 @@ export function dragSelection(project, baseline, selection, mode, delta, grid) {
   }
   if (mode === 'form') throw new Error('Form applies to a zone or an object with an interaction area');
   if (mode === 'scale') {
-    scaleVisual(item, origin, delta.scale);
+    scaleVisualAtPivot(project, item, origin, delta.scale, delta.pivotOffset);
     return;
   }
   if (selection.kind === 'sector') {

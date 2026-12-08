@@ -7,14 +7,15 @@ import { snapBrushFaceUv } from '/shared/uv.js';
 import { createRuntime, runtimeEntities } from '/shared/runtime.js';
 import { newId } from '/shared/project.js';
 import { containsPoint, sectorAt, sectorGeometry } from '/shared/sectors.js';
-import { dragSelection, volumeAxis } from '/shared/scene-edit.js';
+import { dragSelection, placeModelAtBase, volumeAxis } from '/shared/scene-edit.js';
 import {
   addEntityWithModel, applyEntityModel, applyEntitySprite, applySurfaceAsset, describeSurfaceTarget,
   moveEntityToFloor, requireImageAsset, requireModelAsset, resolveWallSide, sectorTarget, snapValue,
   wallPartAt, wallTarget,
 } from './editor-drop.js';
 import { areaVolume, areaYaw, overlayVolumes } from '/shared/areas.js';
-import { entityOrigin, facingArrowPose, hasModelFacing, playerStartPose } from '/shared/entity-visuals.js';
+import { entityOrigin, facingArrowPose, hasModelFacing, modelPivotOffset, modelScalePivotOffset, playerStartPose } from '/shared/entity-visuals.js';
+import { measureAssetBounds } from '/shared/model-forward.js';
 import { placeSceneInstance, sceneIsEmpty } from '/shared/scenes.js';
 import { layoutSelection, sceneInstanceOf, membersOf } from '/shared/entity-groups.js';
 import { samplePath, sampleLengths, pointAlong, pathSignature as curveSignature } from '/shared/paths.js';
@@ -1477,7 +1478,17 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     if (kind === 'entity') {
       const entity = entityById.get(id);
       if (!entity) { clearHandles(); return; }
-      position = new THREE.Vector3(...entityOrigin(entity, sectorAt(sectors, entity.x, entity.y)?.floorHeight || 0));
+      const bounds = mode === 'move' && entity.modelAsset ? view.boundsOfEntity(id) : null;
+      const localBounds = mode === 'scale' && entity.modelAsset && !entity.area ? modelBoundsForAsset(entity.modelAsset) : null;
+      const scalePivot = localBounds ? modelPivotOffset(entity, localBounds, 'base') : null;
+      position = bounds && !bounds.isEmpty()
+        ? bounds.getCenter(new THREE.Vector3())
+        : mode === 'scale' && entity.modelAsset && !entity.area && scalePivot
+          ? (() => {
+            const root = entityOrigin(entity, sectorAt(sectors, entity.x, entity.y)?.floorHeight || 0);
+            return new THREE.Vector3(root[0] + scalePivot.x, root[1] + scalePivot.z, root[2] + scalePivot.y);
+          })()
+          : new THREE.Vector3(...entityOrigin(entity, sectorAt(sectors, entity.x, entity.y)?.floorHeight || 0));
     } else if (kind === 'vertex') {
       const vertex = vertexById.get(id); if (!vertex) { clearHandles(); return; }
       position = new THREE.Vector3(vertex.x, (vertexHeights.get(id) || 0) + 4, vertex.y);
@@ -1848,6 +1859,15 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     return applied ? result : null;
   }
 
+  function modelBoundsForAsset(assetId) {
+    const asset = (project.assets || []).find(item => item.id === assetId);
+    return asset?.modelBounds || view.modelBoundsForAsset?.(assetId) || measureAssetBounds(asset);
+  }
+  function placeModelBase(project_, entity, assetId, point) {
+    const bounds = modelBoundsForAsset(assetId);
+    placeModelAtBase(project_, entity, bounds, point);
+  }
+
   function surfaceTargetFor(selection, point) {
     if (selection?.kind === 'sector') return sectorTarget(selection.id, selection.surface || 'floorHeight');
     if (selection?.kind !== 'wall') return null;
@@ -1980,7 +2000,13 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
         if (!entity) return { error: 'That object no longer exists' };
         if (asset.kind === 'model') {
           try { requireModelAsset(project, asset.id); } catch (error) { return { error: error.message }; }
-          return { label: `Set model ${asset.name} on ${entity.name}`, highlight: selection, apply: next => applyEntityModel(next, entity.id, asset.id) };
+          return { label: `Set model ${asset.name} on ${entity.name}`, highlight: selection, apply: next => {
+            const target = next.map.entities.find(item => item.id === entity.id);
+            const floor = sectorAt(sectorGeometry(next), target.x, target.y)?.floorHeight || 0;
+            const root = entityOrigin(target, floor);
+            applyEntityModel(next, entity.id, asset.id);
+            placeModelBase(next, target, asset.id, { x: root[0], y: root[2], z: root[1] });
+          } };
         }
         try { requireImageAsset(project, asset.id, 'drop a sprite image instead'); } catch (error) { return { error: error.message }; }
         return { label: entity.type === 'ramp' ? `Set texture ${asset.name} on ${entity.name}` : `Set sprite ${asset.name} on ${entity.name}`,
@@ -1993,7 +2019,11 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
         const entityId = newId('entity');
         return { label: `Place ${asset.name} at ${point.x}, ${point.y}`, highlight: selection,
           point: pick?.point || new THREE.Vector3(point.x, point.floor, point.y),
-          apply: next => addEntityWithModel(next, { id: entityId, x: point.x, y: point.y, assetId: asset.id }),
+          apply: next => {
+            addEntityWithModel(next, { id: entityId, x: point.x, y: point.y, assetId: asset.id });
+            const placed = next.map.entities.find(item => item.id === entityId);
+            placeModelBase(next, placed, asset.id, { x: point.x, y: point.y, z: point.floor });
+          },
           select: { kind: 'entity', id: entityId } };
       }
       if (!pick) return { error: 'Drop images on a wall, floor or ceiling' };
@@ -2130,11 +2160,14 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     if (axis) {
       if (mode !== 'move' && selected.kind !== 'entity') { callbacks.error('Select an object to rotate or scale; geometry uses Move'); return; }
       const origin = handles.position.clone();
+      const entity = selected.kind === 'entity' ? entityById.get(selected.id) : null;
+      const localBounds = mode === 'scale' && entity?.modelAsset && !entity.area ? modelBoundsForAsset(entity.modelAsset) : null;
+      const pivotOffset = localBounds ? modelScalePivotOffset(entity, localBounds, 'base') : null;
       action = { kind: 'transform', mode, axis, selection: { ...selected }, x: event.clientX, y: event.clientY,
         origin, drag: axisDragStart(event, origin, axis, ['brushEdge', 'brushVertex'].includes(selected.kind)),
         startAxis: volumeAxis(project, selected.id, axis),
         reference: GIZMO_LENGTH * handles.scale.x,
-        turn: screenAngle(screenXY(origin), pointerXY(event)), baseline: project, moved: false };
+        turn: screenAngle(screenXY(origin), pointerXY(event)), baseline: project, moved: false, pivotOffset };
       canvas.dataset.transform = `transform:${axis}`;
       return;
     }
@@ -2458,7 +2491,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       return;
     }
     const factor = scaleFactorFromDrag({ amount: dragAlong(event, action.drag), reference: action.reference });
-    liveDrag(action.selection, action.baseline, 'scale', { scale: factor },
+    liveDrag(action.selection, action.baseline, 'scale', { scale: factor, pivotOffset: action.pivotOffset },
       hasVolume ? `3D volume ${Math.round(factor * 100)}%` : `3D scale ${Math.round(factor * 100)}%`);
   });
   listen(canvas, 'pointerup', event => {

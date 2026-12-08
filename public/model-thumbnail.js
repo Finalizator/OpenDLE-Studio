@@ -92,8 +92,9 @@ export async function captureModelPreview(asset, { size = 128 } = {}) {
         const uv = accessor(primitive.attributes.TEXCOORD_0);
         const indices = primitive.indices !== undefined ? accessor(primitive.indices) : null;
         const material = json.materials?.[primitive.material];
-        const factor = material?.pbrMetallicRoughness?.baseColorFactor;
-        const texture = material?.pbrMetallicRoughness?.baseColorTexture;
+        const specularGlossiness = material?.extensions?.KHR_materials_pbrSpecularGlossiness;
+        const factor = material?.pbrMetallicRoughness?.baseColorFactor || specularGlossiness?.diffuseFactor;
+        const texture = material?.pbrMetallicRoughness?.baseColorTexture || specularGlossiness?.diffuseTexture;
         const image = texture ? images[json.textures?.[texture.index]?.source] : null;
         const order = modelTriangleIndices(primitive.mode,
           indices ? indices.values : Array.from({ length: position.count }, (_, index) => index));

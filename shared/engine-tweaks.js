@@ -5,10 +5,45 @@ import { GAME_SETTINGS, validateSetting } from './game-settings.js';
 // they live. Controllers are here for exactly that reason.
 export const ENGINE_TWEAK_KEYS = ['jumping', 'bunnyhop', 'bunnyhopGain', 'fov', 'renderResolution', 'resolution',
   'brightness', 'masterVolume', 'muted', 'gamepadEnabled', 'gamepadDeadzone', 'gamepadLookSensitivity', 'gamepadInvertY', 'gamepadRumble',
-  'materialNormalDistance', 'materialDetailDistance'];
+  'materialNormalDistance', 'materialDetailDistance', 'virtualMeshEnabled', 'virtualMeshErrorThresholdPx', 'virtualMeshMemoryBudgetMB'];
+export const VIRTUAL_MESH_SETTINGS = {
+  virtualMeshEnabled: { value: true },
+  virtualMeshErrorThresholdPx: { value: 2, min: 0.25, max: 8, step: 0.25 },
+  virtualMeshMemoryBudgetMB: { value: 256, min: 32, max: 2048, step: 32 },
+};
+
+function validateVirtualMeshSetting(key, value) {
+  const spec = VIRTUAL_MESH_SETTINGS[key];
+  if (!spec) return null;
+  if (key === 'virtualMeshEnabled') {
+    if (typeof value !== 'boolean') throw new Error(`${key} must be a boolean`);
+    return value;
+  }
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < spec.min || number > spec.max ||
+    Math.round(number / spec.step) * spec.step !== number) {
+    throw new Error(`${key} must be between ${spec.min} and ${spec.max} in steps of ${spec.step}`);
+  }
+  return number;
+}
+
 export function engineTweaks(stored = {}) {
   if (!stored || typeof stored !== 'object' || Array.isArray(stored)) throw new Error('Engine tweaks must be an object');
   for (const key of Object.keys(stored)) if (!ENGINE_TWEAK_KEYS.includes(key)) throw new Error(`Unknown engine tweak ${key}`);
-  return Object.fromEntries(ENGINE_TWEAK_KEYS.map(key => [key,
-    Object.hasOwn(stored, key) ? validateSetting(key, stored[key]) : GAME_SETTINGS[key].value]));
+  return Object.fromEntries(ENGINE_TWEAK_KEYS.map(key => {
+    const value = stored[key];
+    if (Object.hasOwn(VIRTUAL_MESH_SETTINGS, key)) {
+      return [key, Object.hasOwn(stored, key) ? validateVirtualMeshSetting(key, value) : VIRTUAL_MESH_SETTINGS[key].value];
+    }
+    return [key, Object.hasOwn(stored, key) ? validateSetting(key, value) : GAME_SETTINGS[key].value];
+  }));
+}
+
+export function splitEngineTweaks(stored = {}) {
+  const values = engineTweaks(stored);
+  const gameplay = {}, virtualMesh = {};
+  for (const [key, value] of Object.entries(values)) {
+    (Object.hasOwn(VIRTUAL_MESH_SETTINGS, key) ? virtualMesh : gameplay)[key] = value;
+  }
+  return { gameplay, virtualMesh };
 }

@@ -23,7 +23,6 @@ const ARRAY_BUFFER = 34962, ELEMENT_ARRAY_BUFFER = 34963;
 const COMPONENTS = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 };
 
 export function readBBModel(bytes) {
-  check(bytes.length <= 16 * 1024 * 1024, 'Blockbench model exceeds 16 MiB');
   let model;
   try { model = JSON.parse(decoder.decode(bytes)); }
   catch { throw new Error('Blockbench model is not valid JSON'); }

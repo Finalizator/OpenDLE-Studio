@@ -1,8 +1,20 @@
 import { validateProject } from '../shared/project.js';
 
+const MAX_BROWSER_DRAFT_ASSET_CHARS = 2 * 1024 * 1024;
+
 export function draftProject(text) {
   const parsed = JSON.parse(text);
   return parsed?.format === 'opendle-draft' ? parsed.project : parsed;
+}
+
+export function projectDraftTooLarge(project) {
+  if ((project?.assets?.length || 0) > 300 || (project?.game?.levels?.length || 0) > 4) return true;
+  let assetChars = 0;
+  for (const asset of project?.assets || []) {
+    assetChars += typeof asset?.src === 'string' ? asset.src.length : 0;
+    if (assetChars > MAX_BROWSER_DRAFT_ASSET_CHARS) return true;
+  }
+  return false;
 }
 
 export function writeProjectDraft(storage, project, metadata) {

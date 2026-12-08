@@ -1,4 +1,5 @@
 import { readBBModel, bbmodelToGltf } from './bbmodel.js';
+import { modelBounds } from './model-bounds.js';
 const decoder = new TextDecoder();
 function check(condition, message) {
   if (!condition) throw new Error(message);
@@ -14,7 +15,6 @@ export function dataURI(bytes, type) {
   return `data:${type};base64,${btoa(binary)}`;
 }
 export function readModel(bytes, format) {
-  check(bytes.length <= 16 * 1024 * 1024, 'Model exceeds 16 MiB');
   if (format === 'gltf') return { json: JSON.parse(decoder.decode(bytes)) };
   check(bytes.length >= 20, 'Truncated GLB header');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -135,7 +135,7 @@ export function modelTriangleIndices(mode = 4, source) {
 
 const unsupported = new Set(['KHR_draco_mesh_compression', 'EXT_meshopt_compression', 'KHR_texture_basisu']);
 const supported = new Set(['KHR_materials_unlit', 'KHR_texture_transform', 'KHR_materials_clearcoat',
-  'KHR_materials_emissive_strength', 'KHR_materials_ior', 'KHR_materials_specular', 'KHR_materials_sheen',
+  'KHR_materials_pbrSpecularGlossiness', 'KHR_materials_emissive_strength', 'KHR_materials_ior', 'KHR_materials_specular', 'KHR_materials_sheen',
   'KHR_materials_transmission', 'KHR_materials_volume', 'KHR_materials_iridescence', 'KHR_materials_anisotropy',
   'KHR_materials_dispersion', 'KHR_mesh_quantization', 'KHR_lights_punctual', 'EXT_texture_webp', 'EXT_mesh_gpu_instancing']);
 export function validateModelDocument(json, binaryLength = 0) {
@@ -179,17 +179,14 @@ export function validateModelDocument(json, binaryLength = 0) {
       check(Number.isInteger(skin.inverseBindMatrices) && json.accessors?.[skin.inverseBindMatrices],
         'Model skin references an invalid accessor');
   }
-  let budget = 0;
   for (const [index, buffer] of (json.buffers || []).entries()) {
     check(Number.isSafeInteger(buffer.byteLength) && buffer.byteLength >= 0, 'Invalid model buffer size');
-    budget += buffer.byteLength;
     if (buffer.uri) {
       check(/^data:application\/(octet-stream|gltf-buffer);base64,[A-Za-z0-9+/]+={0,2}$/.test(buffer.uri), 'Model buffers must be embedded data, not network URLs');
       check(decodeDataURI(buffer.uri).length >= buffer.byteLength, 'Model buffer data is truncated');
     }
     else check(index === 0 && binaryLength >= buffer.byteLength, 'Missing GLB binary data');
   }
-  check(budget <= 32 * 1024 * 1024, 'Decoded model buffer budget exceeds 32 MiB');
   for (const view of json.bufferViews || []) {
     const buffer = json.buffers?.[view.buffer];
     check(buffer && Number.isSafeInteger(view.byteLength) && view.byteLength >= 0 &&
@@ -242,6 +239,7 @@ export function validateModelDocument(json, binaryLength = 0) {
 export function modelMetadata(json) {
   const names = new Set();
   return {
+    modelBounds: modelBounds(json),
     animations: (json.animations || []).map((clip, index) => {
       // glTF puts no length on a clip name, while a project record is capped at 200 characters;
       // the cap is the project's, so a legal name is shortened instead of failing the import.
@@ -308,7 +306,6 @@ export async function bundleModel(file, files, id) {
         : entries.filter(([path]) => path.toLowerCase() === wanted || path.toLowerCase().endsWith(`/${wanted}`));
       check(matches.length === 1, `Select the exact dependency ${uri} with the .gltf (or use embedded GLB)`);
       const dependency = matches[0][1];
-      check(dependency.size <= 16 * 1024 * 1024, `Model dependency ${uri} exceeds 16 MiB`);
       const type = (json.images || []).includes(resource)
         ? /\.png$/i.test(uri) ? 'image/png' : /\.jpe?g$/i.test(uri) ? 'image/jpeg' : /\.webp$/i.test(uri) ? 'image/webp' : ''
         : 'application/octet-stream';
@@ -322,7 +319,6 @@ export async function bundleModel(file, files, id) {
   if ((json.extensionsUsed || []).some(extension => !supported.has(extension))) warnings.push('Optional glTF extensions may not be supported by the renderer.');
   if (format === 'gltf') bytes = new TextEncoder().encode(JSON.stringify(json));
   else bytes = encodeGLB(json, binary);
-  check(bytes.length <= 16 * 1024 * 1024, 'Bundled model exceeds 16 MiB');
   return { asset: { id, name: file.name.slice(0, 100), kind: 'model', format, src: dataURI(bytes, format === 'glb' ? 'model/gltf-binary' : 'model/gltf+json'), ...metadata }, warnings };
 }
 
@@ -334,7 +330,6 @@ async function bundleBlockbench(file, id) {
   validateModelDocument(json, binary.length);
   const metadata = modelMetadata(json);
   const glb = encodeGLB(json, binary);
-  check(glb.length <= 16 * 1024 * 1024, 'Bundled model exceeds 16 MiB');
   if (!metadata.animations.length) warnings.push('This Blockbench model has no animations.');
   return { asset: { id, name: file.name.slice(0, 100), kind: 'model', format: 'glb', src: dataURI(glb, 'model/gltf-binary'), ...metadata }, warnings };
 }

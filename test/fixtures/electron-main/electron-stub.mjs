@@ -75,6 +75,11 @@ export const app = {
   name: null,
   paths: new Map(),
   quitRequested: false,
+  commandLine: {
+    switches: new Map(),
+    getSwitchValue(name) { return this.switches.get(name) || ''; },
+    appendSwitch(name, value = '') { this.switches.set(name, value); },
+  },
   setName(name) { this.name = name; },
   setPath(key, value) { this.paths.set(key, value); },
   getPath(key) {

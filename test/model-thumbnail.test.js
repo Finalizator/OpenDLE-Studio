@@ -130,6 +130,27 @@ test('embedded glTF geometry and buffer-view images both appear in its library t
   }
 });
 
+test('legacy specular-glossiness diffuse factors appear in the model thumbnail', async () => {
+  const json = modelFixture().gltf;
+  json.extensionsUsed = ['KHR_materials_pbrSpecularGlossiness'];
+  json.extensionsRequired = ['KHR_materials_pbrSpecularGlossiness'];
+  json.materials[0].extensions = {
+    KHR_materials_pbrSpecularGlossiness: { diffuseFactor: [.1, 1, .1, 1] },
+  };
+  delete json.materials[0].pbrMetallicRoughness;
+  const preview = await previewDocument(json);
+  assert.ok(preview, 'a required specular-glossiness model produces a thumbnail');
+  const png = PNG.sync.read(Buffer.from(preview.split(',')[1], 'base64'));
+  let covered = 0, green = 0;
+  for (let pixel = 0; pixel < png.width * png.height; pixel++) {
+    const offset = pixel * 4;
+    if (!png.data[offset + 3]) continue;
+    covered++;
+    if (png.data[offset + 1] > png.data[offset] * 2 && png.data[offset + 1] > png.data[offset + 2] * 2) green++;
+  }
+  assert.ok(covered > 0 && green > covered * .9, 'the thumbnail uses the extension diffuse factor');
+});
+
 async function previewDocument(json) {
   const file = new File([JSON.stringify(json)], 'surface.gltf');
   const { asset } = await bundleModel(file, [file], 'surface');

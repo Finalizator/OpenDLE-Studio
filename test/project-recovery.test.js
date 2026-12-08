@@ -2,7 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createProject } from '../shared/project.js';
 import { installEngineScripts } from '../shared/engine-script.js';
-import { draftProject, recoverProject, writeProjectDraft } from '../public/project-recovery.js';
+import { draftProject, projectDraftTooLarge, recoverProject, writeProjectDraft } from '../public/project-recovery.js';
+
+test('a single oversized model skips the synchronous browser draft backup', () => {
+  const project = createProject();
+  project.assets = [{ kind: 'model', src: `data:model;base64,${'A'.repeat(2 * 1024 * 1024)}` }];
+  assert.equal(projectDraftTooLarge(project), true);
+});
+
+test('small asset payloads remain eligible for browser draft backup', () => {
+  const project = createProject();
+  project.assets = [{ kind: 'model', src: `data:model;base64,${'A'.repeat(1024)}` }];
+  assert.equal(projectDraftTooLarge(project), false);
+});
 
 test('startup restores unsaved gameplay at the same saved revision instead of silently loading geometry-only content', () => {
   const legacy = createProject(); legacy.events = [];

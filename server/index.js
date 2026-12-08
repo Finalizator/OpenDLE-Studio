@@ -38,6 +38,8 @@ import { fetchAddon } from './addons.js';
 import { addonFile, projectAddons } from '../shared/addons.js';
 import { scriptletFiles } from './scriptlets.js';
 import { createPixiEditorBridge, PIXIEDITOR_KINDS } from './pixieditor.js';
+import { buildVirtualMeshRuntime } from '../tools/build-virtual-mesh.mjs';
+import { createVirtualMeshBakeService } from './virtual-mesh-bake.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -92,6 +94,7 @@ export function createApp({
   // The environment is the fallback; what the Agent window saves wins, and is read on every request
   // so a key change applies without restarting the studio.
   const aiSettings = createAiSettings({ file: aiSettingsFile, apiKey, model });
+  const virtualMeshBake = createVirtualMeshBakeService({ directory: resolve(root, 'data/virtual-mesh-cache') });
   const paletteCacheForMaps = new Map();
   // Where a texture may come from besides the map: the archives and WAD3s under Projects/, indexed
   // once and reused, so a level of a hundred textures does not re-list `pak0.pk3` for each of them.
@@ -153,6 +156,13 @@ export function createApp({
   // Imports are whole archives (see shared/limits.js); the body limit follows them.
   const archiveLimit = `${LIMITS.archiveBytes / (1024 * 1024)}mb`;
   app.use(express.json({ limit: archiveLimit }));
+  app.post('/api/virtual-mesh/bake', async (req, res) => {
+    try {
+      res.set('Cache-Control', 'no-store').json(await virtualMeshBake.bake(req.body));
+    } catch (error) {
+      res.status(error.status === 400 ? 400 : 500).json({ error: `Virtual-mesh bake failed: ${error.message}` });
+    }
+  });
   app.get('/api/scriptlets', (req, res) => {
     res.json({ directory: 'scriptlets', files: scriptletFiles(scriptletsDir) });
   });
@@ -700,6 +710,21 @@ export function createApp({
   // App code must revalidate on every load: a browser holding an old module makes the
   // editor show stale geometry with no visible sign that it is out of date.
   const revalidate = (res) => res.set('Cache-Control', 'no-cache');
+  app.use('/virtual-mesh-cache', express.static(virtualMeshBake.cacheRoot, {
+    setHeaders: res => res.set('Cache-Control', 'public, max-age=31536000, immutable'),
+  }));
+  let virtualMeshBuild;
+  const virtualMeshStatic = express.static(resolve(root, 'public/vendor/virtual-mesh'), { setHeaders: revalidate });
+  app.use('/vendor/virtual-mesh', async (req, res, next) => {
+    virtualMeshBuild ||= buildVirtualMeshRuntime();
+    try {
+      await virtualMeshBuild;
+      virtualMeshStatic(req, res, next);
+    } catch (error) {
+      virtualMeshBuild = null;
+      next(error);
+    }
+  });
   app.use('/shared', express.static(resolve(root, 'shared'), { setHeaders: revalidate }));
   // A shader folder is readable as it sits on disk, so a shader can also be fetched by path.
   app.use('/shaders', express.static(resolve(root, 'shaders'), { setHeaders: revalidate }));

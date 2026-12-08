@@ -50,11 +50,13 @@ const quaternionOf = degrees => new Quaternion()
 const rounded = values => values.map(value => +value.toFixed(6));
 const closeTo = (actual, expected, message) => actual.forEach((value, index) => assert.ok(Math.abs(value - expected[index]) < 1e-6, `${message} [${index}] ${value} vs ${expected[index]}`));
 
-test('Blockbench files are rejected when they are not a saved project', () => {
+test('Blockbench files are rejected when invalid, but large saved projects are accepted', () => {
   assert.throws(() => readBBModel(new TextEncoder().encode('not json')), /not valid JSON/);
   assert.throws(() => readBBModel(new TextEncoder().encode('{"name":"x"}')), /no elements/);
-  assert.throws(() => readBBModel(new Uint8Array(16 * 1024 * 1024 + 1)), /16 MiB/);
   assert.equal(readBBModel(new TextEncoder().encode(JSON.stringify(bbmodel()))).name, 'Fixture');
+  const large = new TextEncoder().encode(`${JSON.stringify(bbmodel())}${' '.repeat(16 * 1024 * 1024)}`);
+  assert.ok(large.length > 16 * 1024 * 1024);
+  assert.equal(readBBModel(large).name, 'Fixture');
 });
 
 test('Blockbench animation values understand Molang expressions in degrees', () => {

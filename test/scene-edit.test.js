@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { addRoom, createProject, validateProject } from '../shared/project.js';
-import { dragSelection, transformSelection, volumeAxis } from '../shared/scene-edit.js';
+import { dragSelection, placeModelAtBase, scaleVisualAtPivot, transformSelection, volumeAxis } from '../shared/scene-edit.js';
+import { entityOrigin, modelScalePivotOffset } from '../shared/entity-visuals.js';
 import { createPath } from '../shared/paths.js';
 
 const delta = (values = {}) => ({ x: 0, y: 0, z: 0, ...values });
@@ -39,6 +40,28 @@ test('3D rotation and visual scaling keep physics primitive sizes unchanged', ()
   assert.equal(entity.modelScale, 64);
   assert.deepEqual(entity.physics, physics);
   assert.throws(() => transformSelection(project, { kind: 'entity', id: 'player' }, 'scale', { scale: 2 }, 16), /fixed size/);
+});
+test('model scale preserves its visible base around an offset glTF root and fixed MODELDEF offset', () => {
+  const project = createProject(), entity = project.map.entities[1];
+  project.assets = [{ id: 'model', name: 'offset.glb', kind: 'model', format: 'glb', src: 'data:model/gltf-binary;base64,AAAA' }];
+  Object.assign(entity, { modelAsset: 'model', modelScale: 32, x: 100, y: 200, elevation: 3, modelOffset: [10, 0, 0] });
+  const bounds = { min: [4, 3, -1], max: [6, 5, 1] };
+  const pivot = modelScalePivotOffset(entity, bounds, 'base');
+  const before = [entity.x + pivot.x + 10, entityOrigin(entity, 0)[1] + pivot.z, entity.y + pivot.y];
+  scaleVisualAtPivot(project, entity, entity, 2, pivot);
+  const afterPivot = modelScalePivotOffset(entity, bounds, 'base');
+  const after = [entity.x + afterPivot.x + 10, entityOrigin(entity, 0)[1] + afterPivot.z, entity.y + afterPivot.y];
+  assert.equal(entity.modelScale, 64);
+  assert.deepEqual(after, before);
+});
+test('placing a model aligns its visible base with the drop point', () => {
+  const project = createProject(), entity = project.map.entities[1];
+  project.assets = [{ id: 'model', name: 'offset.glb', kind: 'model', format: 'glb', src: 'data:model/gltf-binary;base64,AAAA' }];
+  Object.assign(entity, { modelAsset: 'model', modelScale: 32, modelOffset: [3, 0, 0] });
+  const placed = placeModelAtBase(project, entity, { min: [4, 2, -2], max: [6, 4, 0] },
+    { x: 500, y: -100, z: 64 });
+  assert.equal(placed, true);
+  assert.deepEqual([entity.x, entity.y, entity.elevation], [337, -68, 0]);
 });
 test('3D geometry edits support vertex and wall endpoint translation and independent floor/ceiling handles', () => {
   const project = createProject();

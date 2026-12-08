@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import yauzl from 'yauzl';
 import {
-  BUILD_MAX_BYTES, BUILD_MAX_FILES, assertSafeBuildPath, createPortableBuild, slugifyTitle,
+  BUILD_MAX_BYTES, BUILD_MAX_FILES, assertSafeBuildPath, createPortableBuild, slugifyTitle, virtualMeshBuildFiles,
 } from '../server/export-build.js';
 import { chromiumCandidates, contentSecurityPolicy, openInAppWindow, resolveDataFile } from '../server/export-launcher.js';
 import { readPackageArchive } from '../server/packages.js';
@@ -18,9 +18,30 @@ import { installAddon } from '../shared/addons.js';
 import { embedVideoFile } from '../shared/media-assets.js';
 import { MEDIA_NODE_DEFAULTS } from '../shared/media-nodes.js';
 import { packProject, unpackProject } from '../server/project-folder.js';
+import { virtualMeshProjectKey } from '../shared/virtual-mesh.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const exportedAt = new Date('2026-10-25T12:00:00.000Z');
+
+test('portable-build cache selection includes only the baked project and level', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'opendle-vmesh-export-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const project = createProject(), worldId = 'a'.repeat(64);
+  const world = join(directory, 'data/virtual-mesh-cache/worlds', worldId);
+  const staticAssets = join(world, 'static-assets/meta');
+  mkdirSync(staticAssets, { recursive: true });
+  writeFileSync(join(world, 'scene.json'), JSON.stringify({
+    projectKey: virtualMeshProjectKey(project),
+    staticBasePath: `/virtual-mesh-cache/worlds/${worldId}/static-assets`,
+  }));
+  writeFileSync(join(staticAssets, 'mesh.vmt3.gz'), 'metadata');
+  const files = virtualMeshBuildFiles(directory, project);
+  assert.deepEqual(files.map(file => file.path).sort(), [
+    'virtual-mesh-cache/scene.json',
+    `virtual-mesh-cache/worlds/${worldId}/static-assets/meta/mesh.vmt3.gz`,
+  ]);
+  assert.deepEqual(virtualMeshBuildFiles(directory, { ...project, title: 'Different project' }), []);
+});
 
 function build(options = {}) {
   return createPortableBuild({ project: createProject(), version: '0.0.7', platform: 'linux', now: exportedAt, ...options });
@@ -561,6 +582,9 @@ test('a bundled build carries its own runtime, so a clean machine installs nothi
   assert.match(main, /from 'electron'/, 'the entry point is the electron shell');
   assert.match(main, /startGameServer/, 'it starts the same small server a portable build starts');
   assert.match(main, /open: false/, 'it must not hand the game to an outside browser');
+  assert.match(main, /enable-unsafe-webgpu/, 'Linux games enable Chromium WebGPU');
+  assert.match(main, /ignore-gpu-blocklist/, 'Linux games can use the available GPU');
+  assert.match(main, /features\.add\('Vulkan'\)/, 'Linux games enable Vulkan without dropping other features');
   // A player's game opens fullscreen; an automation window never does, because a fullscreen or
   // focusable window is one the compositor may put on the screen of whoever is working there.
   assert.match(main, /fullscreen: !hidden/, 'a game opens fullscreen unless it is an automation window');

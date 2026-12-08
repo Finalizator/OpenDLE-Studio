@@ -213,7 +213,6 @@ function measureAssetPayload(asset) {
   if (asset.kind === 'model') {
     assert(['glb', 'gltf'].includes(asset.format), 'Invalid model format');
     assert(isDataUri(asset.src, ['model/gltf-binary', 'model/gltf+json']), 'Models must be embedded GLB/glTF');
-    assert(asset.src.length <= 23 * 1024 * 1024, 'Embedded model budget exceeded');
     const parsed = readModel(decodeDataURI(asset.src), asset.format);
     validateModelDocument(parsed.json, parsed.binary?.length);
     array(asset.animations, 'Animation clip names', 256);
@@ -223,7 +222,7 @@ function measureAssetPayload(asset) {
       assert(isDataUri(asset.preview, ['image/png']), 'Model preview must be an embedded PNG');
       assert(asset.preview.length <= 96 * 1024, 'Model preview is too large');
     }
-    return { bucket: 'image', bytes: asset.src.length };
+    return { bucket: 'model', bytes: asset.src.length };
   }
   if (asset.kind === 'sky') {
     // A sky may be a tone-mapped panorama (HDR/EXR), a compressed cubemap (DDS) or one of the
@@ -289,7 +288,7 @@ export function cloneProjectData(value) {
 export function cloneProjectForEdit(project, { deepGame = false, shareActors = false } = {}) {
   const next = project.game
     ? cloneProjectData({ ...project, actors: undefined, game: null, assets: [] })
-    : cloneProjectData({ ...project, actors: undefined });
+    : cloneProjectData({ ...project, actors: undefined, assets: [] });
   // The actor table is copied only when the edit can change it: it is the largest part
   // of an imported project, and copying it to throw the copy away was most of the
   // pause between a click and the screen updating.
@@ -297,8 +296,10 @@ export function cloneProjectForEdit(project, { deepGame = false, shareActors = f
   else delete next.actors;
   if (project.game) {
     next.game = deepGame ? cloneProjectData(project.game) : project.game;
-    next.assets = [...(project.assets || [])];
   }
+  if (project.assets === undefined) {
+    if (!project.game) delete next.assets;
+  } else next.assets = project.assets === null ? null : [...project.assets];
   return next;
 }
 
@@ -885,8 +886,11 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
       assert(videoBytes <= 256 * 1024 * 1024, 'Embedded video budget exceeded (64 MiB each, 256 MiB total)');
       assetIds.add(asset.id); continue;
     }
+    if (payload.bucket === 'model') {
+      assetIds.add(asset.id); continue;
+    }
     assetBytes += payload.bytes;
-    assert(assetBytes <= LIMITS.imageTotalBytes, asset.kind === 'model' ? 'Embedded model budget exceeded' : asset.kind === 'font'
+    assert(assetBytes <= LIMITS.imageTotalBytes, asset.kind === 'font'
       ? 'Embedded font budget exceeded' : `Embedded image budget exceeded (${LIMITS.imageBytes / 1024 / 1024} MiB per image, ${LIMITS.imageTotalBytes / 1024 / 1024} MiB total)`);
     if (asset.kind !== 'model' && asset.kind !== 'font') {
       // A sky panorama is looked at across the whole horizon, so an 8K one is worth having; every

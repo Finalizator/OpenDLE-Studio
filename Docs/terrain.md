@@ -252,8 +252,8 @@ will not open:
   in `exportTerrain`.
 - Terrain geometry is a mesh, not brushes. A mirrored, gameplay-critical room is still built from
   brushes; a landscape backdrop, a skybox island or a distant range is what this is for.
-- An export is capped by the model import path at 16 MiB per asset. Lower **Mesh resolution** if
-  the export exceeds it.
+- Terrain model imports have no fixed per-file byte cap. Very large assets still depend on available
+  memory, project transport limits, and the renderer's texture/geometry capabilities.
 - `project.terrain` stores the recipe only. Deleting the object does not delete the recipe, and
   deleting the recipe does not remove an exported asset.
 - Foliage is decoration: it is not collidable, not saved into a game save, and not drawn past 6 000

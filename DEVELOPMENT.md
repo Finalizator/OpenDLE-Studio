@@ -711,7 +711,9 @@ provider credits or network access are required for tests.
   uncompressed GLB/glTF 2.0 with meshes, UVs, PNG/JPEG/WebP textures, PBR
   materials, node hierarchy, skins, morph targets and exported animation clips.
   Import by file picker, folder or drag & drop onto the asset browser. Instances
-  have independent skeletons/mixers.
+  have independent skeletons/mixers. Legacy `KHR_materials_pbrSpecularGlossiness`
+  diffuse/specular colors and glossiness are mapped to Three.js physical materials,
+  including converting the glossiness texture alpha channel to roughness.
 - **Projects:** validated JSON import/export, automatic and manual local-server saves,
   browser draft backups, revision conflict detection and explicit draft restore.
 - **WAD import:** map selection, bounded parsing of little-endian classic Doom
@@ -3346,9 +3348,10 @@ through.
    RGBA textures import with alpha cutout so pixel-art transparency stays crisp.
 3. Select a non-player object, assign its **3D model** in Properties and adjust
    **Model scale**. glTF uses +Y up; one glTF unit defaults to 32 map units.
-   Imported model origins are retained, so put the origin at the feet in
-   Blockbench. A model replaces that object's billboard sprite, and the
-   selection box then follows the model's own bounds instead of the sprite's.
+   Imported model origins are retained for rendering and rotation, so put the
+   origin at the feet in Blockbench when that is the intended pivot. A model
+   replaces that object's billboard sprite; its selection box and 3D move gizmo
+   follow the model's own bounds instead of the sprite or a distant model root.
    **Model pitch** and **Model roll** tilt the model without changing where the
    object faces: 180 pitch stands it on its head, 90 roll lays it on its side, and
    the box, the 3D view and the renderer all use the composed orientation
@@ -3399,11 +3402,11 @@ World colliders use sector floors, non-sky ceilings, solid walls and portal
 height differences; explicitly omitted `wallsOnly` surfaces remain omitted.
 Maps without sectors retain a bounded flat legacy ground plane.
 
-Limits: 256 object bodies; 16 MiB per bundled model; 32 MiB decoded buffers;
+Limits: 256 object bodies; model files and decoded model buffers have no fixed byte-size cap;
 10,000 nodes, 2,000 meshes, 512 skins, 256 clips and 256 images per model.
-Embedded image/model sources share the existing 48 MiB project budget.
-Model textures are limited to 4096x4096; when models are loaded the preview
-checks a 32-million-pixel budget across all loaded textures.
+Model source bytes are not charged to the embedded image budget. Model textures are drawn at up to
+4096x4096, and the preview checks a 64-million-pixel budget across loaded model textures.
+Large assets remain subject to project transport limits, available memory and renderer capabilities.
 Draco, Meshopt and KTX2/Basis compression require decoders and are rejected.
 Unknown required extensions fail explicitly; optional unknown extensions warn.
 For `.bbmodel`, Blockbench free-form mesh elements, armatures (they import as

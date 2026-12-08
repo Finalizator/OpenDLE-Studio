@@ -72,6 +72,15 @@ test('edit snapshots share campaign data but stay isolated from geometry and ass
   validateProject(next);
 });
 
+test('ordinary edit snapshots share immutable asset records without sharing the asset list', () => {
+  const project = withImage();
+  const next = cloneProjectForEdit(project);
+  assert.equal(next.assets[0], project.assets[0]);
+  assert.notEqual(next.assets, project.assets);
+  next.assets.push({ ...project.assets[0], id: 'img_added', name: 'Added' });
+  assert.equal(project.assets.length, 1);
+});
+
 test('campaign edits can deep copy shared level data on demand', () => {
   const project = withImage();
   project.game = { version: 1, entry: 'MAP01', active: 'MAP01',

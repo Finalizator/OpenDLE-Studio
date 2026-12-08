@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import R from '@dimforge/rapier3d-compat';
 import { ShapeUtils, Vector2, AnimationMixer, LoopOnce } from 'three';
+import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { colliderRotation, createPhysics, pairKey } from '../shared/physics.js';
-import { bundleModel, readModel, decodeDataURI, dataURI, validateModelDocument } from '../shared/gltf.js';
+import { bundleModel, readModel, decodeDataURI, dataURI, encodeGLB, validateModelDocument } from '../shared/gltf.js';
 import { createProject, validateProject, removeEntity } from '../shared/project.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
 import { applyTool } from '../server/tools.js';
@@ -22,6 +23,7 @@ import { readInstanceProperty } from '../shared/instance-properties.js';
 import { ACTIONS } from '../shared/actor-runtime.js';
 import { damagePlayer } from '../shared/combat.js';
 import { DOOM_FRICTION } from '../shared/player-motion.js';
+import { registerSpecularGlossinessExtension, roughnessPixels } from '../public/specular-glossiness.js';
 
 await R.init();
 const triangulate = (outer, holes) => ShapeUtils.triangulateShape(outer.map(point => new Vector2(point.x, point.y)),
@@ -257,6 +259,30 @@ test('GLB repacking preserves binary, skin/hierarchy and normalized animation na
   assert.throws(() => validateProject(project), /metadata/);
 });
 
+test('GLB models larger than the previous byte budgets import and validate as project assets', async () => {
+  const binary = new Uint8Array(34 * 1024 * 1024);
+  const glb = encodeGLB({ asset: { version: '2.0' }, buffers: [{ byteLength: binary.length }] }, binary);
+  const { asset } = await bundleModel(new File([glb], 'large.glb'), [], 'large_model');
+  assert.ok(decodeDataURI(asset.src).length > 16 * 1024 * 1024);
+
+  const project = createProject();
+  project.assets = [asset];
+  validateProject(project);
+});
+
+test('glTF dependencies larger than 16 MiB are embedded', async () => {
+  const size = 17 * 1024 * 1024;
+  const json = { asset: { version: '2.0' }, buffers: [{ byteLength: size, uri: 'mesh.bin' }] };
+  const source = new File([JSON.stringify(json)], 'large.gltf');
+  const dependency = new File([new Uint8Array(size)], 'mesh.bin');
+  const { asset } = await bundleModel(source, [source, dependency], 'large_gltf');
+  assert.ok(decodeDataURI(asset.src).length > size);
+
+  const project = createProject();
+  project.assets = [asset];
+  validateProject(project);
+});
+
 test('glTF bundles selected dependencies; rejects missing resources, remote URLs, malformed buffers and unsupported required extensions', async () => {
   const { json, buffer } = modelFixture();
   json.buffers[0].uri = 'geometry.bin';
@@ -305,7 +331,9 @@ test('non-body position heights persist and kinematic transforms stay synchroniz
 
 test('actual Three glTF loader retains PBR, UVs, hierarchy, skin, morphs and independent animated instances', async () => {
   globalThis.ProgressEvent ||= class extends Event { constructor(type, properties) { super(type); Object.assign(this, properties); } };
-  const loaded = await new GLTFLoader().parseAsync(JSON.stringify(modelFixture().gltf), '');
+  const loader = new GLTFLoader();
+  registerSpecularGlossinessExtension(loader, THREE);
+  const loaded = await loader.parseAsync(JSON.stringify(modelFixture().gltf), '');
   const mesh = loaded.scene.getObjectByName('Mesh');
   assert.equal(mesh.isSkinnedMesh, true); assert.equal(mesh.skeleton.bones.length, 1);
   assert.equal(mesh.geometry.getAttribute('uv').count, 3);
@@ -321,6 +349,49 @@ test('actual Three glTF loader retains PBR, UVs, hierarchy, skin, morphs and ind
   assert.equal(second.getObjectByName('Mesh').morphTargetInfluences[0], 0);
   mixer.update(.6); assert.equal(finished, true);
   mixer.stopAllAction();
+});
+
+test('required specular-glossiness models import and load as Three physical materials', async () => {
+  globalThis.ProgressEvent ||= class extends Event { constructor(type, properties) { super(type); Object.assign(this, properties); } };
+  const document = structuredClone(modelFixture().gltf);
+  const extensionName = 'KHR_materials_pbrSpecularGlossiness';
+  document.extensionsUsed = [extensionName];
+  document.extensionsRequired = [extensionName];
+  document.materials[0].extensions = {
+    [extensionName]: {
+      diffuseFactor: [.6, .5, .4, 1],
+      specularFactor: [.2, .3, .4],
+      glossinessFactor: .75,
+    },
+  };
+  delete document.materials[0].pbrMetallicRoughness;
+  const source = new File([JSON.stringify(document)], 'specular-glossiness.gltf');
+  const { asset } = await bundleModel(source, [source], 'specular_glossiness');
+  const imported = readModel(decodeDataURI(asset.src), asset.format).json;
+  const loader = new GLTFLoader();
+  registerSpecularGlossinessExtension(loader, THREE);
+  const loaded = await loader.parseAsync(JSON.stringify(imported), '');
+  const material = loaded.scene.getObjectByName('Mesh').material;
+
+  assert.ok(material instanceof THREE.MeshPhysicalMaterial);
+  assert.equal(material.metalness, 0);
+  assert.equal(material.roughness, .25);
+  assert.deepEqual([material.color.r, material.color.g, material.color.b], [.6, .5, .4]);
+  assert.deepEqual([material.specularColor.r, material.specularColor.g, material.specularColor.b], [.2, .3, .4]);
+});
+
+test('specular-glossiness alpha and glossiness factor produce roughness channel values', () => {
+  const glossiness = new Uint8Array([
+    0, 0, 0, 0,
+    0, 0, 0, 255,
+    0, 0, 0, 128,
+  ]);
+  const roughness = roughnessPixels(glossiness, .75);
+  assert.deepEqual([...roughness], [
+    255, 255, 255, 255,
+    64, 64, 64, 255,
+    159, 159, 159, 255,
+  ]);
 });
 
 test('physics/model tools and event validation retain owner semantics and reject incompatible references', async () => {

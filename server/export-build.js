@@ -4,9 +4,11 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { validateProject, gameVersionOf } from '../shared/project.js';
+import { virtualMeshProjectKey } from '../shared/virtual-mesh.js';
 import { documentBytes, packProject } from './project-folder.js';
 import { gameModuleClosure, gameVendorFiles, gameDataFiles, importSpecifiers } from './game-build.js';
 import { gameVersionFile } from './version.js';
+import { buildVirtualMeshRuntime } from '../tools/build-virtual-mesh.mjs';
 
 const MiB = 1024 * 1024;
 export const BUILD_MAX_BYTES = 128 * MiB;
@@ -112,6 +114,38 @@ function fileMode(file) {
 function readSource(file) {
   check(existsSync(file), `Missing portable build source: ${file}. Install dependencies and run the export from a full OpenDLE checkout.`);
   return readFileSync(file);
+}
+
+export function virtualMeshBuildFiles(root, project) {
+  const cacheDirectory = join(root, 'data/virtual-mesh-cache/worlds');
+  if (!existsSync(cacheDirectory)) return [];
+  const projectKey = virtualMeshProjectKey(project);
+  const candidates = [];
+  for (const entry of readdirSync(cacheDirectory, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^[\da-f]{64}$/.test(entry.name)) continue;
+    const worldDirectory = join(cacheDirectory, entry.name);
+    const sceneFile = join(worldDirectory, 'scene.json');
+    if (!existsSync(sceneFile)) continue;
+    let scene;
+    try { scene = JSON.parse(readFileSync(sceneFile, 'utf8')); }
+    catch { continue; }
+    if (scene.projectKey === projectKey && scene.staticBasePath === `/virtual-mesh-cache/worlds/${entry.name}/static-assets`) {
+      candidates.push({ worldId: entry.name, worldDirectory, sceneFile, updated: statSync(sceneFile).mtimeMs });
+    }
+  }
+  candidates.sort((a, b) => b.updated - a.updated);
+  const selected = candidates[0];
+  if (!selected) return [];
+  const assetsDirectory = join(selected.worldDirectory, 'static-assets');
+  if (!existsSync(assetsDirectory)) return [];
+  const files = [{ path: 'virtual-mesh-cache/scene.json', data: readFileSync(selected.sceneFile) }];
+  for (const relative of listFiles(assetsDirectory)) {
+    files.push({
+      path: `virtual-mesh-cache/worlds/${selected.worldId}/static-assets/${relative}`,
+      data: readFileSync(join(assetsDirectory, ...relative.split('/'))),
+    });
+  }
+  return files;
 }
 
 /** Every file of a directory tree, as `/`-separated relative paths, for the Electron runtime copy. */
@@ -269,6 +303,14 @@ function electronMainScript({ title, slug }) {
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startGameServer } from './server/game-serve.js';
+
+if (process.platform === 'linux') {
+  app.commandLine.appendSwitch('enable-unsafe-webgpu');
+  app.commandLine.appendSwitch('ignore-gpu-blocklist');
+  const features = new Set(app.commandLine.getSwitchValue('enable-features').split(',').filter(Boolean));
+  features.add('Vulkan');
+  app.commandLine.appendSwitch('enable-features', [...features].join(','));
+}
 
 const TITLE = ${JSON.stringify(title)};
 const SLUG = ${JSON.stringify(slug)};
@@ -607,11 +649,17 @@ export async function createPortableBuild({
 
   // The game, and only the game: the player page and the engine modules it imports, the renderer
   // libraries it loads, and the project split into a small document plus its payload files.
-  for (const file of gameModuleClosure(root)) add(file.path, file.data, 0o644);
-  for (const file of gameVendorFiles(root, { packagesDir: nodeModules })) add(file.path, file.data, 0o644);
+  const modules = gameModuleClosure(root);
+  const virtualMesh = modules.some(({ data }) =>
+    importSpecifiers(data.toString('utf8')).some(spec => spec.startsWith('/vendor/virtual-mesh/')));
+  if (virtualMesh) await buildVirtualMeshRuntime();
+  const virtualMeshCache = virtualMeshBuildFiles(root, document.project);
+  for (const file of modules) add(file.path, file.data, 0o644);
+  for (const file of gameVendorFiles(root, { packagesDir: nodeModules, virtualMesh })) add(file.path, file.data, 0o644);
   const data = gameDataFiles(document.project, { revision: document.revision });
   add('data/project.json', documentBytes(data.document), 0o644);
   for (const file of data.files) add(file.path, file.bytes, 0o644);
+  for (const file of virtualMeshCache) add(file.path, file.data, 0o644);
   add('licenses/three-LICENSE.txt', readSource(join(nodeModules, 'three', 'LICENSE')));
   add('licenses/threejs-water.txt', readSource(join(root, 'Docs', 'licenses', 'threejs-water.txt')));
   add('licenses/clearwater.txt', readSource(join(root, 'Docs', 'licenses', 'clearwater.txt')));
@@ -667,6 +715,7 @@ export async function createPortableBuild({
       data: { document: `${appRoot}/data/project.json`, sections: data.document.sections || {},
         assets: `${appRoot}/data/assets` },
       assetFiles: data.files.length, splitAssets: data.assets, inlineAssets: data.inline,
+      virtualMeshCache: virtualMeshCache.length > 0,
       editor: false,
     },
     launchers: kind === 'bundled'

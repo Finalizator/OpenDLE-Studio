@@ -27,6 +27,15 @@ async function fixture(t, options = {}) {
   return { ...result, url: `http://127.0.0.1:${server.address().port}` };
 }
 const headers = { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' };
+test('virtual-mesh baking is authenticated and reports invalid input', async t => {
+  const { url } = await fixture(t);
+  const path = `${url}/api/virtual-mesh/bake`;
+  assert.equal((await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 401);
+  const response = await fetch(path, { method: 'POST', headers, body: '{}' });
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /Virtual-mesh bake failed/);
+});
+
 test('scriptlet folder discovery reloads custom modules without registration or a server restart', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'opendle-scriptlets-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

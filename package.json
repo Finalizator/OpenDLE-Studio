@@ -11,6 +11,7 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env scripts/launch.js",
     "serve": "node --env-file-if-exists=.env server/index.js",
+    "build:virtual-mesh": "node tools/build-virtual-mesh.mjs",
     "test": "node --test --test-concurrency=${TEST_CONCURRENCY:-4} test/*.test.js",
     "test:freedoom": "node scripts/check-freedoom.js",
     "check": "node scripts/check.js",
@@ -23,6 +24,7 @@
     "gzdoom:animation": "node tools/gzdoom/animation.mjs",
     "automation": "node tools/automation/run.mjs",
     "automation:brushes": "node tools/automation/run.mjs brushes",
+    "automation:model-pivot": "node tools/automation/run.mjs model-pivot",
     "automation:menus": "node tools/automation/run.mjs menus",
     "automation:agent": "node tools/automation/run.mjs agent",
     "automation:lighting": "node tools/automation/run.mjs lighting",
@@ -46,6 +48,8 @@
     "pngjs": "^7.0.0",
     "procedural-terrains": "^2.1.0",
     "three": "^0.185.1",
+    "webgpu-virtual-mesh": "git+https://github.com/Finalizator/webgpu-virtual-mesh-ODLE.git#563e2b04bdfeeb52ebbcc7da6d061f2a433a4167",
+    "vite": "^6.2.0",
     "yauzl": "^3.2.0",
     "zod": "^3.25.0"
   }

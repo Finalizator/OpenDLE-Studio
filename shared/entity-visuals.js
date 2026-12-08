@@ -182,6 +182,33 @@ export function entityOrigin(entity, floorHeight = 0) {
   return [entity.x, entity.z ?? floorHeight + (entity.elevation || 0), entity.y];
 }
 
+function modelLocalPivot(bounds, anchor) {
+  if (!bounds?.min || !bounds?.max) return null;
+  if (anchor === 'base') return [(bounds.min[0] + bounds.max[0]) / 2, bounds.min[1], (bounds.min[2] + bounds.max[2]) / 2];
+  if (anchor === 'center') return bounds.min.map((value, axis) => (value + bounds.max[axis]) / 2);
+  throw new Error(`Unknown model pivot anchor: ${anchor}`);
+}
+
+function modelPivotOffsetFor(entity, bounds, anchor, { includeModelOffset }) {
+  const local = modelLocalPivot(bounds, anchor);
+  if (!local) return null;
+  const scaled = rotateQuaternion(local.map(value => value * (entity.modelScale ?? 32)), modelOrientation(entity));
+  const fixed = includeModelOffset
+    ? rotateQuaternion(entity.modelOffset || [0, 0, 0], modelOrientation(entity))
+    : [0, 0, 0];
+  return { x: scaled[0] + fixed[0], y: scaled[2] + fixed[2], z: scaled[1] + fixed[1] };
+}
+
+/** The model pivot's offset from the entity root, including any fixed MODELDEF offset. */
+export function modelPivotOffset(entity, bounds, anchor = 'base') {
+  return modelPivotOffsetFor(entity, bounds, anchor, { includeModelOffset: true });
+}
+
+/** The part of a pivot offset that scales with the model, for preserving it during scale edits. */
+export function modelScalePivotOffset(entity, bounds, anchor = 'base') {
+  return modelPivotOffsetFor(entity, bounds, anchor, { includeModelOffset: false });
+}
+
 /**
  * Where a facing arrow goes, and which way it points — the player start's, or a faced model's.
  *

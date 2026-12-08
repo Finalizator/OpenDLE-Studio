@@ -18,6 +18,7 @@
  */
 import * as THREE from '/vendor/three/three.module.js';
 import { GLTFLoader } from '/vendor/three-addons/loaders/GLTFLoader.js';
+import { registerSpecularGlossinessExtension } from './specular-glossiness.js';
 import { chunkFoliage, chunkVisible, foliageSignature, instanceTransform, transformQuaternion } from '../shared/foliage.js';
 
 /**
@@ -72,6 +73,7 @@ export function createFoliagePreview({ resolveAsset = () => null, maxDistance = 
   const meshes = new Map();
   const assetCache = new Map();
   const loader = new GLTFLoader();
+  registerSpecularGlossinessExtension(loader, THREE);
   let signature = null, building = false, pending = null;
 
   function disposeMesh(mesh) {

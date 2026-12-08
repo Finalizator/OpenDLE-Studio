@@ -5,7 +5,7 @@
 // hand the game one hydrated JSON holding every texture and sound as base64. This module builds the
 // other thing: a folder that contains a game and nothing else, with the level data beside it.
 
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { packProject } from './project-folder.js';
 
@@ -44,6 +44,7 @@ export function resolveGameImport(from, spec) {
   // build, so an absolute URL to those needs no look-up.
   if (spec.startsWith('/vendor/three-addons/')) return { addon: spec.slice('/vendor/three-addons/'.length) };
   if (spec.startsWith('/vendor/three/') || spec.startsWith('/vendor/rapier/')) return { skip: 'vendor runtime' };
+  if (spec.startsWith('/vendor/virtual-mesh/')) return { skip: 'virtual-mesh runtime' };
   if (spec.startsWith('/vendor/')) throw new Error(`${from} imports ${spec}, which no game build ships`);
   if (spec === '/shared' || spec.startsWith('/shared/')) return { source: `shared/${spec.slice('/shared/'.length)}` };
   if (spec.startsWith('/')) return { source: `public/${spec.slice(1)}` };
@@ -145,19 +146,37 @@ export function gameModuleClosure(root, { entry = GAME_PAGE } = {}) {
 }
 
 /**
- * The vendor runtime the game page loads without an npm install: Three (the import map points at
- * these exact files) and Rapier, whose WebAssembly is embedded in the module.
+ * The vendor runtime the game page loads without an npm install: Three, Rapier, and the optional
+ * virtual-mesh runtime when the game imports it.
  */
-export function gameVendorFiles(root, { packagesDir = join(root, 'node_modules') } = {}) {
+export function gameVendorFiles(root, { packagesDir = join(root, 'node_modules'), virtualMesh = false } = {}) {
   const read = (directory, relative) => {
     const file = join(packagesDir, ...directory.split('/'), ...relative.split('/'));
     if (!existsSync(file)) throw new Error(`An exported game needs ${file}; install dependencies and export again`);
     return readFileSync(file);
   };
-  return [
+  const files = [
     ...THREE_BUILD_FILES.map(name => ({ path: `vendor/three/${name}`, data: read('three/build', name) })),
     { path: 'vendor/rapier/rapier.mjs', data: read('@dimforge/rapier3d-compat', 'rapier.mjs') },
   ];
+  if (virtualMesh) {
+    const directory = join(root, 'public/vendor/virtual-mesh');
+    if (!existsSync(directory)) throw new Error('The virtual-mesh runtime was not built for this game export');
+    const visit = (relative = '') => {
+      const entries = readdirSync(join(directory, relative), { withFileTypes: true })
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        const path = relative ? `${relative}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) visit(path);
+        else if (entry.isFile()) files.push({
+          path: `vendor/virtual-mesh/${path}`,
+          data: readFileSync(join(directory, ...path.split('/'))),
+        });
+      }
+    };
+    visit();
+  }
+  return files;
 }
 
 /**

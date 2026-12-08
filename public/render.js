@@ -15,6 +15,7 @@ import { WAVE_DEFAULTS, animateWaterSurface, buildWaterSurface, waterSurfaceData
 import { wallScroll, TICRATE } from '/shared/scrollers.js';
 import { surfaceBrightness } from '/shared/light-levels.js';
 import { verticalFov } from '/shared/game-settings.js';
+import { engineTweaks } from '/shared/engine-tweaks.js';
 import { normalizeLighting, sunDirection, rgbOf, lightingSummary } from '/shared/lighting.js';
 import { MAX_DRAWN_LIGHTS, selectLights, lightSettings, lightPosition, lightDirection, attenuationCoefficients,
   lightIllumination, fadeLight, fadeFactor, MAX_SHADOWED_LIGHTS } from '/shared/dynamic-lights.js';
@@ -33,11 +34,15 @@ import { eyePosition, upVector, viewDirection } from '/shared/gravity.js';
 import { restoreCulling, restoreVisibility, revealForWarmup, uncullDrawables } from '/shared/render-warmup.js';
 import { skyView } from '/shared/sky-view.js';
 import { decodeSkyImage, skyImageFormat } from './sky-textures.js';
+import { virtualMeshProjectKey } from '/shared/virtual-mesh.js';
+import { encodeVmesh2 } from '/shared/virtual-mesh.js';
 import { createSkyMaterial, panoramaSkyNode } from './sky-material.js';
 import { normalizeSkybox, coverageWindow, skyboxSignature, SKY_LAYER_DRAW_LIMIT, animationFrameAt, activeSkybox, SKY_FACES } from '/shared/skybox.js';
-import { liveProjectPlan, entityRepresentation, entityMediaSignature, modelOrientation, modelWorldBox, entityOrigin, spriteWorldBox, spritePlacement } from '/shared/entity-visuals.js';
+import { liveProjectPlan, entityRepresentation, entityMediaSignature, modelOrientation, modelWorldBox, modelPivotOffset as entityModelPivotOffset,
+  modelScalePivotOffset as entityModelScalePivotOffset, entityOrigin, spriteWorldBox, spritePlacement } from '/shared/entity-visuals.js';
 import { renderBufferSize } from '/shared/render-resolution.js';
 import { decodeDataURI, readModel, validateModelDocument } from '/shared/gltf.js';
+import { registerSpecularGlossinessExtension } from './specular-glossiness.js';
 import { PANEL_DEFAULTS } from '/shared/panel.js';
 import { cloneNodeMaterial } from '/shared/node-material.js';
 import { areaVolume, areaYaw } from '/shared/areas.js';
@@ -141,13 +146,261 @@ function faceNormal(positions, indices) {
 }
 let rapierReady;
 
-export async function createPreview(canvas, project, state, { editor = false, onMediaError = () => {} } = {}) {
+export async function createPreview(canvas, project, state, {
+  editor = false, onMediaError = () => {}, virtualMeshSettings = {},
+} = {}) {
   if (!editor) {
     rapierReady ||= RAPIER.init();
     await rapierReady;
   }
-  const { renderer, status: rendererStatus } = await createBrowserRenderer(THREE.WebGPURenderer, canvas);
+  const { renderer, status: rendererStatus, gpuDevice, gpuContext } = await createBrowserRenderer(THREE.WebGPURenderer, canvas);
   state.rendererStatus = rendererStatus;
+  const defaultEngineTweaks = engineTweaks(virtualMeshSettings);
+  let virtualMeshDrawing = false, virtualMeshRenderer = null, virtualMeshCamera = null;
+  let virtualMeshPostProcessor = null, virtualMeshColor = null, virtualMeshCompositeTarget = null;
+  let virtualMeshCompositePipeline = null, virtualMeshCompositeLayout = null;
+  let virtualMeshModule = null, virtualMeshSceneKey = '', virtualMeshWantedKey = '';
+  let virtualMeshBuildPromise = null, virtualMeshDebounce = null, virtualMeshFailedKey = '';
+  let collectVirtualMeshBakePayload = null;
+  let virtualMeshLatestState = state;
+  let virtualMeshDirtyVersion = 0, virtualMeshLastRevision = '';
+  let virtualMeshWidth = 0, virtualMeshHeight = 0;
+  const virtualMeshCanvasFormat = gpuDevice && navigator.gpu?.getPreferredCanvasFormat?.();
+  function setVirtualMeshStatus(message) {
+    canvas.dataset.virtualMeshStatus = message;
+    window.dispatchEvent(new CustomEvent('opendle-virtual-mesh-status', { detail: message }));
+  }
+  function destroyVirtualMeshRuntime() {
+    virtualMeshRenderer?.destroy();
+    virtualMeshPostProcessor?.destroy();
+    virtualMeshColor?.destroy();
+    virtualMeshCompositeTarget?.dispose();
+    virtualMeshRenderer = virtualMeshCamera = virtualMeshPostProcessor = virtualMeshColor = virtualMeshCompositeTarget = null;
+    virtualMeshSceneKey = '';
+    virtualMeshWidth = virtualMeshHeight = 0;
+  }
+  function virtualMeshKey(state) {
+    if (!gpuDevice || !virtualMeshCanvasFormat ||
+      defaultEngineTweaks.virtualMeshEnabled === false) return '';
+    return JSON.stringify([
+      project.title,
+      Number(state.worldRevision) || 0,
+      virtualMeshDirtyVersion,
+      defaultEngineTweaks.virtualMeshMemoryBudgetMB,
+    ]);
+  }
+  async function buildVirtualMeshRuntime(state, key) {
+    if (!collectVirtualMeshBakePayload) throw new Error('The active renderer is not ready to bake static surfaces.');
+    const payload = await collectVirtualMeshBakePayload();
+    if (!payload) throw new Error('This level has no eligible opaque static surfaces for virtual-mesh LOD.');
+    payload.sky = project.environment.sky;
+    payload.projectKey = virtualMeshProjectKey(project);
+    let result = null;
+    const packaged = await fetch('/virtual-mesh-cache/scene.json');
+    if (packaged.ok) {
+      const cached = await packaged.json();
+      if (cached.projectKey === payload.projectKey) result = cached;
+    }
+    if (!result) {
+      const sessionResponse = await fetch('/api/session');
+      if (!sessionResponse.ok) throw new Error(`Could not read the local bake service token: HTTP ${sessionResponse.status}`);
+      const session = await sessionResponse.json();
+      const response = await fetch('/api/virtual-mesh/bake', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` },
+        body: JSON.stringify(payload),
+      });
+      result = await response.json();
+      if (!response.ok) throw new Error(result.error || `Virtual-mesh bake failed: HTTP ${response.status}`);
+    }
+    virtualMeshModule ||= await import('/vendor/virtual-mesh/engine.js');
+    virtualMeshModule.setStaticBasePath(result.staticBasePath);
+    const candidate = new virtualMeshModule.VirtualMeshSceneRenderer(gpuDevice, result);
+    try {
+      await candidate.load(defaultEngineTweaks.virtualMeshMemoryBudgetMB);
+      if (virtualMeshWantedKey !== key) {
+        candidate.destroy();
+        return;
+      }
+      const postProcessor = new virtualMeshModule.HdrPostProcessor(gpuDevice, virtualMeshCanvasFormat);
+      destroyVirtualMeshRuntime();
+      virtualMeshRenderer = candidate;
+      virtualMeshPostProcessor = postProcessor;
+      virtualMeshCamera = new virtualMeshModule.OrbitCamera();
+      virtualMeshSceneKey = key;
+      virtualMeshFailedKey = '';
+      setVirtualMeshStatus(`ready · ${result.assets.length} streamed assets`);
+    } catch (error) {
+      candidate.destroy();
+      throw error;
+    }
+  }
+  function queueVirtualMeshBuild(key) {
+    if (virtualMeshBuildPromise || virtualMeshDebounce || virtualMeshFailedKey === key || !key) return;
+    virtualMeshDebounce = setTimeout(() => {
+      virtualMeshDebounce = null;
+      if (virtualMeshBuildPromise || virtualMeshFailedKey === key || virtualMeshWantedKey !== key) return;
+      virtualMeshBuildPromise = buildVirtualMeshRuntime(virtualMeshLatestState, key)
+        .catch(error => {
+          if (virtualMeshWantedKey !== key) return;
+          virtualMeshFailedKey = key;
+          setVirtualMeshStatus(`fallback · ${error.message}`);
+        })
+        .finally(() => {
+          virtualMeshBuildPromise = null;
+          if (virtualMeshWantedKey && virtualMeshSceneKey !== virtualMeshWantedKey) {
+            queueVirtualMeshBuild(virtualMeshWantedKey);
+          }
+        });
+    }, 500);
+  }
+  function requestVirtualMesh(state) {
+    virtualMeshLatestState = state;
+    const key = virtualMeshKey(state);
+    if (!key) {
+      virtualMeshWantedKey = '';
+      virtualMeshDrawing = false;
+      if (defaultEngineTweaks.virtualMeshEnabled === false) {
+        destroyVirtualMeshRuntime();
+        setVirtualMeshStatus('disabled');
+      }
+      else setVirtualMeshStatus(rendererStatus.backend === 'webgpu'
+        ? 'unavailable · WebGPU canvas format is missing' : `fallback · ${rendererStatus.fallbackReason}`);
+      return;
+    }
+    if (key !== virtualMeshLastRevision) {
+      destroyVirtualMeshRuntime();
+      virtualMeshLastRevision = key;
+      virtualMeshWantedKey = key;
+      clearTimeout(virtualMeshDebounce);
+      setVirtualMeshStatus('baking · normal rendering remains active');
+    }
+    queueVirtualMeshBuild(key);
+    virtualMeshDrawing = virtualMeshSceneKey === key && Boolean(virtualMeshRenderer);
+  }
+  function ensureVirtualMeshTargets(width, height) {
+    if (width === virtualMeshWidth && height === virtualMeshHeight) return;
+    virtualMeshCompositeTarget?.dispose();
+    virtualMeshColor?.destroy();
+    const compositeDepth = new THREE.DepthTexture(width, height);
+    compositeDepth.format = THREE.DepthFormat;
+    compositeDepth.minFilter = THREE.NearestFilter;
+    compositeDepth.magFilter = THREE.NearestFilter;
+    virtualMeshCompositeTarget = new THREE.RenderTarget(width, height, {
+      format: THREE.RGBAFormat, type: THREE.HalfFloatType, depthBuffer: true, depthTexture: compositeDepth,
+      stencilBuffer: false,
+    });
+    postStackSignature = '';
+    renderer.setRenderTarget(virtualMeshCompositeTarget);
+    renderer.clear();
+    renderer.setRenderTarget(null);
+    virtualMeshColor = gpuDevice.createTexture({
+      label: 'OpenDLE virtual-mesh color',
+      size: { width, height },
+      format: virtualMeshCanvasFormat,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    virtualMeshWidth = width;
+    virtualMeshHeight = height;
+  }
+  function createVirtualMeshCompositor(depthFormat) {
+    if (virtualMeshCompositePipeline) return;
+    const shader = gpuDevice.createShaderModule({ code: `
+@group(0) @binding(0) var threeColor: texture_2d<f32>;
+@group(0) @binding(1) var threeDepth: texture_depth_2d;
+@group(0) @binding(2) var virtualColor: texture_2d<f32>;
+@group(0) @binding(3) var virtualDepth: texture_depth_2d;
+struct VertexOut { @builtin(position) position: vec4<f32> };
+struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: f32 };
+@vertex fn vs(@builtin(vertex_index) index: u32) -> VertexOut {
+  var out: VertexOut;
+  let x = f32((index << 1u) & 2u);
+  let y = f32(index & 2u);
+  out.position = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
+  return out;
+}
+@fragment fn fs(@builtin(position) position: vec4<f32>) -> FragmentOut {
+  let pixel = vec2<i32>(position.xy);
+  let normalDepth = textureLoad(threeDepth, pixel, 0);
+  let virtualDepthValue = textureLoad(virtualDepth, pixel, 0);
+  let virtualPixel = textureLoad(virtualColor, pixel, 0);
+  let normalPixel = textureLoad(threeColor, pixel, 0);
+  let useVirtual = virtualDepthValue < 0.999999 && virtualDepthValue <= normalDepth + 0.00001;
+  var output: FragmentOut;
+  output.color = select(normalPixel, virtualPixel, useVirtual);
+  output.depth = select(normalDepth, virtualDepthValue, useVirtual);
+  return output;
+}` });
+    virtualMeshCompositeLayout = gpuDevice.createBindGroupLayout({ entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+    ] });
+    virtualMeshCompositePipeline = gpuDevice.createRenderPipeline({
+      layout: gpuDevice.createPipelineLayout({ bindGroupLayouts: [virtualMeshCompositeLayout] }),
+      vertex: { module: shader, entryPoint: 'vs' },
+      fragment: { module: shader, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] },
+      depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: 'always' },
+      primitive: { topology: 'triangle-list' },
+    });
+  }
+  function renderVirtualMeshAndComposite(state, dt, width, height) {
+    ensureVirtualMeshTargets(width, height);
+    const gpuTextureFor = texture => renderer.backend.get(texture)?.texture;
+    const outputColor = gpuTextureFor(virtualMeshCompositeTarget.texture);
+    const outputDepth = gpuTextureFor(virtualMeshCompositeTarget.depthTexture);
+    if (!outputColor || !outputDepth) throw new Error('The active renderer did not expose a compositing target');
+    createVirtualMeshCompositor(outputDepth.format);
+    const eye = camera.getWorldPosition(new THREE.Vector3());
+    const direction = camera.getWorldDirection(new THREE.Vector3());
+    const target = eye.clone().add(direction);
+    virtualMeshCamera.near = camera.near;
+    virtualMeshCamera.far = camera.far;
+    virtualMeshCamera.setDirectLookAt(
+      [eye.x, eye.y, eye.z], [target.x, target.y, target.z],
+      [camera.up.x, camera.up.y, camera.up.z], camera.fov,
+    );
+    const encoder = gpuDevice.createCommandEncoder({ label: 'OpenDLE virtual-mesh frame' });
+    virtualMeshRenderer.renderFrame(
+      encoder, virtualMeshCamera, width, height, dt, false,
+      {
+        errorThresholdPx: defaultEngineTweaks.virtualMeshErrorThresholdPx,
+        memoryBudgetMB: defaultEngineTweaks.virtualMeshMemoryBudgetMB,
+        visMode: 0, enableFrustumCulling: true, enableBackfaceCulling: true,
+        enableOcclusionCulling: true, enablePrefetchFrustum: true, freezeLodCamera: false,
+        netSim: { delayMs: 0, kbps: 0 },
+      },
+      virtualMeshPostProcessor, virtualMeshColor.createView(), Number(state.time) || 0, null, false,
+    );
+    const threeColor = gpuTextureFor(postTarget.texture);
+    const threeDepth = gpuTextureFor(postTarget.depthTexture);
+    const virtualColor = virtualMeshPostProcessor.targets?.hdrView;
+    const virtualDepth = virtualMeshRenderer.targets?.depthView;
+    if (!threeColor || !threeDepth || !virtualColor || !virtualDepth || !outputColor) {
+      throw new Error('The active renderer did not expose color/depth textures for depth composition');
+    }
+    const bindGroup = gpuDevice.createBindGroup({
+      layout: virtualMeshCompositeLayout,
+      entries: [
+        { binding: 0, resource: threeColor.createView() },
+        { binding: 1, resource: threeDepth.createView() },
+        { binding: 2, resource: virtualColor },
+        { binding: 3, resource: virtualDepth },
+      ],
+    });
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [{ view: outputColor.createView(), loadOp: 'clear', storeOp: 'store',
+        clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
+      depthStencilAttachment: { view: outputDepth.createView(), depthLoadOp: 'clear',
+        depthStoreOp: 'store', depthClearValue: 1 },
+    });
+    pass.setPipeline(virtualMeshCompositePipeline);
+    pass.setBindGroup(0, bindGroup);
+    pass.draw(3);
+    pass.end();
+    gpuDevice.queue.submit([encoder.finish()]);
+  }
   let shaderCompileError = '';
   renderer.debug.onShaderError = (gl, program, vertex, fragment) => {
     shaderCompileError = [gl.getProgramInfoLog(program), gl.getShaderInfoLog(vertex), gl.getShaderInfoLog(fragment)].filter(Boolean).join('\n') || 'GPU shader compilation failed';
@@ -252,6 +505,16 @@ export async function createPreview(canvas, project, state, { editor = false, on
     if (result) return result;
     missingPictures.add(id);
     return null;
+  }
+  function modelBoundsForAsset(id) {
+    const bounds = modelBounds.get(id);
+    return bounds && !bounds.isEmpty() ? { min: bounds.min.toArray(), max: bounds.max.toArray() } : null;
+  }
+  function modelPivotForEntity(id, anchor, measure) {
+    const entity = project.map.entities.find(candidate => candidate.id === id);
+    const bounds = entity && modelBoundsForAsset(entity.modelAsset);
+    if (!entity || !bounds) return null;
+    return measure(entity, bounds, anchor);
   }
   const materials = new Set(), geometries = new Set();
   // Painted foliage: one InstancedMesh per chunk per layer, built once and culled per frame.
@@ -758,6 +1021,10 @@ export async function createPreview(canvas, project, state, { editor = false, on
   function dispose() {
     if (disposed) return;
     disposed = true;
+    clearTimeout(virtualMeshDebounce);
+    virtualMeshWantedKey = '';
+    virtualMeshDrawing = false;
+    destroyVirtualMeshRuntime();
     invalidateReferenceWater();
     for (const entry of referenceWaters) entry.runtime.dispose();
     referenceWaters.clear();
@@ -880,6 +1147,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
       return url;
     });
     const modelLoader = new GLTFLoader(manager);
+    registerSpecularGlossinessExtension(modelLoader, THREE);
     /**
      * Draws a model texture that is larger than the per-image limit at that limit instead of
      * refusing the model. A Blockbench export cannot always be re-exported smaller, and the drawing
@@ -2931,7 +3199,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
       const passes = activePostPasses(state);
       const lutPass = passes.find(pass => pass.kind === 'lut');
       const preset = lutPass ? Math.round(effectivePostValue(state, lutPass, 'preset')) : -1;
-      const signature = `${postFxSignature(project.postFx)}|${passes.map(pass => pass.kind).join(',')}|${preset}`;
+      const signature = `${postFxSignature(project.postFx)}|${passes.map(pass => pass.kind).join(',')}|${preset}|virtual=${virtualMeshDrawing}`;
       if (signature === postStackSignature) return passes;
       postStackSignature = signature;
       if (preset >= 0 && preset !== postLutPreset) { postLut?.dispose?.(); postLut = buildLutTexture(preset); postLutPreset = preset; }
@@ -2939,7 +3207,9 @@ export async function createPreview(canvas, project, state, { editor = false, on
       // texture that never went away again.
       if (preset < 0 && postLut) { postLut.dispose(); postLut = null; postLutPreset = -1; }
       if (!passes.length) { postStack = null; postUniforms = {}; return passes; }
-      const built = createPostFxStack({ colorTexture: postTarget.texture, depthTexture: postTarget.depthTexture,
+      const sourceTexture = virtualMeshDrawing ? virtualMeshCompositeTarget.texture : postTarget.texture;
+      const sourceDepth = virtualMeshDrawing ? virtualMeshCompositeTarget.depthTexture : postTarget.depthTexture;
+      const built = createPostFxStack({ colorTexture: sourceTexture, depthTexture: sourceDepth,
         historyTexture: postHistory.texture, lutTexture: postLut, passes,
         near: postNear, far: postFar, projection: postProjection, resolution: postResolution, time: postTime,
         historyReady: postHistoryReady });
@@ -2953,7 +3223,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
       // The chain works in display space, so the frame kept for the motion-blur trail has
       // to be in display space too: mixing a linear history into a display-space picture
       // darkened every frame, which is what motion blur looked like it was doing.
-      postCopyQuad.material.colorNode = toDisplaySpace(texture(postTarget.texture, screenUV));
+      postCopyQuad.material.colorNode = toDisplaySpace(texture(sourceTexture, screenUV));
       postCopyQuad.material.needsUpdate = true;
       return passes;
     }
@@ -3019,6 +3289,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
     function renderFrame(state, dt) {
       frameSerial += 1;
       const frameStarted = clock();
+      requestVirtualMesh(state);
       if (state.settings) {
         applyRenderSize(state.settings);
         if (!editor) {
@@ -3026,6 +3297,10 @@ export async function createPreview(canvas, project, state, { editor = false, on
           if (styleFilter !== filter) { styleFilter = filter; canvas.style.filter = filter; }
         }
       } else applyRenderSize(null);
+      if (virtualMeshDrawing) {
+        renderer.getDrawingBufferSize(screenSize);
+        ensureVirtualMeshTargets(Math.max(1, screenSize.x), Math.max(1, screenSize.y));
+      }
       effectTime.value = Number.isFinite(state.time) ? state.time : 0;
       fuzzClock.value = Math.floor((Number.isFinite(state.time) ? state.time : 0) * 35);
       effectEnabled.value = state.shaderEnabled === false ? 0 : 1;
@@ -3697,6 +3972,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
         let drew = false;
         rebuildShadowOccluders();
         const autoClear = renderer.autoClear;
+        const previousTarget = renderer.getRenderTarget();
         try {
           renderer.autoClear = true;
           for (const [at, map] of shadowMaps.entries()) {
@@ -3741,13 +4017,13 @@ export async function createPreview(canvas, project, state, { editor = false, on
             map.matrix.value.multiplyMatrices(shadowTexgen, map.camera.projectionMatrix).multiply(map.camera.matrixWorldInverse);
             renderer.setRenderTarget(map.target);
             renderer.render(shadowScene, map.camera);
-            renderer.setRenderTarget(null);
+            renderer.setRenderTarget(previousTarget);
             lightShadowEnable[map.caster.slot][at].value = 1;
           }
         } catch (error) {
           if (!shadowFailed) { shadowFailed = true; canvas.dataset.shadowError = error.message; }
         } finally {
-          renderer.setRenderTarget(null);
+          renderer.setRenderTarget(previousTarget);
           renderer.autoClear = autoClear;
         }
         // Only an actual pass is timed: a frame that reused a still lamp's map must not report
@@ -3771,13 +4047,14 @@ export async function createPreview(canvas, project, state, { editor = false, on
       renderReferenceWaters();
       // The Shader Engine draws the level into a render target first, then runs its pass
       // chain over that picture. With no passes the frame goes straight to the canvas.
-      const postPasses = rebuildPostStack(state);
-      const usePost = postPasses.length > 0;
+      let postPasses = rebuildPostStack(state);
+      let usePost = postPasses.length > 0;
       // What the chain is actually running, for the playtest report and for the browser's
       // own element inspector: "the effect is on but nothing happens" is answerable here.
       writeDataset('postFxPasses', postPasses.map(pass => pass.kind).join(','));
       writeDataset('postFxLutPreset', postLutPreset < 0 ? '' : String(postLutPreset));
-      if (usePost) {
+      const hasPostTargetFrame = usePost || virtualMeshDrawing;
+      if (hasPostTargetFrame) {
         sizePostTarget(screenSize.x, screenSize.y);
         postNear.value = camera.near;
         postFar.value = camera.far;
@@ -3785,7 +4062,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
         postProjection.value.set(halfFov * camera.aspect, halfFov);
         postResolution.value.set(screenSize.x, screenSize.y);
         postTime.value = Number.isFinite(state.time) ? state.time : 0;
-        applyPostValues(state, postPasses);
+        if (usePost) applyPostValues(state, postPasses);
         renderer.setRenderTarget(postTarget);
         drawWorld();
         renderer.setRenderTarget(null);
@@ -3807,6 +4084,19 @@ export async function createPreview(canvas, project, state, { editor = false, on
         renderer.setRenderTarget(null);
         for (const object of hidden) object.visible = true;
         referenceScreenReady = true;
+      }
+      if (virtualMeshDrawing) {
+        try {
+          renderVirtualMeshAndComposite(state, dt, Math.max(1, screenSize.x), Math.max(1, screenSize.y));
+        } catch (error) {
+          virtualMeshDrawing = false;
+          virtualMeshSceneKey = '';
+          virtualMeshFailedKey = virtualMeshWantedKey;
+          setVirtualMeshStatus(`fallback · depth composition failed: ${error.message}`);
+          postPasses = rebuildPostStack(state);
+          usePost = postPasses.length > 0;
+          if (usePost) applyPostValues(state, postPasses);
+        }
       }
       if (usePost) {
         // The chain's result replaces the frame on the canvas, so the level drawn above is
@@ -3835,6 +4125,11 @@ export async function createPreview(canvas, project, state, { editor = false, on
           // The trail holds a frame now; from here on the blur mixes with it.
           postHistoryReady.value = 1;
         }
+      } else if (hasPostTargetFrame) {
+        const sourceTexture = virtualMeshDrawing ? virtualMeshCompositeTarget.texture : postTarget.texture;
+        postCopyQuad.material.colorNode = toDisplaySpace(texture(sourceTexture, screenUV));
+        postCopyQuad.material.needsUpdate = true;
+        renderer.render(postCopyScene, postCamera);
       }
       // The fade a script asked for, together with the tint a Doom power-up gives, unless the
       // editor is showing the level without a game. They are mixed rather than one replacing
@@ -3894,6 +4189,101 @@ export async function createPreview(canvas, project, state, { editor = false, on
     };
     await warmEverything();
     if (shaderCompileError) throw new Error(`GPU shader compilation failed: ${shaderCompileError}`);
+    async function virtualMeshBakePayload() {
+      const encodeBase64 = bytes => {
+        let binary = '';
+        for (let at = 0; at < bytes.length; at += 0x8000) {
+          binary += String.fromCharCode(...bytes.subarray(at, Math.min(bytes.length, at + 0x8000)));
+        }
+        return btoa(binary);
+      };
+      const groups = new Map(), texturesByMap = new Map(), textureSources = [];
+      const maps = new Map([...batchMeshes].map(([piece, mesh]) => [piece, batchMaterials.get(piece.key.split('@')[0]) || mesh.material]));
+      for (const part of worldParts) for (const record of part.records) {
+        const material = maps.get(record.piece);
+        const map = material?.map;
+        if (!material || material.transparent || material.depthWrite === false || material.alphaTest > 0 ||
+          material.userData?.pbrVariants || (map && (scrolledTextures.has(map) ||
+            map.wrapS !== THREE.RepeatWrapping || map.wrapT !== THREE.RepeatWrapping))) continue;
+        const light = Math.max(0, Math.min(255, Math.round(record.light)));
+        const key = `${record.piece.key}\0${light}`;
+        let group = groups.get(key);
+        if (!group) {
+          let textureId = null;
+          if (map) {
+            textureId = texturesByMap.get(map);
+            if (!textureId) {
+              const image = map.image;
+              const width = image?.naturalWidth || image?.videoWidth || image?.width;
+              const height = image?.naturalHeight || image?.videoHeight || image?.height;
+              if (!width || !height) continue;
+              const imageCanvas = document.createElement('canvas');
+              imageCanvas.width = width;
+              imageCanvas.height = height;
+              const context = imageCanvas.getContext('2d');
+              if (!context) throw new Error('Could not read a static-world texture for virtual-mesh baking');
+              context.drawImage(image, 0, 0, width, height);
+              const blob = await new Promise((resolve, reject) => imageCanvas.toBlob(value =>
+                value ? resolve(value) : reject(new Error('Could not encode a static-world texture for virtual-mesh baking')), 'image/png'));
+              const bytes = new Uint8Array(await blob.arrayBuffer());
+              textureId = `texture-${textureSources.length}`;
+              texturesByMap.set(map, textureId);
+              textureSources.push({ id: textureId, png: encodeBase64(bytes) });
+            }
+          }
+          if (map?.matrixAutoUpdate) map.updateMatrix();
+          group = { material, map, textureId, light, records: [] };
+          groups.set(key, group);
+        }
+        group.records.push(record);
+      }
+
+      const surfaces = [];
+      for (const group of groups.values()) {
+        let vertexCount = 0, indexCount = 0;
+        for (const record of group.records) {
+          vertexCount += record.positions.length / 3;
+          indexCount += record.indices.length;
+        }
+        if (vertexCount < 3 || indexCount < 3 || indexCount % 3) continue;
+        const positions = new Float32Array(vertexCount * 3);
+        const normals = new Float32Array(vertexCount * 3);
+        const uvs = new Float32Array(vertexCount * 2);
+        const indices = new Uint32Array(indexCount);
+        const color = group.material.color || new THREE.Color(1, 1, 1);
+        const illumination = Math.pow(group.light / 255, 2.2);
+        let vertex = 0, indexOffset = 0;
+        for (const record of group.records) {
+          const count = record.positions.length / 3;
+          positions.set(record.positions, vertex * 3);
+          for (let at = 0; at < count; at++) {
+            normals.set(record.normal || [0, 1, 0], (vertex + at) * 3);
+            let u = record.uvs[at * 2], v = record.uvs[at * 2 + 1];
+            if (group.map) {
+              const matrix = group.map.matrix.elements;
+              const transformedU = matrix[0] * u + matrix[3] * v + matrix[6];
+              v = matrix[1] * u + matrix[4] * v + matrix[7];
+              u = transformedU;
+            }
+            uvs[(vertex + at) * 2] = u;
+            uvs[(vertex + at) * 2 + 1] = v;
+          }
+          for (let at = 0; at < record.indices.length; at++) {
+            indices[indexOffset + at] = record.indices[at] + vertex;
+          }
+          vertex += count;
+          indexOffset += record.indices.length;
+        }
+        surfaces.push({
+          id: `surface-${surfaces.length}`,
+          textureId: group.textureId,
+          tint: [color.r * illumination, color.g * illumination, color.b * illumination],
+          source: encodeBase64(encodeVmesh2({ positions, normals, uvs, indices })),
+        });
+      }
+      if (!surfaces.length) return null;
+      return { schema: 1, surfaces, textures: textureSources };
+    }
     // Live editor updates: rebuild the world in place, keeping the GPU device,
     // decoded textures and compiled programs. Recreating the preview instead
     // costs seconds per edit (context + texture upload + shader compile).
@@ -3923,7 +4313,8 @@ export async function createPreview(canvas, project, state, { editor = false, on
       geometry = sectorGeometry(project);
       levelCentre = null;
       const nextInputs = JSON.stringify([project.environment, project.shaders || []]);
-      if (nextInputs !== worldInputs) {
+      const worldInputsChanged = nextInputs !== worldInputs;
+      if (worldInputsChanged) {
         worldInputs = nextInputs;
         for (const entry of worldPartKeys.values()) entry.signature = null;
         // Environment edits (sky image, skybox, mode) show up without a reload.
@@ -3942,6 +4333,7 @@ export async function createPreview(canvas, project, state, { editor = false, on
       sectorHeights = new Map(geometry.map(sector => [sector.id, sectorDrawKey(sector)]));
       wallSidedefs = new Map(wallLines.map(wall => [wall.id, sidedefKey(wall)]));
       scene.background = new THREE.Color(project.environment.sky);
+      if (rebuiltParts || worldInputsChanged) virtualMeshDirtyVersion++;
       // Objects that gained or lost their model swap representation, and new objects
       // appear without a reload. Runtime spawns are handled by the frame loop.
       const byId = new Map(project.map.entities.map(entity => [entity.id, entity]));
@@ -4036,7 +4428,11 @@ export async function createPreview(canvas, project, state, { editor = false, on
             shape: lightShapes[0].toArray(), cone: lightCones[0].toArray(), edge: lightEdges[0].toArray() } },
       };
     }
-    return { render, dispose, scene, camera, renderer, rendererStatus, setProject, setLighting, lightingReport, probePixel, boundsOfEntity, handlePointerDown, updateScreenInteraction, closeWorldTerminal,
+    collectVirtualMeshBakePayload = virtualMeshBakePayload;
+    return { render, dispose, scene, camera, renderer, rendererStatus, gpuDevice, gpuContext, virtualMeshBakePayload, setProject, setLighting, lightingReport, probePixel, boundsOfEntity,
+      modelBoundsForAsset, modelPivotOffset: (id, anchor) => modelPivotForEntity(id, anchor, entityModelPivotOffset),
+      modelScalePivotOffset: (id, anchor) => modelPivotForEntity(id, anchor, entityModelScalePivotOffset),
+      handlePointerDown, updateScreenInteraction, closeWorldTerminal,
       /**
        * The look of one brush face: its texture or material, or — when it carries a shader or is
        * a water body — the surface built for it here. The editor's 3D view calls this too, so the

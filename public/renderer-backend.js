@@ -107,5 +107,7 @@ export async function createBrowserRenderer(WebGPURenderer, canvas, environment)
   canvas.dataset.rendererFallback = status.fallbackReason;
   canvas.dataset.rendererRequested = status.requested;
   canvas.dataset.rendererAdapter = status.adapter;
-  return { renderer, status };
+  const gpuDevice = backend === 'webgpu' ? renderer.backend.device ?? null : null;
+  const gpuContext = backend === 'webgpu' ? renderer.getContext?.() ?? null : null;
+  return { renderer, status, gpuDevice, gpuContext };
 }

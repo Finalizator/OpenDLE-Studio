@@ -8,7 +8,8 @@ import { sectorGeometry, sectorAt } from '/shared/sectors.js';
 import { createPreview, entityColors } from './render.js';
 import { askText } from './text-prompt.js';
 import { undoDepthFor, UNDO_DEEP_GAME_STEPS } from '/shared/undo-depth.js';
-import { entityOrigin, hasModelFacing, noseAngle } from '/shared/entity-visuals.js';
+import { entityOrigin, hasModelFacing, modelScalePivotOffset, noseAngle } from '/shared/entity-visuals.js';
+import { placeModelAtBase, scaleVisualAtPivot } from '/shared/scene-edit.js';
 import { doorHeights } from '/shared/doors.js';
 import { elevatorHeights, sectorMover, sectorMovers } from '/shared/sector-movers.js';
 import { addRamp, bindRampPath, normalizeRamp, syncRampModels, RAMP_DEFAULTS } from '/shared/ramp.js';
@@ -20,7 +21,7 @@ import { createGeometryCutTool } from './geometry-cut-tool.js';
 import { bundleModel } from '/shared/gltf.js';
 import { terrainEntity, modelBounds } from '/shared/terrain-surface.js';
 import { modelAssetTriangles } from '/shared/model-geometry.js';
-import { measureAssetForward } from '/shared/model-forward.js';
+import { measureAssetBounds, measureAssetForward } from '/shared/model-forward.js';
 import { nodeIcon } from './node-icons.js';
 import { groupDroppedFiles, readDroppedFiles, IMAGE_KINDS } from './asset-drop.js';
 import { skyImageFormat, decodeSkyImage, SKY_IMAGE_ACCEPT } from './sky-textures.js';
@@ -40,7 +41,7 @@ import { WATER_SHADER_NAME, effectStarter, shadertoyFromDownload as readShaderto
 import { libraryShader, libraryShadersOfKind, setShaderLibrary, shaderFromLibrary } from '/shared/shader-library.js';
 import { projectIds } from '/shared/project-ids.js';
 import { WATER_DEFAULTS, waterFromPreset, waterPresets, waterSettings } from '/shared/water.js';
-import { draftProject, recoverProject, writeProjectDraft } from './project-recovery.js';
+import { draftProject, projectDraftTooLarge, recoverProject, writeProjectDraft } from './project-recovery.js';
 import { createProjectAutosave } from './project-autosave.js';
 import { eventBranch, eventDepth, moveAction, moveCondition, moveEventBranch, moveEventBranchBeside,
   removeEventBranch, removeEventSheet, setEventParent, setEventObjectContext, eventScope } from '/shared/events.js';
@@ -109,7 +110,7 @@ import { askConfirm } from './confirm-action.js';
 import { isAutomationSearch } from '/shared/automation-mode.js';
 import { controllerSnapshot, gamepadLook, playRumble, readGamepads, rumbleEffect, stopRumble } from '/shared/gamepad.js';
 import { statusBarHidden } from '/shared/game-view.js';
-import { engineTweaks } from '/shared/engine-tweaks.js';
+import { engineTweaks, splitEngineTweaks, VIRTUAL_MESH_SETTINGS } from '/shared/engine-tweaks.js';
 import { cloneForLevelSwitch, selectGameLevel, stripInactiveLevels, levelData, gameLevelAssetIds } from '/shared/game-levels.js';
 import { parseIdTechMap, projectFromIdTechMap, applyIdTechMap } from '/shared/idtech-map.js';
 import { requireLicenseAgreement } from './license-agreement.js';
@@ -502,11 +503,8 @@ async function api(path, options = {}) {
   }
   return readServiceResponse(response, path);
 }
-// A 60-70 MB imported campaign can never fit in localStorage: serializing it
-// costs seconds per edit and always ends in a quota error. Above this size the
-// draft backup is skipped deliberately; disk autosave and Save do not have this limit.
 function draftTooLarge() {
-  return (project?.assets?.length || 0) > 300 || (project?.game?.levels?.length || 0) > 4;
+  return projectDraftTooLarge(project);
 }
 let draftSkipNoted = false;
 function persistDraft() {
@@ -2962,10 +2960,26 @@ function renderInspector() {
         }
         field(parent, '3D model', assetSelect(item.modelAsset, value => edit(next => {
           const entity = next.map.entities.find(entity => entity.id === item.id);
+          const floor = sectorAt(sectorGeometry(next), entity.x, entity.y)?.floorHeight || 0;
+          const root = entityOrigin(entity, floor);
           entity.modelAsset = value; delete entity.animation;
-        }), ['model']));
+          const asset = (next.assets || []).find(candidate => candidate.id === value);
+          if (asset) placeModelAtBase(next, entity, asset.modelBounds || measureAssetBounds(asset),
+            { x: root[0], y: root[2], z: root[1] });
+        }, 'Model assigned'), ['model']));
         if (item.modelAsset) {
-          field(parent, 'Model scale (map units / glTF unit)', input(item.modelScale ?? 32, 'number', value => update('modelScale', value)));
+          const modelAsset = (project.assets || []).find(asset => asset.id === item.modelAsset);
+          const setModelScale = value => {
+            const nextScale = Number(value), initialScale = item.modelScale ?? 32;
+            if (!Number.isFinite(nextScale) || nextScale <= 0) return update('modelScale', value);
+            const bounds = modelAsset?.modelBounds || measureAssetBounds(modelAsset);
+            const pivot = modelScalePivotOffset(item, bounds, 'base');
+            edit(next => {
+              const target = next.map.entities.find(entity => entity.id === item.id);
+              scaleVisualAtPivot(next, target, target, nextScale / initialScale, pivot);
+            }, 'Model scale changed');
+          };
+          field(parent, 'Model scale (map units / glTF unit)', input(item.modelScale ?? 32, 'number', setModelScale));
           // Which way the file's own forward points. It does not turn the model — the angle does
           // that — it only tells a route what to subtract so the nose follows the path, which is
           // what stops a model drawn facing +Z from driving sideways.
@@ -2984,7 +2998,6 @@ function renderInspector() {
           // the screen always leaves a few degrees behind — a truck whose body runs along Z is 90°,
           // and 10° of guess is exactly what showed up in play. The model's own bounding box knows
           // the axis, so it is offered instead of guessed.
-          const modelAsset = (project.assets || []).find(asset => asset.id === item.modelAsset);
           const measured = measureAssetForward(modelAsset);
           // The route is whatever drives the object — its own path setting, an event action or a
           // timesheet cue — because a truck driven by a timeline used to be offered nothing at all.
@@ -3474,6 +3487,11 @@ function readEngineTweaks() {
   // reads a tweak: fall back to the defaults and let the next save rewrite it.
   catch { return engineTweaks(); }
 }
+function gameSettingsForStorage(settings) {
+  const values = Object.fromEntries(Object.keys(GAME_SETTINGS).map(key => [key, settings[key]]));
+  if (settings.bindings) values.bindings = settings.bindings;
+  return { ...values, version: GAME_SETTINGS_VERSION };
+}
 function saveEngineTweaks(changes) {
   const tweaks = engineTweaks({ ...readEngineTweaks(), ...changes });
   localStorage.setItem('opendle-engine-tweaks', JSON.stringify(tweaks));
@@ -3502,6 +3520,8 @@ function fovReadout(value) {
 function renderEngineTweaks() {
   const tweaks = readEngineTweaks();
   $('engine-jumping').checked = tweaks.jumping;
+  $('engine-virtual-mesh-status').textContent = $('preview').dataset.virtualMeshStatus
+    || 'Virtual-mesh renderer status appears when a preview is running.';
   const fields = $('engine-setting-fields'); fields.replaceChildren();
   for (const [key, label] of [['masterVolume', 'Overall sound level (0 = silent, 1 = full)'], ['muted', 'Mute preview audio'],
     ['renderResolution', 'Render resolution'], ['fov', 'Field of view — horizontal degrees of a 4:3 view'],
@@ -3510,6 +3530,9 @@ function renderEngineTweaks() {
     // between the two it keeps the normal map; inside the second it is drawn in full.
     ['materialNormalDistance', 'PBR detail distance — beyond this a material draws its base colour only'],
     ['materialDetailDistance', 'PBR full detail distance — inside this it also draws roughness and metalness'],
+    ['virtualMeshEnabled', 'Use WebGPU virtual-mesh LOD for eligible static world geometry'],
+    ['virtualMeshErrorThresholdPx', 'Virtual-mesh screen-space error threshold (lower is finer detail)'],
+    ['virtualMeshMemoryBudgetMB', 'Virtual-mesh GPU memory budget in MiB'],
     ['bunnyhop', 'Simulated bunnyhop (speed gain while chaining jumps)'], ['bunnyhopGain', 'Bunnyhop speed gain per chained jump'],
     // Controllers: an imported game's classic menus have no Controls page, so this is the one
     // place every project can reach. The pad itself needs no layout setting — the browser
@@ -3518,7 +3541,7 @@ function renderEngineTweaks() {
     ['gamepadDeadzone', 'Stick deadzone (how far a stick must move before it counts)'],
     ['gamepadLookSensitivity', 'Stick look speed (the mouse sensitivity multiplies this too)'],
     ['gamepadInvertY', 'Invert the look stick'], ['gamepadRumble', 'Rumble when a rule asks for it']]) {
-    const wrapper = make('label', label), spec = GAME_SETTINGS[key];
+    const wrapper = make('label', label), spec = GAME_SETTINGS[key] || VIRTUAL_MESH_SETTINGS[key];
     if (spec.options) {
       const select = document.createElement('select');
       for (const entry of RENDER_RESOLUTIONS) {
@@ -3526,6 +3549,9 @@ function renderEngineTweaks() {
         option.value = entry.value; option.textContent = entry.label;
         select.append(option);
       }
+      window.addEventListener('opendle-virtual-mesh-status', event => {
+        $('engine-virtual-mesh-status').textContent = event.detail;
+      });
       select.value = tweaks[key];
       select.addEventListener('change', guard(() => saveEngineTweaks({ [key]: select.value })));
       wrapper.append(select);
@@ -7422,14 +7448,21 @@ async function beginPreview(gameMode = false, resumeSettings, start = false, lev
     let settings = resumeSettings;
     if (!settings) {
       const stored = localStorage.getItem(settingsStorageKey);
-      try { settings = gameSettings(migrateGameSettings(stored ? JSON.parse(stored) : {})); }
+      try {
+        const saved = stored ? JSON.parse(stored) : {};
+        if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+          for (const key of Object.keys(VIRTUAL_MESH_SETTINGS)) delete saved[key];
+        }
+        settings = gameSettings(migrateGameSettings(saved));
+      }
       catch (error) {
         if (!askConfirm(`Saved game settings are invalid: ${error.message}. Reset them?`)) throw error;
         settings = gameSettings();
         localStorage.setItem(settingsStorageKey, JSON.stringify({ ...settings, version: GAME_SETTINGS_VERSION }));
       }
     }
-    Object.assign(settings, readEngineTweaks());
+    const { gameplay: gameplayTweaks, virtualMesh: virtualMeshSettings } = splitEngineTweaks(readEngineTweaks());
+    Object.assign(settings, gameplayTweaks);
     audioPlayer = createAudioPlayer(snapshot, message => mouseStatus(message, true), undefined, primeAudio() || undefined);
     status('Loading renderer and embedded images (WebGPU preferred, WebGL fallback)...');
     const nextRuntime = restored?.runtime || createRuntime(snapshot, { settings, gameMode, progress,
@@ -7455,6 +7488,7 @@ async function beginPreview(gameMode = false, resumeSettings, start = false, lev
     catch (error) { nextRuntime.saveStatus = `Saved games unavailable: ${error.message}`; status(nextRuntime.saveStatus, true); }
     if (generation !== previewGeneration) throw new Error('Preview was stopped while loading.');
     const preview = await createPreview($('preview'), snapshot, nextRuntime, {
+      virtualMeshSettings,
       onMediaError: message => mouseStatus(message, true),
     });
     if (generation !== previewGeneration) { preview.dispose(); throw new Error('Preview was stopped while loading.'); }
@@ -7988,7 +8022,7 @@ function frame(now) {
       addonHost.emit('frame', dt, runtime);
       if (settingsRevision !== runtime.settingsRevision) {
         settingsRevision = runtime.settingsRevision;
-        try { localStorage.setItem(settingsStorageKey, JSON.stringify({ ...runtime.settings, version: GAME_SETTINGS_VERSION })); }
+        try { localStorage.setItem(settingsStorageKey, JSON.stringify(gameSettingsForStorage(runtime.settings))); }
         catch (error) { mouseStatus(`Settings could not be saved: ${error.message}`, true); }
       }
       const requests = runtime.menuRequests.splice(0);

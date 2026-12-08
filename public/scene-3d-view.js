@@ -25,6 +25,7 @@ import { axisAmount, ringDegrees, scaleFactorFromDrag, GIZMO_LENGTH } from '/sha
 import { sceneNodeDimensions, sceneNodePivot, sceneNodeSupportsTilt } from '/shared/scene-nodes.js';
 import { modelOrientation } from '/shared/entity-visuals.js';
 import { createWorldNodeObject, setWorldNodePose } from './world-media.js';
+import { registerSpecularGlossinessExtension } from './specular-glossiness.js';
 
 const MODEL_LIGHTING = { fill: .9, key: 2.8, rim: .6 };
 /** Doom sprites are one pixel to the unit, so artwork with no size still draws. */
@@ -74,6 +75,7 @@ export async function createScene3dView(canvas) {
   scene.add(world);
 
   const loader = new GLTFLoader();
+  registerSpecularGlossinessExtension(loader, THREE);
   const modelCache = new Map(), textureCache = new Map();
   const groups = new Map();
   const mediaEntries = new Map(), videos = new Map();
