@@ -23,6 +23,17 @@ export function writeProjectDraft(storage, project, metadata) {
 
 export function recoverProject(saved, draftText, metadataText) {
   if (!draftText) return { project: saved.project, dirty: false, recovery: 'none' };
+  // A project too large for a draft never wrote one, so a draft that exists belongs to an older,
+  // smaller copy of it — this installation's is from before a 206 MB model was added. Restoring it
+  // would silently drop what the project has gained since, and comparing the two is what stopped
+  // the window from opening at all: the saved project is 289 MB of base64, and stringifying it to
+  // see whether it matched the draft took the renderer down before the first frame. The draft stays
+  // in storage for Restore local draft, which can still ask for it explicitly.
+  if (projectDraftTooLarge(saved.project)) {
+    return { project: saved.project, dirty: false, recovery: 'stale',
+      warning: 'A browser draft from an earlier, smaller copy of this project was left in place; '
+        + 'Restore local draft can open it explicitly.' };
+  }
   let draft, metadata;
   try {
     const parsed = JSON.parse(draftText);

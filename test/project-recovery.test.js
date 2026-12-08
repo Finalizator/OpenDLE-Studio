@@ -74,3 +74,21 @@ test('draft data and identity are stored atomically, retaining the previous draf
     JSON.stringify({ baseRevision: 1, projectId: 'new' }));
   assert.equal(result.recovery, 'conflict', 'legacy metadata cannot relabel a new-format draft');
 });
+
+// The window did not open at all on an installation whose project had grown a 206 MB model: a draft
+// from an earlier, smaller copy of it was still in the browser, and deciding whether it matched the
+// saved project meant stringifying that project — 289 MB of base64, before the first frame.
+test('a draft that cannot belong to an oversized project is left alone instead of compared', () => {
+  const saved = createProject();
+  saved.assets = [{ id: 'model_a', name: 'Village', kind: 'model',
+    src: `data:model/gltf-binary;base64,${'A'.repeat(2 * 1024 * 1024)}` }];
+  const draft = createProject();
+  draft.assets = [];
+  const result = recoverProject({ project: saved, revision: 7, projectId: 'village' },
+    JSON.stringify({ format: 'opendle-draft', project: draft, baseRevision: 3, projectId: 'village' }), null);
+  assert.equal(result.recovery, 'stale');
+  assert.equal(result.dirty, false, 'a stale draft must not make the project look edited');
+  assert.equal(result.project, saved, 'the saved project is what opens');
+  assert.match(result.warning, /left in place/);
+  assert.match(result.warning, /Restore local draft/);
+});
