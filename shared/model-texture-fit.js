@@ -89,6 +89,9 @@ export function fitModelTextures(root, { scale = 1, canvas = defaultCanvas } = {
     context.drawImage(image, 0, 0, fit.width, fit.height);
     texture.image = surface;
     texture.needsUpdate = true;
+    // The decoded bitmap the canvas replaced is not used by anything now, and a model's worth of
+    // them is a quarter of a gigabyte: a `ImageBitmap` holds its pixels until it is closed.
+    try { image.close?.(); } catch { /* a picture without a close is not a bitmap */ }
     // `dataset` on a canvas is a read-only view of its data attributes; assigning it threw, and the
     // throw took the whole 3D preview with it the first time a model actually had to be fitted.
     surface.dataset.fittedFrom = `${image.width}x${image.height}`;

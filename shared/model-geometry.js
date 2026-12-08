@@ -37,12 +37,19 @@ function multiply(a, b) {
   return out;
 }
 
-function apply(matrix, x, y, z) {
-  return [
+/**
+ * Appends one transformed vertex.
+ *
+ * A scanned scene has millions of them, and building a `[x, y, z]` array per vertex to push was
+ * hundreds of megabytes of garbage per call — the collection of which is what the big model spent
+ * its time on.
+ */
+function append(matrix, x, y, z, out) {
+  out.push(
     matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12],
     matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13],
     matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14],
-  ];
+  );
 }
 
 /**
@@ -68,9 +75,8 @@ export function modelTriangles(json, binary) {
         if (read.components < 3) continue;
         const base = positions.length / 3;
         for (let element = 0; element < read.values.length / read.components; element++) {
-          const [x, y, z] = apply(matrix, read.values[element * read.components],
-            read.values[element * read.components + 1], read.values[element * read.components + 2]);
-          positions.push(x, y, z);
+          append(matrix, read.values[element * read.components],
+            read.values[element * read.components + 1], read.values[element * read.components + 2], positions);
         }
         const source = primitive.indices === undefined ? Array.from({ length: read.count }, (_, index) => index)
           : modelAccessor(json, binary, primitive.indices, buffers).values;
@@ -84,12 +90,29 @@ export function modelTriangles(json, binary) {
   return { positions: new Float32Array(positions), indices: new Uint32Array(indices) };
 }
 
+/**
+ * Models whose triangles are already read, by the asset they came from.
+ *
+ * Reading a model back is a decode of its whole payload plus a pass over every face, so it is worth
+ * keeping: a layout asks for the same model's bounds, its generated collider asks again, and the
+ * play runtime asks a third time. Six are kept — enough for the few models a level places, small
+ * enough that a campaign does not hold every scan it ever opened.
+ */
+const triangleCache = new Map();
+const TRIANGLE_CACHE_LIMIT = 6;
+
 /** The triangles of a model asset, cached by its source so a rebuild does not reparse it. */
 export function modelAssetTriangles(asset, cache) {
   if (!asset || asset.kind !== 'model') return null;
-  if (cache?.has(asset.src)) return cache.get(asset.src);
+  const key = asset.src;
+  if (cache?.has(key)) return cache.get(key);
+  if (typeof key === 'string' && triangleCache.has(key)) return triangleCache.get(key);
   const { json, binary } = readModel(decodeDataURI(asset.src), asset.format);
   const triangles = modelTriangles(json, binary || new Uint8Array());
-  cache?.set(asset.src, triangles);
+  cache?.set(key, triangles);
+  if (typeof key === 'string') {
+    triangleCache.set(key, triangles);
+    while (triangleCache.size > TRIANGLE_CACHE_LIMIT) triangleCache.delete(triangleCache.keys().next().value);
+  }
   return triangles;
 }
