@@ -147,6 +147,59 @@ function faceNormal(positions, indices) {
 }
 let rapierReady;
 
+/**
+ * Model scenes decoded once per page and shared by the previews that need them.
+ *
+ * A project holding a 206 MB model costs 216 MB of decoded GLB plus 264 MB of decoded textures every
+ * time a preview loads it — and Play is a second preview of the same level while the editor's 3D view
+ * is still open. Without sharing, pressing Play decoded the model twice and the renderer ran out of
+ * memory with no error, which is what "hit play and it crashed" was.
+ *
+ * A preview borrows the parsed scene and clones it; the clone shares geometry, materials and
+ * textures, so nothing is decoded or uploaded twice. The scene is disposed when the last preview
+ * using it lets go, and no preview ever disposes an object the cache owns (`sharedOwnedObjects`).
+ */
+const sharedModels = new Map();
+/** Objects a cached model owns. A preview that borrowed them must not dispose them. */
+const sharedOwnedObjects = new Set();
+
+/**
+ * What identifies a model's decoded scene: its stored file (content-addressed, so a new payload
+ * gets a new name) or, for one that was never saved, its length and its ends.
+ */
+function sharedModelKey(asset) {
+  if (typeof asset.file === 'string' && asset.file) return `${asset.id}|${asset.file}`;
+  const src = typeof asset.src === 'string' ? asset.src : '';
+  return `${asset.id}|${src.length}|${src.length > 256 ? `${src.slice(0, 128)}${src.slice(-128)}` : src}`;
+}
+
+/** Everything one cached scene owns, so borrowing previews know what not to dispose. */
+function modelResources(scene) {
+  const owned = { geometries: new Set(), materials: new Set(), textures: new Set() };
+  scene?.traverse?.(node => {
+    if (node.geometry) owned.geometries.add(node.geometry);
+    const list = node.material ? (Array.isArray(node.material) ? node.material : [node.material]) : [];
+    for (const material of list) {
+      owned.materials.add(material);
+      for (const value of Object.values(material)) if (value?.isTexture) owned.textures.add(value);
+    }
+  });
+  return owned;
+}
+
+/** Lets go of every cached scene this preview used, disposing the ones nobody else holds. */
+function releaseSharedModels(used) {
+  for (const [key, entry] of used) {
+    entry.users -= 1;
+    if (entry.users > 0) continue;
+    sharedModels.delete(key);
+    for (const set of [entry.owned.geometries, entry.owned.materials, entry.owned.textures]) {
+      for (const object of set) { try { object.dispose(); } catch { /* already gone */ } sharedOwnedObjects.delete(object); }
+    }
+  }
+  used.clear();
+}
+
 export async function createPreview(canvas, project, state, {
   editor = false, onMediaError = () => {}, virtualMeshSettings = {},
 } = {}) {
@@ -518,6 +571,8 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
     return measure(entity, bounds, anchor);
   }
   const materials = new Set(), geometries = new Set();
+  /** Cached model scenes this preview borrowed, released when it is disposed (see `sharedModels`). */
+  const borrowedModels = new Map();
   // Painted foliage: one InstancedMesh per chunk per layer, built once and culled per frame.
   const foliageGroup = new THREE.Group();
   foliageGroup.name = 'foliage';
@@ -1052,10 +1107,16 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
     postQuad.material.dispose(); postQuad.geometry.dispose();
     postCopyQuad.material.dispose(); postCopyQuad.geometry.dispose();
     const images = new Set();
-    for (const texture of textures.values()) { images.add(texture.image); texture.dispose(); }
+    for (const texture of textures.values()) {
+      if (sharedOwnedObjects.has(texture)) continue;
+      images.add(texture.image);
+      texture.dispose();
+    }
     for (const image of images) image?.close?.();
-    for (const material of materials) material.dispose();
-    for (const geometry of geometries) geometry.dispose();
+    for (const material of materials) if (!sharedOwnedObjects.has(material)) material.dispose();
+    for (const geometry of geometries) if (!sharedOwnedObjects.has(geometry)) geometry.dispose();
+    // The models this preview decoded or borrowed go last: the last one to let go disposes them.
+    releaseSharedModels(borrowedModels);
     renderer.dispose();
   }
   try {
@@ -1162,11 +1223,30 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
     const usedModels = new Set([...project.map.entities.map(entity => entity.modelAsset).filter(Boolean),
       ...foliageModelIds.filter(id => assetMap.has(id))]);
     for (const id of usedModels) {
-      const asset = assetMap.get(id), bytes = decodeDataURI(asset.src), { json, binary } = readModel(bytes, asset.format);
-      validateModelDocument(json, binary?.length);
-      const loaded = await modelLoader.parseAsync(asset.format === 'glb' ? bytes.buffer : new TextDecoder().decode(bytes), '');
-      if (!loaded.scene) throw new Error(`Model ${asset.name} has no default scene`);
-      loaded.scene.traverse(node => {
+      const asset = assetMap.get(id), key = sharedModelKey(asset);
+      let loaded = null, entry = sharedModels.get(key), sharedScene = null;
+      if (entry) {
+        // Decoded by an earlier preview — cloned so this one owns its own node tree; geometry,
+        // materials and textures stay the objects the cache holds.
+        sharedScene = cloneModel(entry.scene);
+        loaded = { scene: sharedScene };
+        entry.users += 1;
+        borrowedModels.set(key, entry);
+      } else {
+        const bytes = decodeDataURI(asset.src), { json, binary } = readModel(bytes, asset.format);
+        validateModelDocument(json, binary?.length);
+        loaded = await modelLoader.parseAsync(asset.format === 'glb' ? bytes.buffer : new TextDecoder().decode(bytes), '');
+        if (!loaded.scene) throw new Error(`Model ${asset.name} has no default scene`);
+        if (resourceErrors.size) throw new Error(`Model ${asset.name} has ${resourceErrors.size} unreadable resources; check its exported textures/buffers`);
+        entry = { scene: loaded.scene, users: 1, owned: modelResources(loaded.scene) };
+        sharedModels.set(key, entry);
+        borrowedModels.set(key, entry);
+        for (const set of [entry.owned.geometries, entry.owned.materials, entry.owned.textures]) {
+          for (const object of set) sharedOwnedObjects.add(object);
+        }
+        sharedScene = loaded.scene;
+      }
+      sharedScene.traverse(node => {
         if (node.geometry) geometries.add(node.geometry);
         const list = node.material ? Array.isArray(node.material) ? node.material : [node.material] : [];
         for (const material of list) {
@@ -1174,7 +1254,6 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
           for (const value of Object.values(material)) if (value?.isTexture) textures.set(value.uuid, value);
         }
       });
-      if (resourceErrors.size) throw new Error(`Model ${asset.name} has ${resourceErrors.size} unreadable resources; check its exported textures/buffers`);
       // The budget decides how big this model's textures are drawn, not whether the level loads: a
       // model over it is fitted to the room that is left and the editor says so. Refusing the model
       // failed the whole preview, which is what "the 3D view crashes" looked like from the outside.
