@@ -28,8 +28,12 @@ test('a single saved project file becomes the first stored project', t => {
   assert.equal(store.snapshot().revision, 4);
   assert.deepEqual(store.list().projects.map(entry => entry.title), ['Hexabun']);
   assert.equal(store.list().active, 'hexabun');
-  // Opening an existing installation must not write anything.
-  assert.equal(readFileSync(file, 'utf8').includes('Hexabun'), true);
+  // Opening an older installation splits its single file into a folder on the spot, which is what
+  // the next save used to do: the payloads are files from the first start, not from the first save.
+  assert.equal(existsSync(join(directory, 'projects', 'hexabun', 'project.json')), true);
+  assert.equal(existsSync(file), false, 'the single file of the older installation is retired');
+  assert.equal(readFileSync(join(directory, 'projects', 'hexabun', 'project.json'), 'utf8').includes('Hexabun'), true);
+  assert.equal(new ProjectStore(file).snapshot().project.title, 'Hexabun');
 });
 
 test('the project that was opened last is the one the next start opens', t => {

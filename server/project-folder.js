@@ -168,15 +168,23 @@ export function unpackProject(document, read = null) {
   for (const asset of project.assets || []) {
     if (typeof asset.file !== 'string') { if (asset.file) missing.push(String(asset.file)); continue; }
     if (!asset.file) continue;
-    const mime = asset.srcMime || EXTENSION_MIME[extname(asset.file).slice(1).toLowerCase()] || 'application/octet-stream';
     const bytes = read ? read(asset.file) : null;
     if (!bytes) { missing.push(asset.file); continue; }
-    asset.src = `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
-    delete asset.file;
+    asset.src = assetDataUrl(asset.file, asset.srcMime, bytes);
+    // `file` stays: it is what tells a client the bytes are already on the server, so a save can
+    // name the file instead of carrying a 216 MB model back inside its JSON.
     delete asset.srcMime;
   }
   if (missing.length) throw new Error(`Project asset files are missing: ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ` and ${missing.length - 5} more` : ''}`);
   return { project, revision: document.revision };
+}
+
+/**
+ * The data URL a stored asset file comes back as, which is the form the engine reads everywhere.
+ */
+export function assetDataUrl(file, srcMime, bytes) {
+  const mime = srcMime || EXTENSION_MIME[extname(String(file)).slice(1).toLowerCase()] || 'application/octet-stream';
+  return `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
 }
 
 /** True when a parsed `project.json` names files beside it rather than holding the bytes. */

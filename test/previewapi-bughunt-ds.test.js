@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { cloneProjectForEdit, createProject, validateProject } from '../shared/project.js';
+import { decodeDataURI } from '../shared/gltf.js';
 import { draftProject, recoverProject, writeProjectDraft } from '../public/project-recovery.js';
 import { createProjectAutosave } from '../public/project-autosave.js';
 
@@ -47,7 +48,7 @@ function fixture(api = async () => {}) {
     syncMultiSelection() {}, __opendleWindows: null, multiSelection: [], multiSelectionKind: null,
     lastPrimarySelection: null, selectionKey: value => (value?.kind && value?.id ? `${value.kind}:${value.id}` : null),
     MULTI_KINDS: new Set(['entity', 'sector', 'brush', 'path', 'brushFace', 'brushVertex', 'brushEdge']),
-    api, validateProject, draftProject, recoverProject, writeProjectDraft,
+    api, decodeDataURI, validateProject, draftProject, recoverProject, writeProjectDraft,
     confirm: () => true, askConfirm: () => context.confirm(),
     draftTooLarge: () => (context.project.assets?.length || 0) > 300 || (context.project.game?.levels.length || 0) > 4,
     historyLimit: () => 10, syncRampModels() {}, render() {}, clearDraft() {}, fitMap() {}, renderSceneObjectTabs() {},
@@ -64,13 +65,15 @@ function fixture(api = async () => {}) {
   });
   vm.runInContext([
     between('const projectAutosave =', '// The Project tree').replace('const projectAutosave =', 'projectAutosave ='),
+    between('const storedPayloadSrc =', 'let documentGeneration =').replace('const storedPayloadSrc =', 'storedPayloadSrc ='),
+    between('/** Rebuilds the stored-payload set', 'function bindProject('),
     // The slice ends where the draft backup ends; `clearDraft` was the AI sidebar's helper and went
     // with that panel, so the marker is the comment that follows `persistDraft` now.
     between('function persistDraft()', '// Rings are recomputed only when the geometry changed'),
     between('function bindProject(', '/**\n * How many steps'),
     between('function commit(', '/** Stored projects, newest first'),
     between('async function reloadProject(', '\nfunction ') ,
-    between('/** A 409 the editor can answer itself', '/**\n * Drains'),
+    between('/**\n * Uploads payloads the server does not already hold', '/**\n * Drains'),
     between("$('projects').addEventListener", "$('undo').addEventListener"),
     between('window.opendleSaveBeforeClose =', 'async function start()'),
   ].join('\n'), context);

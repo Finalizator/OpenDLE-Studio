@@ -41,6 +41,9 @@ export const LIMITS = Object.freeze({
   skyImageBytes: 64 * MiB,
   skyImageSize: 8192,
   imageTotalBytes: 320 * MiB,
+  // One imported asset travels to the server as its own streamed payload: a scan or a VR scene is
+  // not a request body, and the document that names it is what the save request carries.
+  assetPayloadBytes: 1024 * MiB,
   // Events and the tables that grow with the game.
   events: 16384,
   soundAliases: 50000,

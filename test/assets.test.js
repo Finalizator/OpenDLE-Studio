@@ -96,7 +96,11 @@ test('project visuals are portable and persistence retains assets, sectors, skyb
   try {
     const path = join(directory, 'project.json');
     new ProjectStore(path).update(project, 0);
-    assert.deepEqual(new ProjectStore(path).snapshot().project, project);
+    // A reloaded project names the file each payload lives in; everything else comes back as it went in.
+    const reopened = new ProjectStore(path).snapshot().project;
+    assert.equal(reopened.assets[0].file, 'assets/synthetic-8f5e9e2e.png');
+    const withoutFiles = value => ({ ...value, assets: value.assets.map(({ file, ...asset }) => asset) });
+    assert.deepEqual(withoutFiles(reopened), withoutFiles(project));
   } finally { rmSync(directory, { recursive: true }); }
 });
 test('visual validation rejects missing references, unsafe sources, invalid dimensions and excessive light', () => {

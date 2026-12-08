@@ -284,7 +284,11 @@ test('playable builds ship media helpers and preserve imported video descriptors
   const restored = unpackProject(structuredClone(saved.document),
     path => saved.files.find(candidate => candidate.path === path)?.bytes || null);
   const restoredVideo = restored.project.assets.find(asset => asset.id === importedVideo.id);
-  assert.deepEqual(restoredVideo, importedVideo);
+  // The reloaded asset also names the file its bytes live in, which is what lets a save offer the
+  // file instead of the video again.
+  assert.equal(restoredVideo.file, 'assets/local-screen-a02a05b0.webm');
+  const { file: storedFile, ...restoredFields } = restoredVideo;
+  assert.deepEqual(restoredFields, importedVideo);
   assert.equal(restored.project.map.entities[1].projector.assetId, importedVideo.id);
 
   const app = readFileSync(resolve(root, 'public/app.js'), 'utf8');

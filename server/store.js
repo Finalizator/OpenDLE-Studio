@@ -1,7 +1,11 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ASSET_DIRECTORY, PROJECT_FILE, documentBytes, isFolderDocument, packProject, readFolderFile, unpackProject } from './project-folder.js';
+import { ASSET_DIRECTORY, PROJECT_FILE, assetDataUrl, assetFileName, documentBytes, isFolderDocument, packProject,
+  readFolderFile, unpackProject } from './project-folder.js';
 import { migrateModelFacing } from '../shared/entity-visuals.js';
 import { migrateEnemySpriteRules } from '../shared/sprite-animation.js';
 import { migratePropDeathStates } from '../shared/actors.js';
@@ -31,6 +35,15 @@ function prepareProceduralRamps(project) {
 
 /** The list of stored projects and which one the studio reopens on the next start. */
 const INDEX_NAME = 'projects.json';
+/**
+ * Where a payload waits when it is uploaded before the project that names it exists.
+ *
+ * Importing a game is a first save, and a 206 MB model has to reach the server before its document
+ * does. A payload written into the *open* project's `assets/` would be collected by that project's
+ * next save, because nothing in its document names it; this folder belongs to no project and is
+ * cleared at start-up, when no document in memory can still name what is in it.
+ */
+const UPLOAD_DIRECTORY = 'uploads';
 /**
  * A save that lands over a copy another client saved keeps that copy beside the project,
  * as `superseded-rev<revision>.json` plus a `.files` manifest naming the asset and section
@@ -126,6 +139,10 @@ export class ProjectStore {
     this.documents = new Map();
     if (this.directory) this.load();
     if (this.directory) this.migrateStoredProjects();
+    if (this.directory) {
+      try { rmSync(join(this.directory, UPLOAD_DIRECTORY), { recursive: true, force: true }); }
+      catch (error) { console.warn(`OpenDLE studio: the upload cache could not be cleared: ${error.message}`); }
+    }
     // Older imports reach only 36 units and 56 up, which cannot take an item from a
     // ledge; this is idempotent and the next save keeps it.
     upgradePickupReach(this.project);
@@ -251,6 +268,8 @@ export class ProjectStore {
     renameSync(`${file}.tmp`, file);
     return {
       saved: { file: entry.file, assets: files.length },
+      // The file each payload ended up in, in the order the document names its assets.
+      assetFiles: (document.project.assets || []).map(asset => asset.file ?? null),
       rollback() {
         if (oldDocument) {
           writeFileSync(`${file}.tmp`, oldDocument, { mode: 0o600 });
@@ -278,6 +297,14 @@ export class ProjectStore {
   persist(entry, project, revision, index, temporary = null, superseded = null) {
     const next = structuredClone(project);
     const transaction = this.writeProject(entry, next, revision, superseded?.keep);
+    // The stored document names one file per payload, and the copy this process keeps says the same,
+    // so a save and a reopen answer with the same document.
+    if (transaction.assetFiles) {
+      for (const [index, asset] of (next.assets || []).entries()) {
+        const file = transaction.assetFiles[index];
+        if (file) asset.file = file; else delete asset.file;
+      }
+    }
     try { this.saveIndex(index); }
     catch (error) {
       try { transaction.rollback(); }
@@ -491,7 +518,7 @@ export class ProjectStore {
    * project under its title, after which a new import cannot overwrite it.
    */
   adopt(project, title = project?.title, { temporary = false } = {}) {
-    project = prepareProceduralRamps(project);
+    project = prepareProceduralRamps(this.hydrateAssets(project));
     const index = structuredClone(this.index);
     const id = temporary ? TEMPORARY_ID : unusedProjectId(title, index);
     let entry = index.projects.find(candidate => candidate.id === id);
@@ -507,6 +534,90 @@ export class ProjectStore {
     entry.updatedAt = new Date().toISOString();
     index.active = entry.id;
     return this.persist(entry, project, revision, index);
+  }
+
+  /** The folder of the open project, which is where its asset files live. */
+  activeFolder() {
+    // A store without a folder keeps its projects in memory; there is no file to name.
+    if (!this.directory) return null;
+    const entry = this.activeEntry();
+    return entry ? dirname(this.fileFor(entry)) : null;
+  }
+
+  /**
+   * Fills in the payloads of a document that names its asset files instead of carrying them.
+   *
+   * A save used to post every payload inside one JSON body. A project with a 216 MB model cannot
+   * do that: the body was refused as too large, and building it in the editor cost hundreds of
+   * megabytes on every automatic save, which is what took the renderer down while an object was
+   * being dragged. The editor now uploads a payload once (`storeAssetPayload`) and sends the file
+   * the upload answered, so a save is the size of its document.
+   */
+  hydrateAssets(project) {
+    const folder = this.activeFolder();
+    for (const asset of project?.assets || []) {
+      if (typeof asset.src === 'string' && asset.src) continue;
+      if (typeof asset.file !== 'string' || !asset.file) continue;
+      // Beside the project the document belongs to, or in the upload cache for a payload that
+      // arrived before its project did.
+      const bytes = (folder ? readFolderFile(folder, asset.file) : null)
+        || (this.directory ? readFolderFile(this.directory, asset.file) : null);
+      if (!bytes) {
+        const error = new Error(`Asset "${asset.name || asset.id}" names ${asset.file}, which is not in this project folder. Import it again.`);
+        error.status = 409;
+        throw error;
+      }
+      asset.src = assetDataUrl(asset.file, asset.srcMime, bytes);
+    }
+    return project;
+  }
+
+  /**
+   * Writes one uploaded payload beside the project and answers the path it was given.
+   *
+   * The bytes stream to a temporary file while they are hashed, so the server's memory does not
+   * grow with the model being imported: what it takes is the same file on disk that the document
+   * will name. Identical bytes land on the same name, so uploading a payload twice costs one file.
+   */
+  async storeAssetPayload({ name, mime, stream, limit = 1024 * 1024 * 1024 }) {
+    if (!this.directory) {
+      const error = new Error('This studio has no project folder to store an asset in');
+      error.status = 409;
+      throw error;
+    }
+    const folder = this.activeFolder();
+    const assets = folder ? join(folder, ASSET_DIRECTORY) : join(this.directory, UPLOAD_DIRECTORY, ASSET_DIRECTORY);
+    mkdirSync(assets, { recursive: true });
+    const temporary = join(assets, `.upload-${randomUUID()}`);
+    const hash = createHash('sha1');
+    let bytes = 0;
+    try {
+      await pipeline(stream, async function * (source) {
+        for await (const chunk of source) {
+          bytes += chunk.length;
+          if (bytes > limit) {
+            const error = new Error(`An asset payload may be at most ${Math.round(limit / (1024 * 1024))} MiB`);
+            error.status = 413;
+            throw error;
+          }
+          hash.update(chunk);
+          yield chunk;
+        }
+      }, createWriteStream(temporary));
+    } catch (error) {
+      rmSync(temporary, { force: true });
+      throw error;
+    }
+    if (!bytes) {
+      rmSync(temporary, { force: true });
+      const error = new Error('An asset payload cannot be empty');
+      error.status = 400;
+      throw error;
+    }
+    const stored = assetFileName({ name }, String(mime || ''), hash.digest('hex'));
+    const file = folder ? `${ASSET_DIRECTORY}/${stored}` : `${UPLOAD_DIRECTORY}/${ASSET_DIRECTORY}/${stored}`;
+    renameSync(temporary, folder ? join(folder, file) : join(this.directory, file));
+    return { file, bytes };
   }
 
   /**
@@ -533,7 +644,7 @@ export class ProjectStore {
       error.revision = this.revision;
       throw error;
     }
-    project = prepareProceduralRamps(project);
+    project = prepareProceduralRamps(this.hydrateAssets(project));
     // A studio that has never saved anything stores the first save as a project.
     if (!this.activeEntry()) return this.adopt(project);
     const index = structuredClone(this.index);

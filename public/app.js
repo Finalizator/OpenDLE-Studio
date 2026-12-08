@@ -18,7 +18,7 @@ import { createRampProfileEditor } from './ramp-profile-editor.js';
 import { geometryEdges, snapGeometryPoint, snapGeometrySurface, cutLevelGeometry,
   createWallOpening, validateWallOpening, extrudeWallOpening } from '/shared/geometry-cut.js';
 import { createGeometryCutTool } from './geometry-cut-tool.js';
-import { bundleModel } from '/shared/gltf.js';
+import { bundleModel, decodeDataURI } from '/shared/gltf.js';
 import { terrainEntity, modelBounds } from '/shared/terrain-surface.js';
 import { modelAssetTriangles } from '/shared/model-geometry.js';
 import { measureAssetBounds, measureAssetForward } from '/shared/model-forward.js';
@@ -156,6 +156,16 @@ let scriptletsLoading = false, scriptletsLoaded = false, scriptletLoadError = ''
 // its own yet (a new project, an import that was never stored, a restored draft), which
 // is what decides whether Save updates the open project or stores a new one.
 let projectId = null;
+/**
+ * The payloads the local server already holds as files, by their data URL.
+ *
+ * A save names the file an asset's bytes are already in instead of posting the bytes again: the
+ * 206 MB model in a real project is 289 MB of base64, and putting that in the save request made
+ * every automatic save both too large to accept and expensive enough to take the renderer down
+ * while an object was being dragged. A payload that is not in here is new or changed, and its
+ * bytes are uploaded once before the document is sent.
+ */
+const storedPayloadSrc = new Set();
 let documentGeneration = 0, documentSession = {}, projectOperationBusy = false;
 /**
  * Automation mode, opened by the desktop shell with `--automation-port` (it adds `automation=1`).
@@ -909,6 +919,15 @@ $('sector-surface').addEventListener('change', () => {
 function historyLimit(candidate) {
   return undoDepthFor(candidate);
 }
+/** Rebuilds the stored-payload set from a document: an asset with a file has its bytes on the server. */
+function rememberStoredPayloads(target) {
+  storedPayloadSrc.clear();
+  for (const asset of target?.assets || []) {
+    if (typeof asset.file === 'string' && asset.file && typeof asset.src === 'string' && asset.src) {
+      storedPayloadSrc.add(asset.src);
+    }
+  }
+}
 function bindProject(result, session = documentSession) {
   Object.assign(session, { projectId: result.projectId ?? null, revision: result.revision, temporary: Boolean(result.temporary) });
   if (session !== documentSession) return;
@@ -1102,6 +1121,7 @@ function replace(next, message) {
   scenePose = null;
   upgradeSceneInstances(next);
   validateProject(next);
+  rememberStoredPayloads(next);
   $('import-report').hidden = true;
   selection = null;
   scriptScope = '$all';
@@ -6991,33 +7011,109 @@ canvas.addEventListener('wheel', event => {
   mapNeedsDraw = true;
 }, { passive: false });
 
+/**
+ * Uploads payloads the server does not already hold, one streamed file each.
+ *
+ * `pending` is `[index, asset]` pairs captured when the save was asked for, so an edit that lands
+ * while the bytes are travelling is not what gets saved. The asset keeps the `file` the upload
+ * answers with, which is what a later save names instead of posting the bytes again.
+ */
+async function uploadPayloads(pending) {
+  for (const [, asset] of pending) {
+    if (typeof asset.src !== 'string' || !asset.src.startsWith('data:')) continue;
+    const mime = asset.src.slice(5, asset.src.indexOf(';'));
+    const query = `name=${encodeURIComponent(String(asset.name || asset.id || 'asset'))}&mime=${encodeURIComponent(mime)}`;
+    const uploaded = await api(`/api/project/assets?${query}`, { method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' }, body: decodeDataURI(asset.src) });
+    if (!uploaded?.file) throw new Error(`${asset.name || asset.id} was not stored by the local service`);
+    asset.file = uploaded.file;
+    storedPayloadSrc.add(asset.src);
+  }
+}
+
+/**
+ * The save request body: the document as it is right now, with each payload replaced by its file.
+ *
+ * `src` is removed for the length of one `JSON.stringify` and put straight back; copying the project
+ * to strip it would cost another copy of every payload, which is exactly what this avoids. Assets
+ * whose bytes are not on the server yet have no file to name, so they come back with the body — the
+ * caller fills those in after the upload, and the document stays the one of this moment rather than
+ * whatever the project became while the bytes were travelling.
+ */
+function projectRequestBody(extra = {}) {
+  const stripped = [], pending = [], assets = project?.assets || [];
+  for (let index = 0; index < assets.length; index++) {
+    const asset = assets[index], src = asset.src;
+    if (typeof src !== 'string' || !src.startsWith('data:')) continue;
+    stripped.push([asset, src]);
+    delete asset.src;
+    if (!(typeof asset.file === 'string' && asset.file && storedPayloadSrc.has(src))) pending.push([index, asset]);
+  }
+  let body;
+  try {
+    body = JSON.stringify({ project, revision, projectId, ...extra });
+  } finally {
+    for (const [asset, src] of stripped) asset.src = src;
+  }
+  return { body, pending };
+}
+
+/** The body with the files of the payloads that had to be uploaded filled in. */
+function withUploadedFiles(body, pending) {
+  const document = JSON.parse(body);
+  for (const [index, asset] of pending) {
+    const saved = document.project?.assets?.[index];
+    if (saved && asset.file) saved.file = asset.file;
+  }
+  return JSON.stringify(document);
+}
+
 /** A 409 the editor can answer itself: something else saved this project first. */
 const staleSave = error => error?.status === 409 && error?.body?.code === 'stale-revision';
 
 async function saveProject() {
   return withProjectOperation(async () => {
     const submittedVersion = editVersion, generation = documentGeneration, session = documentSession;
-    const write = replaceStale => api('/api/project', { method: 'PUT', body: JSON.stringify({
-      project, revision, projectId, ...(replaceStale ? { replaceStale: true } : {}) }) });
-    // A document without a stored project gets its own file, so saving a fresh import no
-    // longer overwrites whichever project happened to be open.
-    let result, superseded = null;
-    if (!projectId) {
-      result = await api('/api/project/adopt', { method: 'POST', body: JSON.stringify({ project, title: project.title }) });
-    } else {
-      try {
-        result = await write(false);
-      } catch (error) {
-        // Something else saved this project while this window held edits — a second
-        // window, the MCP client, an agent. The edits on screen are the ones the person
-        // in front of the studio meant to keep, so they win, and the server writes the
-        // copy they replace beside the project instead of dropping it.
-        if (!staleSave(error)) throw error;
-        result = await write(true);
-        superseded = result.superseded?.file || '';
+    const write = async replaceStale => {
+      const { body, pending } = projectRequestBody(replaceStale ? { replaceStale: true } : {});
+      if (pending.length) { await uploadPayloads(pending); return api('/api/project', { method: 'PUT', body: withUploadedFiles(body, pending) }); }
+      return api('/api/project', { method: 'PUT', body });
+    };
+    /**
+     * Sends the document, uploading whatever payload the server does not hold yet first.
+     *
+     * A document without a stored project gets its own file, so saving a fresh import no longer
+     * overwrites whichever project happened to be open.
+     */
+    const send = async () => {
+      if (!projectId) {
+        const { body, pending } = projectRequestBody({ title: project.title });
+        if (pending.length) await uploadPayloads(pending);
+        return { result: await api('/api/project/adopt', { method: 'POST',
+          body: pending.length ? withUploadedFiles(body, pending) : body }), superseded: null };
       }
-    }
+      try {
+        return { result: await write(false), superseded: null };
+      } catch (error) {
+        // Something else saved this project while this window held edits — a second window, the
+        // MCP client, an agent. The edits on screen are the ones the person in front of the studio
+        // meant to keep, so they win, and the server writes the copy they replace beside the
+        // project instead of dropping it.
+        if (staleSave(error)) {
+          const result = await write(true);
+          return { result, superseded: result.superseded?.file || '' };
+        }
+        // The document named a file this project folder no longer holds — an undo, or an asset
+        // that was removed and re-added. The bytes are still in this window: upload them again.
+        if (!(error?.status === 409 && /not in this project folder/.test(error.message || ''))) throw error;
+        storedPayloadSrc.clear();
+        return { result: await write(false), superseded: null };
+      }
+    };
+    const { result, superseded } = await send();
     bindProject(result, session);
+    // Every payload is a file on the server now, which is what the next save names.
+    rememberStoredPayloads(project);
     if (generation !== documentGeneration) throw new Error('The earlier document was saved, but a different document is now open. The current document is not saved.');
     dirty = editVersion !== submittedVersion;
     persistDraft();
@@ -7083,6 +7179,7 @@ async function reloadProject(initial = false) {
     syncRampModels(project);
     if ((project.assets?.length || 0) !== before) { dirty = true; status('Ramp meshes generated for this map; save to keep them.'); }
     history = []; future = []; selection = null; scriptScope = '$all'; editVersion++;
+    rememberStoredPayloads(project);
     // The 3D view of a different map starts framed on that map, not on the last one's camera.
     scenePose = null;
     render(); fitMap();
@@ -8185,6 +8282,7 @@ $('projects').addEventListener('change', guard(async () => {
     cutTool?.cancel();
     project = validateProject(result.project);
     documentGeneration++; documentSession = {}; bindProject(result);
+    rememberStoredPayloads(project);
     dirty = Boolean(upgradeSceneInstances(project));
     editVersion++;
     history = []; future = []; selection = null; scriptScope = '$all';

@@ -109,7 +109,10 @@ test('a folder round-trips: the assets come back as the data URLs the engine rea
   assert.equal(unpacked.project.assets[0].src, dataUrl('audio/wav', 'RIFFaaaaWAVE'));
   assert.equal(unpacked.project.assets[1].src, unpacked.project.assets[0].src);
   assert.equal(unpacked.project.assets[2].src, dataUrl('image/png', pngBytes(41, 55)), 'the extension decides the mime');
-  assert.deepEqual(unpacked.project.assets.map(asset => asset.file), [undefined, undefined, undefined]);
+  // The file each payload came from stays on the asset: it is what lets a save name the file
+  // instead of posting the bytes back.
+  assert.deepEqual(unpacked.project.assets.map(asset => asset.file),
+    ['assets/pistolfire-d118cfa3.wav', 'assets/pistolfire-d118cfa3.wav', 'assets/troo-a1-9c8b305d.png']);
 });
 
 test('a missing asset file is reported instead of loading a project with holes', t => {
@@ -510,7 +513,12 @@ test('exporting current editor edits round-trips them without saving over the st
   const unpacked = await fetch(`${url}/api/project/unpack`, { method: 'POST',
     headers: { ...headers, 'Content-Type': 'application/octet-stream' }, body: bytes });
   assert.equal(unpacked.status, 200);
-  assert.deepEqual((await unpacked.json()).project, edited, 'Open project restores the exported edits and asset changes');
+  // The round trip names the file each payload ended up in, which is a property of the export
+  // rather than of the document that was posted; everything else must come back untouched.
+  const withoutFiles = value => ({ ...value,
+    assets: (value.assets || []).map(({ file, ...asset }) => asset) });
+  assert.deepEqual(withoutFiles((await unpacked.json()).project), withoutFiles(edited),
+    'Open project restores the exported edits and asset changes');
   assert.deepEqual(store.snapshot(), saved, 'export does not change the stored project or its revision');
   assert.deepEqual(new ProjectStore(join(directory, 'project.json')).snapshot(), saved);
   assert.equal((await fetch(`${url}/api/export/project`, { method: 'POST', headers, body: '{}' })).status, 400,
@@ -538,4 +546,106 @@ test('exporting current editor edits round-trips them without saving over the st
   assert.match(targets.slice(0, targets.indexOf('async function exportBuild(')),
     /exportBuild\('bundled', target\)/, 'the bundled runtime is built for the chosen platform');
   snapshotRequest(source.slice(source.indexOf('async function exportBuild(')), 'export-build');
+});
+
+// A save carries the document, never the bytes. A project with a 216 MB model is 289 MB of base64,
+// which the save request refused as too large — and building that body cost the renderer hundreds of
+// megabytes on every automatic save.
+test('a save names its payload files instead of carrying the bytes', async t => {
+  const { createApp } = await import('../server/index.js');
+  const directory = withDirectory(t), path = join(directory, 'project.json');
+  const store = new ProjectStore(path);
+  const adopted = store.adopt(projectWithAssets());
+  const { app } = createApp({ store, token: 'payload-test', projectsDir: directory, environment: {} });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}`, headers = { Authorization: 'Bearer payload-test' };
+  const upload = async asset => {
+    const mime = asset.src.slice(5, asset.src.indexOf(';'));
+    const response = await fetch(`${url}/api/project/assets?name=${encodeURIComponent(asset.name)}&mime=${encodeURIComponent(mime)}`,
+      { method: 'POST', headers: { ...headers, 'Content-Type': 'application/octet-stream' },
+        body: Buffer.from(asset.src.slice(asset.src.indexOf(',') + 1), 'base64') });
+    assert.equal(response.status, 200, await response.clone().text());
+    return response.json();
+  };
+
+  // The editor uploads each changed payload once, then sends the document with a `file` where the
+  // bytes were — the shape `projectRequestBody()` produces.
+  const project = store.snapshot().project;
+  for (const asset of project.assets) {
+    asset.file = (await upload(asset)).file;
+    delete asset.src;
+  }
+  const saved = store.update(project, adopted.revision);
+  assert.equal(saved.saved.assets, 2, 'the two identical sounds are one file again');
+  const document = readFileSync(join(directory, 'projects', adopted.projectId, PROJECT_FILE), 'utf8');
+  assert.equal(document.includes('data:'), false, 'the stored document holds no payload');
+  assert.equal(document.includes('RIFFaaaaWAVE'.toString('base64')), false);
+
+  // Reopening puts the bytes back as the data URLs the engine reads.
+  const reopened = new ProjectStore(path).snapshot().project;
+  assert.equal(reopened.assets[0].src, dataUrl('audio/wav', 'RIFFaaaaWAVE'));
+  assert.equal(reopened.assets[2].src, dataUrl('image/png', pngBytes(41, 55)));
+  validateProject(reopened);
+});
+
+test('a document that names a file the folder does not hold says so instead of saving a hole', t => {
+  const directory = withDirectory(t), path = join(directory, 'project.json'), store = new ProjectStore(path);
+  store.adopt(projectWithAssets());
+  const project = store.snapshot().project;
+  delete project.assets[0].src;
+  project.assets[0].file = 'assets/nothing-here.wav';
+  assert.throws(() => store.update(project, store.snapshot().revision), {
+    status: 409, message: /names assets\/nothing-here\.wav, which is not in this project folder/,
+  });
+});
+
+test('a payload uploaded before its project exists is stored for the save that names it', async t => {
+  const { createApp } = await import('../server/index.js');
+  const directory = withDirectory(t), path = join(directory, 'project.json');
+  const store = new ProjectStore(path);
+  const { app } = createApp({ store, token: 'payload-test', projectsDir: directory, environment: {} });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}`, headers = { Authorization: 'Bearer payload-test' };
+
+  // Nothing is open yet: the bytes wait in the upload cache.
+  const response = await fetch(`${url}/api/project/assets?name=First%20sound&mime=audio%2Fwav`,
+    { method: 'POST', headers: { ...headers, 'Content-Type': 'application/octet-stream' }, body: Buffer.from('RIFFfirstWAVE') });
+  assert.equal(response.status, 200, await response.clone().text());
+  const { file } = await response.json();
+  assert.match(file, /^uploads\/assets\/first-sound-[0-9a-f]{8}\.wav$/);
+  assert.equal(existsSync(join(directory, file)), true);
+
+  const project = projectWithAssets();
+  project.assets = [{ id: 'sound_a', name: 'First sound', kind: 'sound', file }];
+  store.adopt(project, 'Fresh import');
+  assert.equal(store.snapshot().project.assets[0].src, dataUrl('audio/wav', 'RIFFfirstWAVE'),
+    'the first save of an import reads the payload it uploaded before it existed');
+  // The cache belongs to no project, so a start-up clears it.
+  new ProjectStore(path);
+  assert.equal(existsSync(join(directory, 'uploads')), false);
+});
+
+test('the payload route refuses anything that is not a stream of bytes', async t => {
+  const { createApp } = await import('../server/index.js');
+  const directory = withDirectory(t), store = new ProjectStore(join(directory, 'project.json'));
+  store.adopt(projectWithAssets());
+  const { app } = createApp({ store, token: 'payload-test', projectsDir: directory, environment: {} });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}`, headers = { Authorization: 'Bearer payload-test' };
+  const post = (body, type = 'application/octet-stream', authorized = true) =>
+    fetch(`${url}/api/project/assets`, { method: 'POST',
+      headers: { ...(authorized ? headers : {}), 'Content-Type': type }, body });
+
+  assert.equal((await post('{}', 'application/json')).status, 415);
+  assert.equal((await post('', 'application/octet-stream')).status, 400, 'an empty payload is not an asset');
+  assert.equal((await post('RIFFaaaaWAVE', 'application/octet-stream', false)).status, 401, 'without the session token');
+  const good = await post('RIFFaaaaWAVE');
+  assert.equal(good.status, 200);
+  assert.equal((await good.json()).bytes, 'RIFFaaaaWAVE'.length);
 });

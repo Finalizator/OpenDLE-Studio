@@ -107,6 +107,7 @@ under `data/`, one folder each, with a small list beside them:
 | `data/projects/<id>/superseded-rev<rev>.json` | a copy a conflicting save replaced, kept so nothing is lost |
 | `data/projects/<id>.json` | the single file older installations wrote (split into a folder on start) |
 | `data/project.json` | the single project file of an older installation (split into a folder on start) |
+| `data/uploads/` | payloads uploaded before the project that names them exists; cleared at start |
 
 The `<id>` is a file-safe slug of the project title (`Imported WAD game` →
 `imported-wad-game`), so an installation that still has the old single
@@ -134,6 +135,18 @@ warning, not a misleading save failure. Invalid indexes, missing active files an
 revisions are explicit errors, never a silent fallback to a blank or old seed project.
 These guarantees cover ordinary write failures on a single running service; they are not a
 power-loss-durable database or coordination between two server processes sharing one data folder.
+
+**A save carries the document, never the bytes.** The editor uploads a payload the server does not
+hold yet as its own streamed body (`POST /api/project/assets`, content-addressed, one file), keeps
+the `file` that answers, and posts the document with `file` where `src` was. The server puts the
+bytes back before it validates and packs, so nothing downstream changes. Before this, every save
+`JSON.stringify`-ed every asset into one body: a project holding a 216 MB model built a 420 MB
+string and a 289 MB request, which the service refused as too large (`Request is too large`) — and
+because automatic save runs after every edit, that cost was paid on each one, which is what took
+the renderer down when an object was dragged twice. A document that names a file the project folder
+no longer holds is refused with `409` and the editor uploads the payload again from the bytes it
+still has. A payload uploaded before its project exists waits under `data/uploads/`, which the next
+start clears.
 
 The old one-file format is still read, so an installation that predates this is not stranded: the
 store splits it into a folder and retires `projects/<id>.json` at start-up, not at the next save.

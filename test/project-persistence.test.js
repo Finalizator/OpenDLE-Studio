@@ -7,6 +7,7 @@ import { setImmediate } from 'node:timers/promises';
 import vm from 'node:vm';
 import { cloneProjectForEdit, createProject, validateProject } from '../shared/project.js';
 import { draftProject, recoverProject, writeProjectDraft } from '../public/project-recovery.js';
+import { decodeDataURI } from '../shared/gltf.js';
 import { upgradeSceneInstances } from '../shared/entity-groups.js';
 import { createProjectAutosave } from '../public/project-autosave.js';
 import { ProjectStore } from '../server/store.js';
@@ -56,7 +57,8 @@ function fixture(api = async () => {}) {
     syncMultiSelection() {}, __opendleWindows: null, multiSelection: [], multiSelectionKind: null,
     lastPrimarySelection: null, selectionKey: value => (value?.kind && value?.id ? `${value.kind}:${value.id}` : null),
     MULTI_KINDS: new Set(['entity', 'sector', 'brush', 'path', 'brushFace', 'brushVertex', 'brushEdge']),
-    api, validateProject, draftProject, recoverProject, writeProjectDraft, upgradeSceneInstances, confirm: () => true, askConfirm: () => context.confirm(),
+    api, validateProject, draftProject, recoverProject, writeProjectDraft, upgradeSceneInstances, decodeDataURI,
+    confirm: () => true, askConfirm: () => context.confirm(),
     draftTooLarge: () => (context.project.assets?.length || 0) > 300 || (context.project.game?.levels.length || 0) > 4,
     historyLimit: () => 10, syncRampModels() {}, render() {}, clearDraft() {}, fitMap() {}, renderSceneObjectTabs() {},
     upgradePickupReach: () => false, upgradeCrusherRules: () => 0, upgradeSurfAirAccelerate: () => 0, refreshProjects: async () => {}, badgeText: () => context.dirty ? 'Unsaved' : 'Saved',
@@ -71,13 +73,16 @@ function fixture(api = async () => {}) {
   });
   vm.runInContext([
     between('const projectAutosave =', '// The Project tree').replace('const projectAutosave =', 'projectAutosave ='),
+    // Which payloads the server already holds: a save names their files instead of sending bytes.
+    between('const storedPayloadSrc =', 'let documentGeneration =').replace('const storedPayloadSrc =', 'storedPayloadSrc ='),
+    between('/** Rebuilds the stored-payload set', 'function bindProject('),
     // The slice ends where the draft backup ends; `clearDraft` was the AI sidebar's helper and went
     // with that panel, so the marker is the comment that follows `persistDraft` now.
     between('function persistDraft()', '// Rings are recomputed only when the geometry changed'),
     between('function bindProject(', '/**\n * How many steps'),
     between('function commit(', '/** Stored projects, newest first'),
     between('async function reloadProject(', '\nfunction ') ,
-    between('/** A 409 the editor can answer itself', '/**\n * Drains'),
+    between('/**\n * Uploads payloads the server does not already hold', '/**\n * Drains'),
     between("$('projects').addEventListener", "$('undo').addEventListener"),
     between('window.opendleSaveBeforeClose =', 'async function start()'),
   ].join('\n'), context);
@@ -249,8 +254,10 @@ test('an accepted multi-frame live drag records exactly one original snapshot', 
 });
 
 test('autosave coalesces edits and writes large projects even when browser backup is skipped', async () => {
-  const requests = [];
+  const requests = [], uploads = [];
   const { context, timers, storage } = fixture(async (path, options) => {
+    // A save uploads the payloads the server does not hold yet, then sends the document.
+    if (path.startsWith('/api/project/assets')) { uploads.push(options.body.length); return { file: 'assets/upload.png' }; }
     requests.push({ path, body: JSON.parse(options.body) });
     return { projectId: 'first', revision: 2, temporary: false };
   });
@@ -260,10 +267,15 @@ test('autosave coalesces edits and writes large projects even when browser backu
   assert.equal(storage.has('opendle-draft'), false, 'large projects do not depend on localStorage');
   assert.equal(timers.size, 1, 'one idle save, not a save on every keystroke');
   const callback = [...timers.values()][0]; timers.clear(); callback();
+  // The save uploads 301 payloads before it sends the document, one await each.
+  for (let tick = 0; tick < 400 && !requests.length; tick++) await Promise.resolve();
   await setImmediate();
-  assert.equal(requests.length, 1);
+  assert.equal(requests.length, 1, `${uploads.length} uploads before the document`);
   assert.equal(requests[0].body.project.title, 'Large campaign edit two');
   assert.ok(requests[0].body.project.assets.length > 300);
+  assert.equal(uploads.length, 301, 'each payload reaches the server as itself, once');
+  assert.equal(requests[0].body.project.assets[0].src, undefined, 'the document names files, not bytes');
+  assert.equal(requests[0].body.project.assets[0].file, 'assets/upload.png');
   assert.equal(context.dirty, false);
 });
 
@@ -328,8 +340,10 @@ test('autosave never records an unfinished or cancelled drag that began during a
 test('New/Open saves the prior document and the new document receives a separate persistent identity', async () => {
   const store = new ProjectStore(null), first = createProject(); first.title = 'Original';
   const saved = store.adopt(first);
+  const calls = [];
   const { context } = fixture(async (path, options) => {
     const body = JSON.parse(options.body);
+    calls.push({ path, title: body.project?.title, revision: body.revision, projectId: body.projectId });
     return path === '/api/project/adopt' ? store.adopt(body.project, body.title)
       : store.update(body.project, body.revision, body.projectId);
   });
@@ -337,7 +351,7 @@ test('New/Open saves the prior document and the new document receives a separate
   context.commit({ ...first, title: 'Original edited before New' });
   const next = createProject(); next.title = 'New document';
   await context.replaceDocument(next, 'Opened new document');
-  assert.equal(store.snapshot().project.title, 'Original edited before New');
+  assert.equal(store.snapshot().project.title, 'Original edited before New', JSON.stringify(calls));
   assert.equal(context.projectId, null);
   assert.equal(await context.window.opendleSaveBeforeClose(), true);
   assert.notEqual(context.projectId, saved.projectId);
@@ -458,8 +472,11 @@ test('closing a large edited project persists through HTTP to its asset folder a
   t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
   const url = `http://127.0.0.1:${server.address().port}`;
   const { context, storage } = fixture(async (path, options) => {
+    // A payload travels as its own streamed body; the document is the JSON request after it.
+    const binary = String(options.headers?.['Content-Type'] || '').startsWith('application/octet-stream');
     const response = await fetch(url + path, { ...options,
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer close-save-test' } });
+      headers: { 'Content-Type': binary ? 'application/octet-stream' : 'application/json',
+        Authorization: 'Bearer close-save-test' } });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error);
     return result;

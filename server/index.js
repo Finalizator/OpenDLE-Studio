@@ -541,6 +541,22 @@ export function createApp({
     res.json(store.update(req.body.project, req.body.revision, req.body.projectId,
       { replaceStale: req.body.replaceStale === true }));
   });
+  // One asset payload, streamed rather than parsed: a model is hundreds of megabytes, and posting
+  // it inside the save's JSON is what made the request too large to send at all. The answer is the
+  // file the document names in place of its bytes.
+  app.post('/api/project/assets', async (req, res, next) => {
+    try {
+      if (String(req.headers['content-type'] || '').split(';')[0] !== 'application/octet-stream') {
+        return res.status(415).json({ error: 'Send an asset payload as bytes (application/octet-stream)' });
+      }
+      res.json(await store.storeAssetPayload({
+        name: String(req.query.name || ''),
+        mime: String(req.query.mime || ''),
+        stream: req,
+        limit: LIMITS.assetPayloadBytes,
+      }));
+    } catch (error) { next(error); }
+  });
   // Stored projects: the studio reopens the active one on the next start, so switching
   // and adopting both have to be reachable from the client.
   app.get('/api/projects', (req, res) => res.json(store.list()));

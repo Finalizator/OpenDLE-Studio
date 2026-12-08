@@ -216,8 +216,18 @@ export function createStudioWindows({
   function reset(project) {
     ready = Boolean(project);
     dirtySections.clear();
-    if (ready && isMain) send({ type: 'state', id, document: project, replace: true });
+    if (ready && isMain && listening()) send({ type: 'state', id, document: project, replace: true });
   }
+
+  /**
+   * Whether any other window is there to receive the document.
+   *
+   * Posting it is a structured clone: with a 206 MB model in the project that is 289 MB of base64
+   * copied per message, and an edit that nobody is watching cost the renderer that much every time
+   * an object was dragged. A window opened later asks for the document (`hello`) and is answered
+   * then, so nothing is lost by keeping quiet.
+   */
+  const listening = () => peers.size > 0;
 
   /**
    * Resolves when this window has the document — immediately in the main window, which loaded it,
@@ -236,7 +246,7 @@ export function createStudioWindows({
   /** An edit landed in this window. A peer sends it to the hub, the hub broadcasts it. */
   function commit(project) {
     if (!project) return;
-    if (isMain) { ready = true; send({ type: 'state', id, document: project }); return; }
+    if (isMain) { ready = true; if (listening()) send({ type: 'state', id, document: project }); return; }
     for (const key of sections) dirtySections.add(key);
     send({ type: 'commit', id, view, owned: sections, document: project });
   }
