@@ -104,6 +104,13 @@ test('large model imports skip only the optional thumbnail pass', async () => {
   assert.equal(await captureModelPreview({ src, format: 'glb' }), null);
 });
 
+test('data URI encoding preserves bytes across base64 chunk boundaries', () => {
+  for (const length of [0, 1, 2, 3, 49151, 49152, 49153, 100000]) {
+    const original = Uint8Array.from({ length }, (_, index) => (index * 37 + 11) & 255);
+    assert.deepEqual(decodeDataURI(dataURI(original, 'application/octet-stream')), original);
+  }
+});
+
 test('bundling a GLB keeps the original binary without allocating a re-encoded copy', async () => {
   const original = encodeGLB({ asset: { version: '2.0' }, scenes: [{ nodes: [] }], scene: 0, nodes: [] }, new Uint8Array([1, 2, 3, 4]));
   const file = new File([original], 'preserve.glb');

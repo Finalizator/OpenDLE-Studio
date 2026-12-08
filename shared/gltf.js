@@ -1,18 +1,34 @@
 import { readBBModel, bbmodelToGltf } from './bbmodel.js';
 import { modelBounds } from './model-bounds.js';
 const decoder = new TextDecoder();
+const BASE64_CHUNK_BYTES = 48 * 1024; // Multiple of three so only the final encoded chunk pads.
+const BASE64_DECODE_CHARS = 64 * 1024; // Multiple of four so each decoded chunk aligns to a quartet.
 function check(condition, message) {
   if (!condition) throw new Error(message);
 }
 export function decodeDataURI(src) {
   const comma = src.indexOf(',');
-  const binary = atob(src.slice(comma + 1));
-  return Uint8Array.from(binary, character => character.charCodeAt(0));
+  const payload = src.slice(comma + 1);
+  const padding = payload.endsWith('==') ? 2 : payload.endsWith('=') ? 1 : 0;
+  const bytes = new Uint8Array(Math.floor(payload.length * 3 / 4) - padding);
+  let written = 0;
+  for (let offset = 0; offset < payload.length; offset += BASE64_DECODE_CHARS) {
+    const binary = atob(payload.slice(offset, offset + BASE64_DECODE_CHARS));
+    for (let index = 0; index < binary.length; index++) bytes[written++] = binary.charCodeAt(index);
+  }
+  check(written === bytes.length, 'Invalid base64 data URI');
+  return bytes;
 }
 export function dataURI(bytes, type) {
-  let binary = '';
-  for (let offset = 0; offset < bytes.length; offset += 8192) binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
-  return `data:${type};base64,${btoa(binary)}`;
+  let encoded = '';
+  for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_BYTES) {
+    const end = Math.min(offset + BASE64_CHUNK_BYTES, bytes.length);
+    let binary = '';
+    for (let cursor = offset; cursor < end; cursor += 8192)
+      binary += String.fromCharCode(...bytes.subarray(cursor, Math.min(cursor + 8192, end)));
+    encoded += btoa(binary);
+  }
+  return `data:${type};base64,${encoded}`;
 }
 export function readModel(bytes, format) {
   if (format === 'gltf') return { json: JSON.parse(decoder.decode(bytes)) };
@@ -314,10 +330,21 @@ export async function bundleModel(file, files, id) {
     }
   }
   validateModelDocument(json, binary?.length);
+  const animationNames = (json.animations || []).map(clip => clip.name);
   const metadata = modelMetadata(json);
+  const animationsChanged = (json.animations || []).some((clip, index) => clip.name !== animationNames[index]);
   if ((json.extensionsUsed || []).some(extension => unsupported.has(extension))) throw new Error('Compressed model extensions are not supported; export uncompressed GLB/glTF');
   if ((json.extensionsUsed || []).some(extension => !supported.has(extension))) warnings.push('Optional glTF extensions may not be supported by the renderer.');
   if (format === 'gltf') bytes = new TextEncoder().encode(JSON.stringify(json));
+  else if (animationsChanged) {
+    const jsonBytes = new TextEncoder().encode(JSON.stringify(json));
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const jsonLength = view.getUint32(12, true);
+    if (jsonBytes.length <= jsonLength) {
+      bytes.fill(0x20, 20, 20 + jsonLength);
+      bytes.set(jsonBytes, 20);
+    } else bytes = encodeGLB(json, binary);
+  }
   return { asset: { id, name: file.name.slice(0, 100), kind: 'model', format, src: dataURI(bytes, format === 'glb' ? 'model/gltf-binary' : 'model/gltf+json'), ...metadata }, warnings };
 }
 
