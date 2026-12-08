@@ -1210,6 +1210,99 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
     });
     const modelLoader = new GLTFLoader(manager);
     registerSpecularGlossinessExtension(modelLoader, THREE);
+    /**
+     * How many pixels of texture a model declares, read from the picture headers alone.
+     *
+     * This is what `modelTexturePixels` would report once everything is decoded, without decoding
+     * anything: it is the number the budget has to be applied to, and it arrives before the loader
+     * has spent a gigabyte of RGBA finding out.
+     */
+    function declaredTexturePixels(json, binary) {
+      let total = 0;
+      const views = json?.bufferViews || [];
+      for (const image of json?.images || []) {
+        if (image.bufferView === undefined || !binary?.length) continue;
+        const view = views[image.bufferView];
+        if (!view) continue;
+        const start = view.byteOffset || 0;
+        const size = imageSize(binary.subarray(start, start + view.byteLength));
+        if (size && size.width > 0 && size.height > 0) total += size.width * size.height;
+      }
+      return total;
+    }
+
+    /** The size a PNG or a JPEG in the model's binary chunk declares, or null. */
+    function imageSize(bytes) {
+      if (!bytes || bytes.length < 24) return null;
+      if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        return { width: view.getUint32(16), height: view.getUint32(20), mime: 'image/png' };
+      }
+      if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+      for (let at = 2; at + 9 < bytes.length;) {
+        if (bytes[at] !== 0xff) { at++; continue; }
+        const marker = bytes[at + 1];
+        const length = (bytes[at + 2] << 8) | bytes[at + 3];
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+          return { width: (bytes[at + 7] << 8) | bytes[at + 8], height: (bytes[at + 5] << 8) | bytes[at + 6], mime: 'image/jpeg' };
+        }
+        if (length < 2) return null;
+        at += 2 + length;
+      }
+      return null;
+    }
+
+    /**
+     * Shrinks a model's pictures before the loader decodes them.
+     *
+     * A scanned scene can declare hundreds of millions of pixels of texture — the village model in
+     * this workspace declares 314 million, which is 1.25 GB of RGBA decoded at full size — and the
+     * budget used to be applied *after* that: every picture was decoded whole, then redrawn smaller.
+     * `createImageBitmap` decodes straight to the size asked for, so the bytes the level cannot
+     * afford are never materialised. Only the pictures are replaced; the geometry stays in the
+     * model's own binary, which the loader still reads.
+     *
+     * Answers the JSON to parse (with `uri`s) plus the URLs to revoke, or null when the model needs
+     * no shrinking or holds an image this cannot read.
+     */
+    async function shrinkModelImages(json, binary, scale) {
+      if (!Array.isArray(json.images) || !json.images.length || !binary?.length) return null;
+      if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') return null;
+      const sources = [];
+      for (const image of json.images) {
+        if (image.bufferView === undefined) return null;
+        const view = json.bufferViews?.[image.bufferView];
+        if (!view) return null;
+        const start = view.byteOffset || 0;
+        const data = binary.subarray(start, start + view.byteLength);
+        const size = imageSize(data);
+        if (!size) return null;
+        const fit = fittedTextureSize(Math.round(size.width * scale), Math.round(size.height * scale));
+        if (!fit) return null;
+        sources.push({ ...image, data, size, fit });
+      }
+      const urls = [], images = new Array(sources.length);
+      const shrinkOne = async (source, index) => {
+        const bitmap = await createImageBitmap(new Blob([source.data], { type: source.size.mime }),
+          { resizeWidth: source.fit.width, resizeHeight: source.fit.height, resizeQuality: 'high' });
+        const surface = document.createElement('canvas');
+        surface.width = source.fit.width; surface.height = source.fit.height;
+        surface.getContext('2d').drawImage(bitmap, 0, 0);
+        bitmap.close?.();
+        const blob = await new Promise(resolve => surface.toBlob(resolve, 'image/webp', 0.92));
+        if (!blob) throw new Error('A model texture could not be re-encoded smaller');
+        const url = URL.createObjectURL(blob);
+        urls.push(url);
+        images[index] = { name: source.name, mimeType: 'image/webp', uri: url };
+      };
+      // A few at a time: a scanned scene has hundreds of pictures, and encoding them one after
+      // another is the difference between a second and ten.
+      for (let at = 0; at < sources.length; at += 6) {
+        await Promise.all(sources.slice(at, at + 6).map((source, offset) => shrinkOne(source, at + offset)));
+      }
+      return { json: { ...json, images }, urls };
+    }
+
     const modelAssets = new Map();
     // Model-space bounds per asset, used by the editor to box an object exactly
     // without waiting for a frame to place its instance.
@@ -1235,7 +1328,29 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       } else {
         const bytes = decodeDataURI(asset.src), { json, binary } = readModel(bytes, asset.format);
         validateModelDocument(json, binary?.length);
-        loaded = await modelLoader.parseAsync(asset.format === 'glb' ? bytes.buffer : new TextDecoder().decode(bytes), '');
+        // The budget, decided from the sizes the model declares rather than from what the loader
+        // has already decoded: four times over it is cheaper to decode the pictures small.
+        const room = Math.max(1, MODEL_TEXTURE_LIMITS.maxPixels - modelTextureAccounting.pixels);
+        const declared = declaredTexturePixels(json, binary);
+        const earlyScale = fitScaleForBudget(declared, room);
+        const source = asset.format === 'glb' ? bytes.buffer : new TextDecoder().decode(bytes);
+        // Only when the model is several times over the budget is re-encoding every picture worth
+        // it: a model a little over is better served by the cheaper fitting pass below.
+        if (earlyScale < 0.6) {
+          const shrunk = await shrinkModelImages(json, binary || new Uint8Array(), earlyScale);
+          if (shrunk) {
+            // The geometry still comes from the model's own binary; only the pictures changed.
+            const binaryUrl = URL.createObjectURL(new Blob([binary]));
+            try {
+              loaded = await modelLoader.parseAsync(JSON.stringify({ ...shrunk.json,
+                buffers: [{ byteLength: binary.length, uri: binaryUrl }] }), '');
+            } finally {
+              URL.revokeObjectURL(binaryUrl);
+              for (const url of shrunk.urls) URL.revokeObjectURL(url);
+            }
+          }
+        }
+        if (!loaded) loaded = await modelLoader.parseAsync(source, '');
         if (!loaded.scene) throw new Error(`Model ${asset.name} has no default scene`);
         if (resourceErrors.size) throw new Error(`Model ${asset.name} has ${resourceErrors.size} unreadable resources; check its exported textures/buffers`);
         entry = { scene: loaded.scene, users: 1, owned: modelResources(loaded.scene) };
