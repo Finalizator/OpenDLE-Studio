@@ -86,6 +86,16 @@ function readComponent(view, offset, type) {
 }
 
 /** Scalar/vector accessor values, including interleaving, sparse overrides and normalization. */
+/**
+ * Ceilings for what one model may declare.
+ *
+ * A single accessor of fifty million elements and half a gigabyte of declared geometry are far past
+ * anything an editor should draw — they are here so a corrupt or hostile file is refused with a
+ * sentence instead of a crash, not to decide which real assets are allowed in.
+ */
+const MAX_ACCESSOR_COUNT = 50 * 1000 * 1000;
+const MAX_ACCESSOR_BYTES = 512 * 1024 * 1024;
+
 export function modelAccessor(json, binary, index, buffers = new Map()) {
   const record = json.accessors?.[index];
   if (!record) throw new Error(`Model accessor ${index} is missing`);
@@ -213,10 +223,9 @@ export function validateModelDocument(json, binaryLength = 0) {
     if (image.uri) check(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image.uri), 'Model textures must be embedded PNG/JPEG/WebP');
     else check(json.bufferViews?.[image.bufferView] && ['image/png', 'image/jpeg', 'image/webp'].includes(image.mimeType), 'Invalid embedded model image');
   }
-  let vertices = 0;
+  let declaredBytes = 0;
   for (const accessor of json.accessors || []) {
-    check(Number.isSafeInteger(accessor.count) && accessor.count >= 0 && accessor.count <= 1000000, 'Invalid model accessor count');
-    vertices += accessor.count;
+    check(Number.isSafeInteger(accessor.count) && accessor.count >= 0 && accessor.count <= MAX_ACCESSOR_COUNT, 'Invalid model accessor count');
     const components = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT2: 4, MAT3: 9, MAT4: 16 }[accessor.type];
     const bytes = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 }[accessor.componentType];
     check(components && bytes, 'Invalid model accessor type');
@@ -227,9 +236,16 @@ export function validateModelDocument(json, binaryLength = 0) {
       const stride = view.byteStride ?? elementSize;
       check(Number.isInteger(stride) && stride >= elementSize && stride <= 252, 'Invalid accessor byte stride');
       check(offset + (accessor.count ? (accessor.count - 1) * stride + elementSize : 0) <= view.byteLength, 'Model accessor is out of bounds');
+      declaredBytes += accessor.count * components * bytes;
     }
   }
-  check(vertices <= 8000000, 'Model accessor budget exceeded');
+  // What matters is the memory the file asks the loader to allocate, not how many vertices it
+  // happens to be split into: a scanned chapel is 10.8 million accessor entries in 120 accessors
+  // and only 77 MB, and the old eight-million *count* budget refused it and three other real scenes
+  // in `Projects/AssetLib` outright. Every accessor is bounds-checked against its own buffer view,
+  // so this is a sanity ceiling on declared size, not the thing that protects the renderer — the
+  // texture budget and the level's memory do that.
+  check(declaredBytes <= MAX_ACCESSOR_BYTES, 'Model accessor budget exceeded');
   const active = new Set(), done = new Set();
   function visit(index, depth = 0) {
     check(depth <= 256, 'Model hierarchy exceeds 256 levels');

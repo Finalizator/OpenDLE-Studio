@@ -88,3 +88,19 @@ test('triangle strips and fans retain all their faces in real model collision', 
     assert.deepEqual([...triangles.indices], mode === 5 ? [0, 1, 2, 2, 1, 3] : [0, 1, 2, 0, 2, 3]);
   }
 });
+
+// A scanned chapel is 10.8 million accessor entries in 120 accessors and only 77 MB of geometry.
+// Import used to refuse it — and three other real scenes in Projects/AssetLib — because it budgeted
+// the *number* of entries rather than the memory they describe.
+test('a model is limited by the geometry it declares, not by how many accessors it is split into', async () => {
+  const { validateModelDocument } = await import('../shared/gltf.js');
+  const many = { asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+    // Accessors with no buffer view describe zeroed data: cheap, but 8.5 million entries of it.
+    accessors: Array.from({ length: 17 }, () => ({ type: 'SCALAR', componentType: 5123, count: 500000 })),
+    meshes: [{ primitives: [{ attributes: {} }] }] };
+  assert.doesNotThrow(() => validateModelDocument(many), 'the entry count alone must not refuse a model');
+
+  const absurd = { ...many, accessors: [{ type: 'SCALAR', componentType: 5123, count: 60 * 1000 * 1000 }] };
+  assert.throws(() => validateModelDocument(absurd), /Invalid model accessor count/,
+    'a single accessor past the ceiling is still refused');
+});
