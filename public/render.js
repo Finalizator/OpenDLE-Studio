@@ -35,6 +35,7 @@ import { restoreCulling, restoreVisibility, revealForWarmup, uncullDrawables } f
 import { skyView } from '/shared/sky-view.js';
 import { decodeSkyImage, skyImageFormat } from './sky-textures.js';
 import { virtualMeshProjectKey } from '/shared/virtual-mesh.js';
+import { canvasSource, fitModelTextures } from '/shared/model-texture-fit.js';
 import { encodeVmesh2 } from '/shared/virtual-mesh.js';
 import { createSkyMaterial, panoramaSkyNode } from './sky-material.js';
 import { normalizeSkybox, coverageWindow, skyboxSignature, SKY_LAYER_DRAW_LIMIT, animationFrameAt, activeSkybox, SKY_FACES } from '/shared/skybox.js';
@@ -534,7 +535,7 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
     // then looked like a glow and were blended with the depth test off, which erased the
     // ridges behind them.
     const sourceWidth = image.naturalWidth || image.width || 0, sourceHeight = image.naturalHeight || image.height || 0;
-    if (!sourceWidth || !sourceHeight) return 'opaque';
+    if (!sourceWidth || !sourceHeight || !canvasSource(image)) return 'opaque';
     const scale = Math.min(1, 256 / Math.max(sourceWidth, sourceHeight));
     const width = Math.max(1, Math.round(sourceWidth * scale)), height = Math.max(1, Math.round(sourceHeight * scale));
     const surface = document.createElement('canvas');
@@ -1148,46 +1149,6 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
     });
     const modelLoader = new GLTFLoader(manager);
     registerSpecularGlossinessExtension(modelLoader, THREE);
-    /**
-     * Draws a model texture that is larger than the per-image limit at that limit instead of
-     * refusing the model. A Blockbench export cannot always be re-exported smaller, and the drawing
-     * code is happy with the fitted image.
-     */
-    /**
-     * Draws a model's textures at a size the level can hold.
-     *
-     * `scale` is the share of the original width to keep: 1 keeps every picture as exported, and a
-     * smaller one is what the level's pixel budget allows. The per-image limit applies on top, so a
-     * 8192 texture is drawn at 4096 even when the budget is wide open.
-     */
-    function fitModelTextures(root, { scale = 1 } = {}) {
-      const images = new Map();
-      root.traverse(node => {
-        const list = node.material ? (Array.isArray(node.material) ? node.material : [node.material]) : [];
-        for (const material of list) {
-          for (const value of Object.values(material || {})) {
-            if (value?.isTexture && value.image) images.set(value.image, value);
-          }
-        }
-      });
-      for (const [image, texture] of images) {
-        const fit = fittedTextureSize(Math.round(image.width * scale), Math.round(image.height * scale));
-        if (!fit || fit.width === image.width && fit.height === image.height || typeof document === 'undefined') continue;
-        const canvas = document.createElement('canvas');
-        canvas.width = fit.width; canvas.height = fit.height;
-        const context = canvas.getContext('2d');
-        if (!context) continue;
-        context.imageSmoothingQuality = 'high';
-        context.drawImage(image, 0, 0, fit.width, fit.height);
-        texture.image = canvas;
-        texture.needsUpdate = true;
-        // `dataset` on a canvas is a read-only view of its data attributes; assigning it threw, and
-        // the throw took the whole 3D preview with it the first time a model actually had to be
-        // fitted — which is every model over the level's texture budget.
-        canvas.dataset.fittedFrom = `${image.width}x${image.height}`;
-      }
-      return root;
-    }
     const modelAssets = new Map();
     // Model-space bounds per asset, used by the editor to box an object exactly
     // without waiting for a frame to place its instance.
@@ -4238,7 +4199,7 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
               const image = map.image;
               const width = image?.naturalWidth || image?.videoWidth || image?.width;
               const height = image?.naturalHeight || image?.videoHeight || image?.height;
-              if (!width || !height) continue;
+              if (!width || !height || !canvasSource(image)) continue;
               const imageCanvas = document.createElement('canvas');
               imageCanvas.width = width;
               imageCanvas.height = height;
