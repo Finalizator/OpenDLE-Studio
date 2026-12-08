@@ -4127,7 +4127,7 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         }
       } else if (hasPostTargetFrame) {
         const sourceTexture = virtualMeshDrawing ? virtualMeshCompositeTarget.texture : postTarget.texture;
-        postCopyQuad.material.colorNode = toDisplaySpace(texture(sourceTexture, screenUV));
+        postCopyQuad.material.colorNode = texture(sourceTexture, screenUV);
         postCopyQuad.material.needsUpdate = true;
         renderer.render(postCopyScene, postCamera);
       }
