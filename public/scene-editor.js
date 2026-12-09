@@ -37,6 +37,26 @@ const SELECT_COLOR = '#ffd34d', DROP_COLOR = '#7fe6ff';
  * and dragging a corner means selecting the brush first. The cap keeps the second case finite.
  */
 const VERTEX_HANDLE_BRUSHES = 64;
+
+/** The player start's placeholder figure: a person drawn once on a small canvas, outlined so it reads on any floor. */
+function playerIconTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 88; canvas.height = 120;
+  const g = canvas.getContext('2d');
+  const figure = () => {
+    g.beginPath();
+    g.arc(44, 20, 14, 0, Math.PI * 2);
+    g.moveTo(22, 40); g.lineTo(66, 40); g.lineTo(76, 78); g.lineTo(64, 80); g.lineTo(58, 58);
+    g.lineTo(58, 114); g.lineTo(47, 114); g.lineTo(44, 82); g.lineTo(41, 114); g.lineTo(30, 114);
+    g.lineTo(30, 58); g.lineTo(24, 80); g.lineTo(12, 78); g.closePath();
+  };
+  g.lineJoin = 'round';
+  figure(); g.lineWidth = 8; g.strokeStyle = 'rgba(20, 16, 4, .9)'; g.stroke();
+  figure(); g.fillStyle = '#ffd34d'; g.fill();
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
 /** How long a gizmo arm should be on screen, as a share of the viewport's shorter side. */
 const GIZMO_ARM_FRACTION = .15;
 
@@ -381,6 +401,15 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
   playerMarker.renderOrder = 208;
   playerMarker.visible = false;
   helperGroup.add(playerMarker);
+  // Godot draws an icon for a node that has no artwork of its own; the player start is that node
+  // here. A figure standing on the start, facing the camera at a constant size and drawn over the
+  // level, is what can be clicked when the start's sprite is missing, tiny or inside a model.
+  const playerIcon = new THREE.Mesh(own(new THREE.PlaneGeometry(22, 30).translate(0, 15, 0)),
+    own(new THREE.MeshBasicMaterial({ map: own(playerIconTexture()), transparent: true, depthTest: false, depthWrite: false })));
+  playerIcon.renderOrder = 209;
+  playerIcon.visible = false;
+  playerIcon.frustumCulled = false;
+  helperGroup.add(playerIcon);
 
   // A model that declared its facing gets the same arrow, in its own colour: the arrow is the
   // direction the nose follows, so an author can see whether the body lines up with it — which is
@@ -1052,6 +1081,11 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     const sector = sectorById.get(id);
     return sector ? camera.position.y < sector.ceilingHeight - 2 : true;
   }
+  /** The player start's icon under the pointer: it is drawn over everything, so it is picked first. */
+  function iconHit() {
+    if (!playerIcon.visible || !visibleThrough(playerIcon)) return null;
+    return ray.intersectObject(playerIcon, false)[0] || null;
+  }
   function worldHit() {
     for (const hit of ray.intersectObjects(pickables, true)) if (visibleThrough(hit.object) && selectionOf(hit)) return hit;
     return null;
@@ -1066,7 +1100,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
   function surfaceBelow(ignoreIds) {
     for (const hit of ray.intersectObjects(pickables, true)) {
       if (!visibleThrough(hit.object)) continue;
-      const selection = selectionOf(hit.object);
+      const selection = selectionOf(hit);
       if (!selection) continue;
       const id = selection.id ?? parentSelection(hit.object)?.id;
       if (ignoreIds.has(id)) continue;
@@ -1440,13 +1474,18 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
    */
   function updatePlayerMarker(rect, frustum) {
     const player = entityById.size ? project.map.entities.find(entity => entity.type === 'player') : null;
-    if (!player) { playerMarker.visible = false; canvas.dataset.playerHeading = ''; return; }
+    if (!player) { playerMarker.visible = false; playerIcon.visible = false; canvas.dataset.playerHeading = ''; return; }
     const pose = playerStartPose(player, sectorAt(sectors, player.x, player.y)?.floorHeight ?? 0);
     playerMarker.position.set(pose.x, pose.y, pose.z);
     playerMarker.rotation.y = pose.yaw;
     playerMarker.visible = frustum.containsPoint(playerMarker.position);
     // Constant size on screen, the way a waypoint's cube is: a start across a big room still reads.
     playerMarker.scale.setScalar(Math.max(.8, 1.9 * camera.position.distanceTo(playerMarker.position) / rect.height));
+    playerIcon.position.copy(playerMarker.position);
+    playerIcon.quaternion.copy(camera.quaternion);
+    playerIcon.scale.copy(playerMarker.scale);
+    playerIcon.visible = playerMarker.visible;
+    playerIcon.userData.selection = { kind: 'entity', id: player.id };
     canvas.dataset.playerHeading = String(Math.round(Number(player.angle) || 0));
     canvas.dataset.playerAt = `${player.x},${player.y}`;
   }
@@ -1936,14 +1975,24 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     if (!side) return null;
     return wallTarget(selection.id, side, wallPartAt(sectorById, wall, side, point.y) || 'middle');
   }
-  function floorPointAt(point) {
+  function floorPointAt(point, hit = null) {
     const x = snapValue(point.x, callbacks.grid()), y = snapValue(point.z, callbacks.grid());
-    // A sector's floor, or — on a level made of brushes — the surface the ray actually hit. Without
-    // that second answer every object placed in an imported Quake map landed at height zero, which
-    // in a level whose floors are at -1600 is nowhere near the map.
+    // What the ray hit when it is something to stand on — the roof of a car, a crate, a brush —
+    // otherwise the sector's floor. Without the hit every object dropped on a model sank into it,
+    // and in an imported Quake map (no sectors) everything landed at height zero, nowhere near
+    // floors at -1600.
+    if (hit && standsOn(hit)) return { x, y, floor: Math.round(hit.point.y) };
     const floor = sectorAt(sectors, x, y)?.floorHeight
       ?? (Number.isFinite(point.y) ? Math.round(point.y) : 0);
     return { x, y, floor };
+  }
+  /** A hit on something that faces up and is not a sector floor or a wall: a surface to put an object on. */
+  function standsOn(hit) {
+    const selection = selectionOf(hit);
+    if (!selection || selection.kind === 'sector' || selection.kind === 'wall') return false;
+    if (!hit.face) return false;
+    const up = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+    return up.y > .5;
   }
   // Dropping on empty sky still has to land somewhere: use where the view ray meets
   // the floor of the sector the camera is in, or a short step ahead when looking up.
@@ -1960,7 +2009,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
   function pointUnderPointer() {
     if (!lastPointer) return null;
     const pick = pickAt(lastPointer);
-    if (pick) return floorPointAt(pick.point);
+    if (pick) return floorPointAt(pick.point, pick.hit);
     return floorPointAt({ ...emptyDropPoint() });
   }
 
@@ -2043,7 +2092,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       const scene = (project.scenes || []).find(item => item.id === external.sceneId);
       if (!scene) return { error: 'That scene is no longer part of this project' };
       if (sceneIsEmpty(scene)) return { error: `Scene ${scene.name} has no objects` };
-      const point = floorPointAt(pick?.point || emptyDropPoint());
+      const point = floorPointAt(pick?.point || emptyDropPoint(), pick?.hit);
       let placed;
       return { label: `Place ${scene.name} at ${point.x}, ${point.y}`,
         highlight: selection, point: pick?.point || new THREE.Vector3(point.x, point.floor, point.y),
@@ -2053,7 +2102,9 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     if (external.assetId) {
       const asset = (project.assets || []).find(item => item.id === external.assetId);
       if (!asset) return { error: 'That asset is no longer part of this project' };
-      if (selection?.kind === 'entity') {
+      const placesOnTop = asset.kind === 'model' && selection?.kind === 'entity'
+        && (sceneInstanceOf(project, selection.id) || entityById.get(selection.id)?.modelAsset);
+      if (selection?.kind === 'entity' && !placesOnTop) {
         if (sceneInstanceOf(project, selection.id)) return { error: 'Edit scene artwork in the scene editor, not on an individual layout part' };
         const entity = entityById.get(selection.id);
         if (!entity) return { error: 'That object no longer exists' };
@@ -2074,7 +2125,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       // Dropping a model anywhere else places a new decoration that already carries it.
       if (asset.kind === 'model') {
         try { requireModelAsset(project, asset.id); } catch (error) { return { error: error.message }; }
-        const point = floorPointAt(pick?.point || emptyDropPoint());
+        const point = floorPointAt(pick?.point || emptyDropPoint(), pick?.hit);
         const entityId = newId('entity');
         return { label: `Place ${asset.name} at ${point.x}, ${point.y}`, highlight: selection,
           point: pick?.point || new THREE.Vector3(point.x, point.floor, point.y),
@@ -2096,9 +2147,12 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       if (!pick) return { error: 'Drop objects on a wall, floor, ceiling or another object' };
       const entity = entityById.get(external.entityId);
       if (!entity) return { error: 'That object no longer exists' };
-      const point = floorPointAt(pick.point);
-      return { label: `Move ${entity.name} to floor ${point.floor} at ${point.x}, ${point.y}`, highlight: selection, point: pick.point,
-        apply: next => moveEntityToFloor(next, entity.id, point.x, point.y) };
+      if (selection?.kind === 'entity' && (selection.id === entity.id || selection.group?.includes(entity.id))) {
+        return { error: `${entity.name} cannot be placed on itself` };
+      }
+      const point = floorPointAt(pick.point, pick.hit);
+      return { label: `Move ${entity.name} to height ${point.floor} at ${point.x}, ${point.y}`, highlight: selection, point: pick.point,
+        apply: next => moveEntityToFloor(next, entity.id, point.x, point.y, point.floor) };
     }
     return { error: 'Nothing to drop' };
   }
@@ -2248,7 +2302,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     const arrowed = arrowFace !== undefined && selected?.kind?.startsWith('brush')
       ? { kind: 'brushFace', id: selected.id, face: arrowFace, point: arrowHit.point } : null;
     const edgeHit = !arrowed ? brushEdgeHit(event) : null;
-    const hit = arrowed || edgeHit || hits(pathGroup)[0] || hits(vertexGroup)[0] || worldHit();
+    const hit = arrowed || edgeHit || hits(pathGroup)[0] || hits(vertexGroup)[0] || iconHit() || worldHit();
     let selection = arrowed ? { ...arrowed } : edgeHit ? edgeHit.selection : hit ? { ...selectionOf(hit) } : null;
     if (selection?.kind === 'wall' && hit?.point) {
       const wall = wallById.get(selection.id);
@@ -2397,7 +2451,10 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       if (entity) {
         action = { kind: 'surfaceDrag', selection: { ...live },
           ids: new Set([live.id, ...(live.group || [])]), x: event.clientX, y: event.clientY,
-          baseline: project, base: { x: entity.x, y: entity.y }, baseHeight: baseHeightOf(entity), moved: false };
+          baseline: project, base: { x: entity.x, y: entity.y }, baseHeight: baseHeightOf(entity), moved: false,
+          // A model's pivot can sit anywhere in it; what lands on the surface is its base.
+          footing: !live.group?.length && entity.modelAsset
+            ? modelPivotOffset(entity, modelBoundsForAsset(entity.modelAsset), 'base') : null };
         canvas.dataset.transform = 'surface';
         return;
       }
@@ -2548,10 +2605,14 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       if (!hit?.point) return;
       const grid = moveGrid(event);
       const x = snapValue(hit.point.x, grid), y = snapValue(hit.point.z, grid);
-      const height = grid ? snapValue(hit.point.y, grid) : hit.point.y;
-      showReadout(`${x}, ${y}`);
+      // The height is the surface itself: snapping it would sink the object into a car roof or
+      // lift it off a slope.
+      const height = hit.point.y;
+      const footing = action.footing || { x: 0, y: 0, z: 0 };
+      showReadout(`${x}, ${y}, ${Math.round(height)}`);
+      canvas.dataset.surfaceHit = `${Math.round(hit.point.x)},${Math.round(hit.point.z)},${Math.round(height)}`;
       liveDrag(action.selection, action.baseline, 'move',
-        { x: x - action.base.x, y: y - action.base.y, z: height - action.baseHeight },
+        { x: x - footing.x - action.base.x, y: y - footing.y - action.base.y, z: height - footing.z - action.baseHeight },
         `3D move ${Math.round(x)}, ${Math.round(y)}`, 0);
       return;
     }
@@ -2630,7 +2691,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       if (!completed.moved) {
         callbacks.clearTool?.();
         cast(event);
-        const contextHit = worldHit();
+        const contextHit = iconHit() || worldHit();
         callbacks.menu?.(event, contextHit ? selectionOf(contextHit) : null);
       }
       return;
@@ -2727,7 +2788,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
   });
   listen(canvas, 'keyup', event => keys.delete(event.code));
   listen(canvas, 'wheel', event => { event.preventDefault(); speed = THREE.MathUtils.clamp(speed * Math.exp(-event.deltaY * .001), 16, 8192); }, { passive: false });
-  listen(canvas, 'dblclick', event => { cast(event); const hit = worldHit(); const target = hit && selectionOf(hit); if (target?.kind === 'entity') callbacks.script(target.id); });
+  listen(canvas, 'dblclick', event => { cast(event); const hit = iconHit() || worldHit(); const target = hit && selectionOf(hit); if (target?.kind === 'entity') callbacks.script(target.id); });
 
   // Ceilings are part of the merged world now, so they are cut away in the shader at the
   // camera's height instead of being hidden one mesh at a time. The count is reported
@@ -2829,6 +2890,22 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
         waterMeshes: waterMeshes.length, waterSpread: Math.round(waterSpread * 100) / 100,
         position: camera.position.toArray().map(value => Math.round(value)),
         far: Math.round(camera.far) };
+    },
+    /** Every model material the view draws, with what decides whether and how it shows. */
+    modelMaterials() {
+      const seen = new Map();
+      scene.traverse(node => {
+        if (!node.isMesh || !parentSelection(node)) return;
+        for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
+          if (!material || seen.has(material)) continue;
+          const map = material.map?.image;
+          seen.set(material, { name: material.name, type: material.type, visible: material.visible && node.visible,
+            transparent: material.transparent, opacity: material.opacity, depthWrite: material.depthWrite,
+            alphaTest: material.alphaTest, alphaHash: Boolean(material.alphaHash), side: material.side,
+            transmission: material.transmission ?? null, map: map ? [map.width, map.height] : null });
+        }
+      });
+      return [...seen.values()];
     },
     frame(dt) {
       canvas.dataset.frameRan = String(Number(canvas.dataset.frameRan || 0) + 1);
@@ -2942,8 +3019,9 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
      * Put the camera a fixed distance from a point, looking at it. Used by automation so a view
      * is reproducible; it is also the natural action behind "frame this object".
      */
-    focus(target, { distance = 384, angle } = {}) {
+    focus(target, { distance = 384, angle, pitch: tilt } = {}) {
       if (Number.isFinite(angle)) yaw = angle;
+      if (Number.isFinite(tilt)) pitch = THREE.MathUtils.clamp(tilt, -1.48, 1.48);
       const focusPoint = new THREE.Vector3(target.x, target.z, target.y);
       const forward = direction(new THREE.Vector3());
       camera.position.copy(focusPoint).addScaledVector(forward, -distance);

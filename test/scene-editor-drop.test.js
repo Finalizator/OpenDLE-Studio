@@ -126,6 +126,14 @@ test('floor drops and facing markers respect an objects authored world height', 
   assert.equal(entity.z, undefined, 'floor placement clears the previous absolute anchor');
 });
 
+test('an object dropped on top of another lands at the height of the surface it hit', () => {
+  const project = createProject(), entity = project.map.entities[1];
+  const floor = sectorAt(sectorGeometry(project), 128, -64)?.floorHeight || 0;
+  assert.match(moveEntityToFloor(project, entity.id, 128, -64, floor + 40), /at height/);
+  assert.equal(entityOrigin(entity, floor)[1], floor + 40);
+  assert.equal(entity.elevation, 40);
+});
+
 test('dropping a model on the scene creates a decoration that already carries it', () => {
   const project = withAssets(createProject());
   assert.match(addEntityWithModel(project, { x: 128, y: -64, assetId: 'model' }), /Crate placed as a decoration at 128, -64/);
@@ -388,6 +396,7 @@ test('a model arrow cloned from a west-facing player still matches the 2D headin
       entityById: new Map(project.map.entities.map(entity => [entity.id, entity])),
       selected: { kind: 'entity', id: model.id }, canvas: { dataset: {} },
       camera: new THREE.PerspectiveCamera(), facingArrowPose, hasModelFacing, playerStartPose,
+      playerIconTexture: () => new THREE.Texture(),
       own: resource => { resources.add(resource); return resource; },
     };
     const markers = runInNewContext(`${markerSource}\n${updateSource}

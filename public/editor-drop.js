@@ -120,23 +120,30 @@ export function applyEntityModel(project, entityId, assetId) {
   return `Model ${asset.name} set on ${entity.name}`;
 }
 
-export function moveEntityToFloor(project, entityId, x, y) {
+/**
+ * Moves an object onto a floor point. `height` is the surface it lands on (the top of a model, a
+ * brush); without it the object stands on the sector's floor.
+ */
+export function moveEntityToFloor(project, entityId, x, y, height) {
+  const sectors = sectorGeometry(project);
+  const floorAt = (px, py) => sectorAt(sectors, px, py)?.floorHeight || 0;
+  const target = Number.isFinite(height) ? height : floorAt(x, y);
+  const where = target === floorAt(x, y) ? `the floor at ${x}, ${y}` : `${x}, ${y} at height ${Math.round(target)}`;
   const instance = sceneInstanceOf(project, entityId);
   if (instance) {
     const root = project.map.entities.find(entity => entity.id === instance.rootId);
-    const sectors = sectorGeometry(project);
-    const height = entityOrigin(root, sectorAt(sectors, root.x, root.y)?.floorHeight || 0)[1];
+    const rootHeight = entityOrigin(root, floorAt(root.x, root.y))[1];
     transformSelection(project, layoutSelection(project, { kind: 'entity', id: entityId }), 'move',
-      { x: x - root.x, y: y - root.y, z: (sectorAt(sectors, x, y)?.floorHeight || 0) - height }, 1);
-    return `${instance.name} moved to the floor at ${x}, ${y}`;
+      { x: x - root.x, y: y - root.y, z: target - rootHeight }, 1);
+    return `${instance.name} moved to ${where}`;
   }
   const entity = project.map.entities.find(candidate => candidate.id === entityId);
   if (!entity) throw new Error('That object no longer exists');
   entity.x = x;
   entity.y = y;
-  entity.elevation = 0;
+  entity.elevation = Math.round(target - floorAt(x, y));
   delete entity.z;
-  return `${entity.name} moved to the floor at ${x}, ${y}`;
+  return `${entity.name} moved to ${where}`;
 }
 
 function uniqueName(entities, base) {

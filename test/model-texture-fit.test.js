@@ -96,3 +96,15 @@ test('a picture is drawn through the canvas it is given', () => {
     assert.equal(texture.needsUpdate, true);
   } finally { delete globalThis.HTMLImageElement; }
 });
+
+test('a blended model material that is whole writes depth, and a truly see-through one keeps blending', async () => {
+  const { settleModelMaterials, BLEND_CUTOFF } = await import('../shared/model-materials.js');
+  const body = { transparent: true, depthWrite: false, opacity: 1, alphaTest: 0, transmission: 1 };
+  const glass = { transparent: true, depthWrite: false, opacity: .3, alphaTest: 0 };
+  const paint = { transparent: false, depthWrite: true, opacity: 1, alphaTest: 0 };
+  const nodes = [{ material: body }, { material: [glass, paint] }];
+  settleModelMaterials({ traverse: visit => nodes.forEach(visit) });
+  assert.deepEqual([body.depthWrite, body.alphaTest, body.transmission, body.transparent], [true, BLEND_CUTOFF, 0, true]);
+  assert.deepEqual([glass.depthWrite, glass.alphaTest], [false, 0]);
+  assert.equal(paint.needsUpdate, undefined);
+});

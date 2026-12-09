@@ -142,14 +142,16 @@ function buildPlaneHandles(axes) {
       const index = ['x', 'y', 'z'].indexOf(key);
       at[index] = axisByKey(key).direction[index] * GIZMO_LENGTH * PLANE_HANDLE;
     }
-    const colour = axisByKey(plane.first).color;
-    const square = new THREE.Mesh(new THREE.PlaneGeometry(PLANE_HANDLE_SIZE, PLANE_HANDLE_SIZE), axisMaterial(colour, .8));
+    // Godot colours a plane square by the axis it leaves out: the blue one slides on X and Y.
+    const colour = axisByKey(plane.normal).color;
+    const square = new THREE.Mesh(inPlane(new THREE.PlaneGeometry(PLANE_HANDLE_SIZE, PLANE_HANDLE_SIZE), plane.normal),
+      axisMaterial(colour, .8));
     square.position.set(...at);
     square.userData = { plane: plane.key, normal: plane.normal, part: 'plane', baseColor: colour };
     square.renderOrder = 201;
     meshes.push(square);
     // Fatter than it looks, so the square is as easy to grab as an arm.
-    const fat = new THREE.Mesh(new THREE.BoxGeometry(PLANE_HANDLE_SIZE * 1.9, PLANE_HANDLE_SIZE * 1.9, PLANE_HANDLE_SIZE),
+    const fat = new THREE.Mesh(inPlane(new THREE.BoxGeometry(PLANE_HANDLE_SIZE * 1.9, PLANE_HANDLE_SIZE * 1.9, PLANE_HANDLE_SIZE), plane.normal),
       new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, depthTest: false }));
     fat.position.set(...at);
     fat.userData = { plane: plane.key, normal: plane.normal, part: 'pick', pick: true };
@@ -157,6 +159,13 @@ function buildPlaneHandles(axes) {
     meshes.push(fat);
   }
   return meshes;
+}
+
+/** Lays an XY-built shape into the plane whose normal is `normalKey`, so the square sits between its two arrows. */
+function inPlane(geometry, normalKey) {
+  if (normalKey === 'y') geometry.rotateX(-Math.PI / 2);
+  else if (normalKey === 'x') geometry.rotateY(Math.PI / 2);
+  return geometry;
 }
 
 /** The invisible core and tip a pointer aims at: the whole arm, and its end. */

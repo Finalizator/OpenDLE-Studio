@@ -36,6 +36,7 @@ import { skyView } from '/shared/sky-view.js';
 import { decodeSkyImage, skyImageFormat } from './sky-textures.js';
 import { virtualMeshProjectKey } from '/shared/virtual-mesh.js';
 import { canvasSource, fitModelTextures } from '/shared/model-texture-fit.js';
+import { settleModelMaterials } from '/shared/model-materials.js';
 import { encodeVmesh2 } from '/shared/virtual-mesh.js';
 import { createSkyMaterial, panoramaSkyNode } from './sky-material.js';
 import { normalizeSkybox, coverageWindow, skyboxSignature, SKY_LAYER_DRAW_LIMIT, animationFrameAt, activeSkybox, SKY_FACES } from '/shared/skybox.js';
@@ -1278,27 +1279,6 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       return total;
     }
 
-    /**
-     * Turns off the transmission a model asked for, which this renderer does not draw.
-     *
-     * `KHR_materials_transmission` makes a material see-through in three.js by rendering the scene
-     * behind it into a transmission target. Nothing here provides one, so the material came out
-     * washed out and half transparent — a car whose paint looked "lost", a window that showed the
-     * sky through its own bodywork. A model that asks for it gets an opaque material instead, which
-     * is what its textures were authored to look like.
-     */
-    function opaqueTransmission(root) {
-      root?.traverse?.(node => {
-        const list = node.material ? (Array.isArray(node.material) ? node.material : [node.material]) : [];
-        for (const material of list) {
-          if (!material || !(material.transmission > 0)) continue;
-          material.transmission = 0;
-          material.needsUpdate = true;
-        }
-      });
-      return root;
-    }
-
     /** The size a PNG or a JPEG in the model's binary chunk declares, or null. */
     function imageSize(bytes) {
       if (!bytes || bytes.length < 24) return null;
@@ -1437,7 +1417,7 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         }
         if (!loaded) loaded = await modelLoader.parseAsync(source, '');
         if (!loaded.scene) throw new Error(`Model ${asset.name} has no default scene`);
-        opaqueTransmission(loaded.scene);
+        settleModelMaterials(loaded.scene);
         if (resourceErrors.size) throw new Error(`Model ${asset.name} has ${resourceErrors.size} unreadable resources; check its exported textures/buffers`);
         entry = { scene: loaded.scene, animations: loaded.animations || [], users: 1,
           owned: modelResources(loaded.scene), uploaded: new Set(), released: false };

@@ -17,6 +17,7 @@ import { clone as cloneModel } from '/vendor/three-addons/utils/SkeletonUtils.js
 import { ConvexGeometry } from '/vendor/three-addons/geometries/ConvexGeometry.js';
 import { readModel, validateModelDocument } from '/shared/gltf.js';
 import { modelPayload } from '/shared/model-payload.js';
+import { settleModelMaterials } from '/shared/model-materials.js';
 import { PANEL_DEFAULTS } from '/shared/panel.js';
 import { WEDGE_INDICES, wedgeCorners } from '/shared/ramp.js';
 import { compileGLSLEffect } from './shader-effects.js';
@@ -209,6 +210,7 @@ export async function createScene3dView(canvas, { loadModel = null } = {}) {
         validateModelDocument(json, binary?.length);
         const loaded = await loader.parseAsync(asset.format === 'glb' ? bytes.buffer : new TextDecoder().decode(bytes), '');
         if (!loaded.scene) throw new Error(`Model ${asset.name} has no default scene`);
+        settleModelMaterials(loaded.scene);
         return loaded;
       })();
       // A model that failed to parse must not poison the cache: the next edit retries it.

@@ -11091,6 +11091,7 @@ function installAutomation() {
     getViewState: () => ({ view: sceneMode, zoom: camera.zoom, sceneReady: Boolean(sceneEditor) }),
     /** What the 3D view is drawing: an empty scene and a lost camera look the same on screen. */
     getSceneStats: () => sceneEditor?.stats?.() || null,
+    getModelMaterials: () => sceneEditor?.modelMaterials?.() || null,
     /** Whether a playtest is running, and the same pixel read from *its* canvas rather than the editor's. */
     getPlayInfo: () => (previewRenderer
       ? { playing: true, lighting: previewRenderer.lightingReport?.() || null,
