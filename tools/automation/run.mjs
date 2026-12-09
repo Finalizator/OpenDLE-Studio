@@ -26,6 +26,7 @@ const scenarios = {
   'brush-vertices': () => import('./scenarios/brush-vertices.mjs'),
   'node-transform': () => import('./scenarios/node-transform.mjs'),
   'gizmo-planes': () => import('./scenarios/gizmo-planes.mjs'),
+  'collision-moves': () => import('./scenarios/collision-moves.mjs'),
   'scenes-collision': () => import('./scenarios/scenes-collision.mjs'),
   'model-pivot': () => import('./scenarios/model-pivot.mjs'),
   'sector-selection': () => import('./scenarios/sector-selection.mjs'),

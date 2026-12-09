@@ -1056,6 +1056,30 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     for (const hit of ray.intersectObjects(pickables, true)) if (visibleThrough(hit.object) && selectionOf(hit)) return hit;
     return null;
   }
+
+  /**
+   * The surface under the pointer, skipping whatever is being dragged.
+   *
+   * A drag that raycasts the level would otherwise find the object it is carrying — it sits under
+   * the pointer by definition — and the object would be placed on itself and never move.
+   */
+  function surfaceBelow(ignoreIds) {
+    for (const hit of ray.intersectObjects(pickables, true)) {
+      if (!visibleThrough(hit.object)) continue;
+      const selection = selectionOf(hit.object);
+      if (!selection) continue;
+      const id = selection.id ?? parentSelection(hit.object)?.id;
+      if (ignoreIds.has(id)) continue;
+      return hit;
+    }
+    return null;
+  }
+
+  /** The base height of an object in the scene's own axes, which is what a drop places. */
+  function baseHeightOf(entity) {
+    const floor = sectorAt(sectorGeometry(project), entity.x, entity.y)?.floorHeight || 0;
+    return entityOrigin(entity, floor)[1];
+  }
   function planePoint(height) {
     return ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -height), new THREE.Vector3());
   }
@@ -2365,6 +2389,19 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       return;
     }
     callbacks.select(selection, { additive: Boolean(event.ctrlKey || event.metaKey) });
+    // Pressing an object in Move mode carries it: a drag places it on the surface under the pointer,
+    // the way dropping one from the asset browser does. A press that never travels is a select.
+    if (mode === 'move' && selection?.kind === 'entity' && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      const live = callbacks.selection() || selection;
+      const entity = entityById.get(live.id);
+      if (entity) {
+        action = { kind: 'surfaceDrag', selection: { ...live },
+          ids: new Set([live.id, ...(live.group || [])]), x: event.clientX, y: event.clientY,
+          baseline: project, base: { x: entity.x, y: entity.y }, baseHeight: baseHeightOf(entity), moved: false };
+        canvas.dataset.transform = 'surface';
+        return;
+      }
+    }
     // A waypoint cube can be grabbed and dragged straight away, which is how a route is usually
     // reshaped: pick it up where it is and drop it where it belongs. The axis arrows that appear
     // on selection are for the moves this cannot express — height, and a single axis.
@@ -2501,6 +2538,21 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       action.formKey = key; action.formSize = size;
       liveDrag(action.selection, action.baseline, 'form', { sizes: { [key]: size }, offset },
         `3D form ${key} ${size}${symmetric ? ' (both sides)' : ''}`);
+      return;
+    }
+    if (action.kind === 'surfaceDrag') {
+      if (!action.moved && Math.hypot(event.clientX - action.x, event.clientY - action.y) < 3) return;
+      action.moved = true;
+      cast(event);
+      const hit = surfaceBelow(action.ids);
+      if (!hit?.point) return;
+      const grid = moveGrid(event);
+      const x = snapValue(hit.point.x, grid), y = snapValue(hit.point.z, grid);
+      const height = grid ? snapValue(hit.point.y, grid) : hit.point.y;
+      showReadout(`${x}, ${y}`);
+      liveDrag(action.selection, action.baseline, 'move',
+        { x: x - action.base.x, y: y - action.base.y, z: height - action.baseHeight },
+        `3D move ${Math.round(x)}, ${Math.round(y)}`, 0);
       return;
     }
     if (action.kind === 'planeMove') {
