@@ -37,6 +37,7 @@ import { decodeSkyImage, skyImageFormat } from './sky-textures.js';
 import { virtualMeshProjectKey } from '/shared/virtual-mesh.js';
 import { canvasSource, fitModelTextures } from '/shared/model-texture-fit.js';
 import { settleModelMaterials } from '/shared/model-materials.js';
+import { retryUnreadable } from '/shared/model-load-retry.js';
 import { encodeVmesh2 } from '/shared/virtual-mesh.js';
 import { createSkyMaterial, panoramaSkyNode } from './sky-material.js';
 import { normalizeSkybox, coverageWindow, skyboxSignature, SKY_LAYER_DRAW_LIMIT, animationFrameAt, activeSkybox, SKY_FACES } from '/shared/skybox.js';
@@ -1251,7 +1252,7 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
     }
     const manager = new THREE.LoadingManager();
     const resourceErrors = new Set();
-    manager.onError = url => resourceErrors.add(url);
+    manager.onError = url => { resourceErrors.add(url); (globalThis.__loadErrors ??= []).push(String(url).slice(0, 80)); };
     manager.setURLModifier(url => {
       if (!url.startsWith('data:') && !url.startsWith('blob:')) throw new Error('Model attempted to load a non-embedded resource');
       return url;
@@ -1399,26 +1400,42 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         const earlyScale = fitScaleForShare(declared,
           { remaining: modelTextureBudget - modelTextureAccounting.pixels, reserved });
         const source = asset.format === 'glb' ? bytes.buffer : new TextDecoder().decode(bytes);
-        // Only when the model is several times over the budget is re-encoding every picture worth
-        // it: a model a little over is better served by the cheaper fitting pass below.
-        if (earlyScale < 0.6) {
-          const shrunk = await shrinkModelImages(json, binary || new Uint8Array(), earlyScale);
-          if (shrunk) {
-            // The geometry still comes from the model's own binary; only the pictures changed.
-            const binaryUrl = URL.createObjectURL(new Blob([binary]));
-            try {
-              loaded = await modelLoader.parseAsync(JSON.stringify({ ...shrunk.json,
-                buffers: [{ byteLength: binary.length, uri: binaryUrl }] }), '');
-            } finally {
-              URL.revokeObjectURL(binaryUrl);
-              for (const url of shrunk.urls) URL.revokeObjectURL(url);
+        /**
+         * One parse of this model, with the pictures re-encoded smaller when the budget is far
+         * over. A retry runs the whole thing again so the browser gets fresh URLs to work with.
+         */
+        const parseOnce = async () => {
+          // Only when the model is several times over the budget is re-encoding every picture
+          // worth it: a model a little over is better served by the cheaper fitting pass below.
+          if (earlyScale < 0.6) {
+            const shrunk = await shrinkModelImages(json, binary || new Uint8Array(), earlyScale);
+            if (shrunk) {
+              // The geometry still comes from the model's own binary; only the pictures changed.
+              const binaryUrl = URL.createObjectURL(new Blob([binary]));
+              try {
+                return await modelLoader.parseAsync(JSON.stringify({ ...shrunk.json,
+                  buffers: [{ byteLength: binary.length, uri: binaryUrl }] }), '');
+              } finally {
+                URL.revokeObjectURL(binaryUrl);
+                for (const url of shrunk.urls) URL.revokeObjectURL(url);
+              }
             }
           }
-        }
-        if (!loaded) loaded = await modelLoader.parseAsync(source, '');
-        if (!loaded.scene) throw new Error(`Model ${asset.name} has no default scene`);
+          return modelLoader.parseAsync(source, '');
+        };
+        // A picture the browser refuses to decode — usually a transient under the memory a second
+        // preview brings — is worth one more try, and after that it is a warning: refusing the
+        // whole level over a few textures is what "Start level did nothing" looked like.
+        const attempt = await retryUnreadable(async () => {
+          resourceErrors.clear();
+          const value = await parseOnce();
+          return { value, unreadable: resourceErrors.size };
+        });
+        loaded = attempt.value;
+        if (!loaded?.scene) throw new Error(`Model ${asset.name} has no default scene`);
         settleModelMaterials(loaded.scene);
-        if (resourceErrors.size) throw new Error(`Model ${asset.name} has ${resourceErrors.size} unreadable resources; check its exported textures/buffers`);
+        if (attempt.unreadable) onMediaError(`Model ${asset.name}: ${attempt.unreadable} of its resources could not be read, `
+          + 'so those are drawn empty. The level still plays; re-export the model if it looks wrong.');
         entry = { scene: loaded.scene, animations: loaded.animations || [], users: 1,
           owned: modelResources(loaded.scene), uploaded: new Set(), released: false };
         sharedModels.set(key, entry);

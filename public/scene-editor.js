@@ -66,7 +66,10 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
   // The tweaks come in here: the models are decoded while this preview is created, which is long
   // before the caller applies any setting to it — so a texture budget set in Engine Settings has to
   // arrive with the call, not after it.
-  const view = await createPreview(canvas, project, state, { editor: true, engineSettings: callbacks.engineSettings?.() });
+  // What the loader could not read is kept for the probe: the note is dropped rather than shown,
+  // because a model short of a few pictures is still drawn and the view must not be interrupted.
+  const view = await createPreview(canvas, project, state, { editor: true, engineSettings: callbacks.engineSettings?.(),
+    onMediaError: message => { canvas.dataset.mediaError = message; } });
   const { scene, camera } = view;
   let sectors = sectorGeometry(project);
   let sectorById = new Map(sectors.map(sector => [sector.id, sector]));
@@ -2669,6 +2672,9 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       liveDrag(action.selection, action.baseline, 'rotate', delta, `3D rotate ${label}`);
       return;
     }
+    // The last branch is Scale and nothing else: a transform whose mode this code does not know
+    // must do nothing, not resize whatever is selected.
+    if (action.mode !== 'scale') return;
     const factor = scaleFactorFromDrag({ amount: dragAlong(event, action.drag), reference: action.reference });
     liveDrag(action.selection, action.baseline, 'scale', { scale: factor, pivotOffset: action.pivotOffset },
       hasVolume ? `3D volume ${Math.round(factor * 100)}%` : `3D scale ${Math.round(factor * 100)}%`);
@@ -2886,7 +2892,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       // and waiting for one is not something a caller of stats() should have to know about.
       const probe = (x, y) => view.probePixel?.(x, y, state);
       return { objects, triangles, brushMeshes, brushTriangles, handles: brushHandleGroup.children.length,
-        lighting, probe,
+        mediaError: canvas.dataset.mediaError || null, lighting, probe,
         waterMeshes: waterMeshes.length, waterSpread: Math.round(waterSpread * 100) / 100,
         position: camera.position.toArray().map(value => Math.round(value)),
         far: Math.round(camera.far) };

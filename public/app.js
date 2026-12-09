@@ -923,7 +923,20 @@ function syncTransformModes() {
   if (wanted && mode.value !== wanted) mode.value = wanted;
   if (wanted) { sceneEditor?.mode(wanted); }
 }
-$('transform-mode').addEventListener('change', () => sceneEditor?.mode($('transform-mode').value));
+$('transform-mode').addEventListener('change', () => {
+  const chosen = $('transform-mode').value;
+  // The Tool box names the same transforms, and both `syncTransformModes` and applying a mode
+  // re-apply whatever it says. Left alone, a tool still reading "Scale object" turned the next
+  // move into a scale the moment anything was re-selected — the mode dropdown said Move and the
+  // drag grew the object. It is settled *before* the mode is applied, because applying a mode
+  // re-selects, and that re-selection is what read the stale tool back.
+  if (toolTransform() && toolTransform() !== chosen) {
+    const tool = $('tool'), match = [...tool.options].find(option => option.value === `transform:${chosen}`);
+    tool.value = match ? match.value : 'select';
+  }
+  sceneEditor?.mode(chosen);
+  if ($('transform-mode').value !== chosen) $('transform-mode').value = chosen;
+});
 $('show-ceilings').addEventListener('change', () => sceneEditor?.ceilings($('show-ceilings').checked));
 $('show-areas').addEventListener('change', () => sceneEditor?.areas($('show-areas').checked));
 $('show-physics').addEventListener('change', () => sceneEditor?.physicsOverlay($('show-physics').checked));

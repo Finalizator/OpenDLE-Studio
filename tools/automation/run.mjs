@@ -29,6 +29,7 @@ const scenarios = {
   'collision-moves': () => import('./scenarios/collision-moves.mjs'),
   'surface-drop': () => import('./scenarios/surface-drop.mjs'),
   'player-pick': () => import('./scenarios/player-pick.mjs'),
+  'transform-mode': () => import('./scenarios/transform-mode.mjs'),
   'scenes-collision': () => import('./scenarios/scenes-collision.mjs'),
   'model-pivot': () => import('./scenarios/model-pivot.mjs'),
   'sector-selection': () => import('./scenarios/sector-selection.mjs'),
