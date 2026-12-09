@@ -32,6 +32,20 @@ const FACE_ARM = GIZMO_LENGTH * .62;
 const PICK_RADIUS = 6;
 const PICK_TIP_RADIUS = 9;
 const PICK_RING_TUBE = 4.5;
+/**
+ * How far out the square that moves two axes at once sits, as a share of an arm's length.
+ *
+ * Godot puts these between its arrows: grabbing the square in the XY corner slides the object on
+ * that plane, which is the move a rig that only has three arrows makes you do twice.
+ */
+const PLANE_HANDLE = .42;
+const PLANE_HANDLE_SIZE = 7;
+/** The three planes two arrows share, with the axis each of them leaves out. */
+const PLANE_HANDLES = [
+  { key: 'xy', normal: 'z', first: 'x', second: 'y' },
+  { key: 'xz', normal: 'y', first: 'x', second: 'z' },
+  { key: 'yz', normal: 'x', first: 'y', second: 'z' },
+];
 
 /** Turns a +Y-aligned geometry onto an axis. */
 function orient(geometry, axisKey) {
@@ -107,6 +121,41 @@ export function buildGizmo(kind, axes) {
       pushPick(meshes, key, GIZMO_LENGTH + HEAD_LENGTH);
     }
   }
+  if (kind === 'move') meshes.push(...buildPlaneHandles(axes));
+  return meshes;
+}
+
+/**
+ * The three squares that move an object on two axes at once.
+ *
+ * Godot puts one between each pair of arrows: grabbing the square in the XY corner slides the
+ * object on that plane, which is otherwise the move you make twice. A plane is only drawn when
+ * both of its axes are offered, so a selection that can move on one axis is not handed a handle
+ * that would silently do nothing.
+ */
+function buildPlaneHandles(axes) {
+  const meshes = [];
+  for (const plane of PLANE_HANDLES) {
+    if (!axes.includes(plane.first) || !axes.includes(plane.second)) continue;
+    const at = [0, 0, 0];
+    for (const key of [plane.first, plane.second]) {
+      const index = ['x', 'y', 'z'].indexOf(key);
+      at[index] = axisByKey(key).direction[index] * GIZMO_LENGTH * PLANE_HANDLE;
+    }
+    const colour = axisByKey(plane.first).color;
+    const square = new THREE.Mesh(new THREE.PlaneGeometry(PLANE_HANDLE_SIZE, PLANE_HANDLE_SIZE), axisMaterial(colour, .8));
+    square.position.set(...at);
+    square.userData = { plane: plane.key, normal: plane.normal, part: 'plane', baseColor: colour };
+    square.renderOrder = 201;
+    meshes.push(square);
+    // Fatter than it looks, so the square is as easy to grab as an arm.
+    const fat = new THREE.Mesh(new THREE.BoxGeometry(PLANE_HANDLE_SIZE * 1.9, PLANE_HANDLE_SIZE * 1.9, PLANE_HANDLE_SIZE),
+      new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, depthTest: false }));
+    fat.position.set(...at);
+    fat.userData = { plane: plane.key, normal: plane.normal, part: 'pick', pick: true };
+    fat.renderOrder = 199;
+    meshes.push(fat);
+  }
   return meshes;
 }
 
@@ -162,6 +211,7 @@ export function buildFaceArrows(volume) {
 /** What a handle is called when the pointer is over it: an axis, or an axis and a side. */
 export const handleKey = mesh => mesh.userData.face
   ? `${mesh.userData.face.axis}${mesh.userData.face.side > 0 ? '+' : '-'}`
+  : mesh.userData.plane ? `plane:${mesh.userData.plane}`
   : mesh.userData.brushFace !== undefined ? `brushFace:${mesh.userData.brushFace}`
     : mesh.userData.axis;
 

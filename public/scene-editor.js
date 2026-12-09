@@ -1826,6 +1826,38 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
    * `press` is where the pointer gripped the drag plane and `origin` is where that plane sits:
    * both are kept, because the object moves while the plane it is measured on must not.
    */
+  /**
+   * The square between two arrows under the pointer, if any.
+   *
+   * Tested before the arrows: the squares sit between them, and an arrow's fat pick volume would
+   * otherwise swallow the grab exactly where two arms meet.
+   */
+  /**
+   * The grid a drag should snap to, or 0 for none.
+   *
+   * Shift is the "place it exactly" key while moving — the same key Godot and Blender use — and
+   * Alt keeps working because it has meant that here for longer. Form reads Shift as "both sides",
+   * which is why this is only asked for by the move paths.
+   */
+  const moveGrid = event => (event.shiftKey || event.altKey ? 0 : callbacks.grid());
+
+  function planeAt(event) {
+    if (!handles.visible) return null;
+    const rect = canvas.getBoundingClientRect();
+    const [x, y] = pointerXY(event);
+    let best = null;
+    for (const mesh of handles.children) {
+      const key = mesh.userData?.plane;
+      if (!key || mesh.userData.part !== 'plane') continue;
+      const [sx, sy] = screenXY(mesh.getWorldPosition(new THREE.Vector3()));
+      const distance = Math.hypot(x - sx, y - sy);
+      if (distance > 13) continue;
+      if (!best || distance < best.distance) best = { plane: key, normal: mesh.userData.normal, distance };
+    }
+    void rect;
+    return best;
+  }
+
   function axisDragStart(event, origin, axis, component = false) {
     let normal = dragPlaneNormal(viewDirection());
     if (component && normal) {
@@ -2159,6 +2191,15 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       canvas.dataset.transform = `form:${face.key}`;
       return;
     }
+    // A square between two arrows moves on both of their axes: Godot's planar handle.
+    const plane = selected && !modified ? planeAt(event) : null;
+    if (plane) {
+      const origin = handles.position.clone();
+      action = { kind: 'planeMove', plane: plane.plane, normal: plane.normal, selection: { ...selected },
+        x: event.clientX, y: event.clientY, origin, baseline: project, moved: false };
+      canvas.dataset.transform = `plane:${plane.plane}`;
+      return;
+    }
     const axis = selected && !modified ? axisAt(event) : null;
     if (axis) {
       if (mode !== 'move' && selected.kind !== 'entity') { callbacks.error('Select an object to rotate or scale; geometry uses Move'); return; }
@@ -2399,7 +2440,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       const facing = camera.getWorldDirection(new THREE.Vector3()).negate();
       const point = rayPlaneHit(action.origin.toArray(), facing.toArray(), ray.ray.origin.toArray(), ray.ray.direction.toArray());
       if (!point) return;
-      const grid = event.altKey ? 0 : callbacks.grid();
+      const grid = moveGrid(event);
       let dx = point[0] - action.origin.x, dz = point[2] - action.origin.z;
       if (grid) { dx = Math.round(dx / grid) * grid; dz = Math.round(dz / grid) * grid; }
       showReadout(`${Math.round(dx)}, ${Math.round(dz)}`);
@@ -2462,6 +2503,27 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
         `3D form ${key} ${size}${symmetric ? ' (both sides)' : ''}`);
       return;
     }
+    if (action.kind === 'planeMove') {
+      if (!action.moved && Math.hypot(event.clientX - action.x, event.clientY - action.y) < 2) return;
+      action.moved = true;
+      cast(event);
+      const normal = axisDirection(action.normal);
+      const point = rayPlaneHit(action.origin.toArray(), normal, ray.ray.origin.toArray(), ray.ray.direction.toArray());
+      if (!point) return;
+      const moved = new THREE.Vector3(point[0], point[1], point[2]).sub(action.origin);
+      // Held Shift (or Alt) places the object exactly, without the grid.
+      const grid = event.shiftKey || event.altKey ? 0 : callbacks.grid();
+      if (grid) {
+        const onPlane = ['x', 'y', 'z'].filter(key => key !== action.normal);
+        moved.set(...[moved.x, moved.y, moved.z].map((value, index) =>
+          onPlane.includes(['x', 'y', 'z'][index]) ? snapValue(value, grid) : 0));
+      }
+      // The editor stores map axes: x, y are the floor and z is up.
+      const delta = { x: moved.x, y: moved.z, z: moved.y };
+      showReadout(`${action.plane.toUpperCase()} ${Math.round(moved.x)}, ${Math.round(moved.z)}, ${Math.round(moved.y)}`);
+      liveDrag(action.selection, action.baseline, 'move', delta, `3D move ${action.plane.toUpperCase()}`, 0);
+      return;
+    }
     if (action.mode === 'move') {
       const amount = dragAlong(event, action.drag);
       const direction = axisDirection(action.axis);
@@ -2475,8 +2537,9 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
         return;
       }
       const delta = { x: direction[0] * amount, y: direction[2] * amount, z: direction[1] * amount };
+      const grid = moveGrid(event);
       liveDrag(action.selection, action.baseline, 'move', delta,
-        `3D move ${axisByKey(action.axis)?.name} ${Math.round(amount)}`, event.altKey ? 0 : callbacks.grid());
+        `3D move ${axisByKey(action.axis)?.name} ${Math.round(amount)}${grid ? '' : ' (no snap)'}`, grid);
       return;
     }
     if (action.mode === 'rotate') {
