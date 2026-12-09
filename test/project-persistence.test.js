@@ -76,6 +76,8 @@ function fixture(api = async () => {}) {
     // Which payloads the server already holds: a save names their files instead of sending bytes.
     between('const storedPayloadSrc =', 'let documentGeneration =').replace('const storedPayloadSrc =', 'storedPayloadSrc ='),
     between('/** Rebuilds the stored-payload set', 'function bindProject('),
+    // A document arrives without its payloads; each one is fetched from its own file.
+    'async function hydrateProjectAssets(document) { return document; }',
     // The slice ends where the draft backup ends; `clearDraft` was the AI sidebar's helper and went
     // with that panel, so the marker is the comment that follows `persistDraft` now.
     between('function persistDraft()', '// Rings are recomputed only when the geometry changed'),

@@ -5,11 +5,15 @@ import { GAME_SETTINGS, validateSetting } from './game-settings.js';
 // they live. Controllers are here for exactly that reason.
 export const ENGINE_TWEAK_KEYS = ['jumping', 'bunnyhop', 'bunnyhopGain', 'fov', 'renderResolution', 'resolution',
   'brightness', 'masterVolume', 'muted', 'gamepadEnabled', 'gamepadDeadzone', 'gamepadLookSensitivity', 'gamepadInvertY', 'gamepadRumble',
-  'materialNormalDistance', 'materialDetailDistance', 'virtualMeshEnabled', 'virtualMeshErrorThresholdPx', 'virtualMeshMemoryBudgetMB'];
+  'materialNormalDistance', 'materialDetailDistance', 'virtualMeshEnabled', 'virtualMeshErrorThresholdPx', 'virtualMeshMemoryBudgetMB',
+  'modelTextureBudgetMP'];
+// Browser-build settings: what a game's own menus have no row for. `modelTextureBudgetMP` is 0
+// unless somebody sets it, which means "ask the machine" (see shared/model-texture-budget.js).
 export const VIRTUAL_MESH_SETTINGS = {
   virtualMeshEnabled: { value: true },
   virtualMeshErrorThresholdPx: { value: 2, min: 0.25, max: 8, step: 0.25 },
   virtualMeshMemoryBudgetMB: { value: 256, min: 32, max: 2048, step: 32 },
+  modelTextureBudgetMP: { value: 0, min: 0, max: 4096, step: 64 },
 };
 
 function validateVirtualMeshSetting(key, value) {

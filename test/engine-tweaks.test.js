@@ -45,6 +45,9 @@ test('virtual-mesh renderer settings stay out of gameplay settings', () => {
     virtualMeshEnabled: true,
     virtualMeshErrorThresholdPx: 2,
     virtualMeshMemoryBudgetMB: 256,
+    // 0 asks the machine: the budget is otherwise derived from `navigator.deviceMemory`.
+    modelTextureBudgetMP: 0,
   });
   assert.equal('virtualMeshEnabled' in gameplay, false);
+  assert.equal('modelTextureBudgetMP' in gameplay, false, 'a browser-build setting is not a game setting');
 });

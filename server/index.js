@@ -533,7 +533,16 @@ export function createApp({
     if (!type) return res.status(415).json({ error: 'That addon file is not a kind the studio serves' });
     res.type(type).send(body);
   });
-  app.get('/api/project', (req, res) => res.json(store.snapshot()));
+  // The document, with each stored payload left as the file it is: a project holding three large
+  // models is 490 MB of base64, which `JSON.stringify` refuses outright ("Invalid string length").
+  app.get('/api/project', (req, res) => res.json(store.clientDocument()));
+  // One stored payload, streamed from the project folder. `?file=` is the name the document carries.
+  app.get('/api/project/asset', (req, res, next) => {
+    try {
+      const { bytes, mime } = store.assetPayload(String(req.query.file || ''));
+      res.set({ 'Content-Type': mime, 'Content-Length': String(bytes.length), 'Cache-Control': 'no-store' }).send(bytes);
+    } catch (error) { next(error); }
+  });
   app.put('/api/project', (req, res) => {
     if (!req.body || !Object.hasOwn(req.body, 'projectId')) return res.status(400).json({ error: 'Save request is missing project identity. Refresh the editor before saving.' });
     // `replaceStale` is the editor's answer to a 409: its own edits win, and the server
@@ -560,7 +569,10 @@ export function createApp({
   // Stored projects: the studio reopens the active one on the next start, so switching
   // and adopting both have to be reachable from the client.
   app.get('/api/projects', (req, res) => res.json(store.list()));
-  app.post('/api/projects/open', (req, res) => res.json(store.open(String(req.body?.id ?? ''))));
+  app.post('/api/projects/open', (req, res) => {
+    store.open(String(req.body?.id ?? ''), { snapshot: false });
+    res.json(store.clientDocument());
+  });
   app.post('/api/project/adopt', (req, res) => res.json(store.adopt(req.body?.project, req.body?.title,
     { temporary: req.body?.temporary === true })));
   // Export is the same folder the studio saves: the document plus the asset files it names, so a

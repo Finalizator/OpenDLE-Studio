@@ -43,7 +43,10 @@ const GIZMO_ARM_FRACTION = .15;
 export async function createSceneEditor(canvas, project, callbacks, pose) {
   const state = createRuntime(project);
   state.animations.clear();
-  const view = await createPreview(canvas, project, state, { editor: true });
+  // The tweaks come in here: the models are decoded while this preview is created, which is long
+  // before the caller applies any setting to it — so a texture budget set in Engine Settings has to
+  // arrive with the call, not after it.
+  const view = await createPreview(canvas, project, state, { editor: true, engineSettings: callbacks.engineSettings?.() });
   const { scene, camera } = view;
   let sectors = sectorGeometry(project);
   let sectorById = new Map(sectors.map(sector => [sector.id, sector]));

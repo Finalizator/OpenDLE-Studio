@@ -4,8 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ASSET_DIRECTORY, PROJECT_FILE, assetDataUrl, assetFileName, documentBytes, isFolderDocument, packProject,
-  readFolderFile, unpackProject } from './project-folder.js';
+import { ASSET_DIRECTORY, PROJECT_FILE, assetDataUrl, assetFileName, assetMime, documentBytes, isFolderDocument,
+  packProject, readFolderFile, unpackProject } from './project-folder.js';
 import { migrateModelFacing } from '../shared/entity-visuals.js';
 import { migrateEnemySpriteRules } from '../shared/sprite-animation.js';
 import { migratePropDeathStates } from '../shared/actors.js';
@@ -467,7 +467,7 @@ export class ProjectStore {
     return true;
   }
 
-  open(id) {
+  open(id, { snapshot = true } = {}) {
     const entry = this.index.projects.find(candidate => candidate.id === id);
     if (!entry) {
       const error = new Error(`Unknown project: ${id}`);
@@ -501,10 +501,12 @@ export class ProjectStore {
     validateProject(project);
     const index = { ...this.index, active: entry.id };
     this.saveIndex(index);
-    this.project = structuredClone(project);
+    // The caller that is about to send a document to a client does not need this copy on top of
+    // the one it is building: a project of three large models is half a gigabyte per clone.
+    this.project = snapshot ? structuredClone(project) : project;
     this.revision = revision;
     this.index = index;
-    return this.snapshot();
+    return snapshot ? this.snapshot() : null;
   }
 
   /**
@@ -534,6 +536,42 @@ export class ProjectStore {
     entry.updatedAt = new Date().toISOString();
     index.active = entry.id;
     return this.persist(entry, project, revision, index);
+  }
+
+  /**
+   * The project as a client should receive it: the document, with each stored payload left as the
+   * file it already is.
+   *
+   * A project holding three large models is 490 MB of base64, which V8 refuses to turn into one
+   * string at all — `JSON.stringify` answered "Invalid string length" and the editor could not open
+   * the project it had just saved. Nothing is lost by leaving the bytes out: the folder already
+   * holds them, one file each, and a client fetches the ones it needs
+   * (`GET /api/project/asset`). Assets that were never saved still carry their `src`, because there
+   * is no file to name yet.
+   */
+  clientDocument(entry = this.activeEntry()) {
+    const source = this.project;
+    const document = { ...structuredClone({ ...source, assets: [] }) };
+    document.assets = (source.assets || []).map(asset => {
+      const copy = { ...asset };
+      if (typeof copy.file === 'string' && copy.file) delete copy.src;
+      return copy;
+    });
+    if (source.assets === undefined) delete document.assets;
+    return { project: document, revision: this.revision, projectId: entry?.id ?? this.index.active,
+      title: document.title ?? null, temporary: Boolean(entry?.temporary) };
+  }
+
+  /** One stored asset payload, as its bytes and its mime type. */
+  assetPayload(file) {
+    const folder = this.activeFolder();
+    const bytes = folder ? readFolderFile(folder, file) : null;
+    if (!bytes) {
+      const error = new Error(`${file} is not in this project folder`);
+      error.status = 404;
+      throw error;
+    }
+    return { bytes, mime: assetMime(file) };
   }
 
   /** The folder of the open project, which is where its asset files live. */

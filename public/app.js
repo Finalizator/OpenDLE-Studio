@@ -18,7 +18,7 @@ import { createRampProfileEditor } from './ramp-profile-editor.js';
 import { geometryEdges, snapGeometryPoint, snapGeometrySurface, cutLevelGeometry,
   createWallOpening, validateWallOpening, extrudeWallOpening } from '/shared/geometry-cut.js';
 import { createGeometryCutTool } from './geometry-cut-tool.js';
-import { bundleModel, decodeDataURI } from '/shared/gltf.js';
+import { bundleModel, dataURI, decodeDataURI } from '/shared/gltf.js';
 import { terrainEntity, modelBounds } from '/shared/terrain-surface.js';
 import { modelAssetTriangles } from '/shared/model-geometry.js';
 import { measureAssetBounds, measureAssetForward } from '/shared/model-forward.js';
@@ -714,6 +714,7 @@ async function refreshScene() {
         render();
       },
       grid: () => Number($('grid').value),
+      engineSettings: () => readEngineTweaks(),
       cutGrid: () => $('map-snap')?.checked ? Number($('grid').value) : 0,
       tool: () => toolMode(),
       cut: { click: point => cutTool.click(point), hover: point => cutTool.hover(point),
@@ -3582,6 +3583,9 @@ function renderEngineTweaks() {
     ['virtualMeshEnabled', 'Use WebGPU virtual-mesh LOD for eligible static world geometry'],
     ['virtualMeshErrorThresholdPx', 'Virtual-mesh screen-space error threshold (lower is finer detail)'],
     ['virtualMeshMemoryBudgetMB', 'Virtual-mesh GPU memory budget in MiB'],
+    // 0 asks the machine: the budget is otherwise derived from `navigator.deviceMemory` at 64
+    // megapixels of model art per reported gigabyte.
+    ['modelTextureBudgetMP', 'Model texture budget in megapixels, per level (0 = ask the machine)'],
     ['bunnyhop', 'Simulated bunnyhop (speed gain while chaining jumps)'], ['bunnyhopGain', 'Bunnyhop speed gain per chained jump'],
     // Controllers: an imported game's classic menus have no Controls page, so this is the one
     // place every project can reach. The pad itself needs no layout setting — the browser
@@ -7012,6 +7016,33 @@ canvas.addEventListener('wheel', event => {
 }, { passive: false });
 
 /**
+ * Fetches the payload of every asset the document names but does not carry.
+ *
+ * The server sends a project's document without its asset bytes, because a project holding three
+ * large models is 490 MB of base64 — `JSON.stringify` refuses to make a string that long at all, so
+ * the editor could not open the project it had just saved. Each payload comes back from its own
+ * file (`GET /api/project/asset`), one at a time, and becomes the data URL the engine reads.
+ */
+async function hydrateProjectAssets(document) {
+  const assets = document?.assets || [];
+  const missing = assets.filter(asset => typeof asset.src !== 'string' && typeof asset.file === 'string' && asset.file);
+  let done = 0;
+  for (const asset of missing) {
+    const query = `file=${encodeURIComponent(asset.file)}`;
+    let response;
+    try { response = await requestWithSession(`/api/project/asset?${query}`, {}, token); }
+    catch (error) { throw new Error(`Cannot read ${asset.name || asset.id} from the project folder: ${error.message}`); }
+    const { response: answer, token: next } = response;
+    token = next;
+    if (!answer.ok) throw new Error(`Cannot read ${asset.name || asset.id} from the project folder (HTTP ${answer.status})`);
+    const bytes = new Uint8Array(await answer.arrayBuffer());
+    asset.src = dataURI(bytes, asset.srcMime || answer.headers.get('content-type') || 'application/octet-stream');
+    if (missing.length > 4 && (++done % 8 === 0)) status(`Loading project assets… ${done} of ${missing.length}`);
+  }
+  return document;
+}
+
+/**
  * Uploads payloads the server does not already hold, one streamed file each.
  *
  * `pending` is `[index, asset]` pairs captured when the save was asked for, so an edit that lands
@@ -7139,6 +7170,7 @@ async function reloadProject(initial = false) {
     const discarding = !initial && dirty;
     if (discarding && !await askConfirm('Discard unsaved edits and load the server project? Discarded edits are removed from the browser backup.')) return;
     const result = await api('/api/project');
+    await hydrateProjectAssets(result.project);
     if (version !== editVersion) throw new Error('Project changed while loading. Your current edits were kept; retry loading when ready.');
     cutTool?.cancel();
     project = validateProject(result.project);
@@ -8285,6 +8317,7 @@ $('projects').addEventListener('change', guard(async () => {
   return withProjectOperation(async () => {
     const version = editVersion;
     const result = await api('/api/projects/open', { method: 'POST', body: JSON.stringify({ id }) });
+    await hydrateProjectAssets(result.project);
     if (version !== editVersion) throw new Error('Project changed while opening another project. Your current edits were kept; retry opening when ready.');
     cutTool?.cancel();
     project = validateProject(result.project);

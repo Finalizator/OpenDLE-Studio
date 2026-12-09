@@ -12,7 +12,8 @@ import { parseLanguage, resolveString as resolveLanguageString } from '../shared
 import { gameSettings, GAME_SETTINGS_VERSION, migrateGameSettings } from '../shared/game-settings.js';
 import { gameModuleClosure } from '../server/game-build.js';
 import * as THREE from 'three/webgpu';
-import { MODEL_TEXTURE_LIMITS, fitScaleForBudget, fittedTextureSize, modelTexturePixels } from '../shared/model-texture-budget.js';
+import { MODEL_TEXTURE_LIMITS, MODEL_TEXTURE_MIN_SCALE, fitScaleForBudget, fitScaleForShare, fittedTextureSize,
+  modelTexturePixels, reportedDeviceMemoryGB, textureBudgetPixels } from '../shared/model-texture-budget.js';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -200,14 +201,14 @@ test('the preview texture budget counts the model, not the level around it', () 
   assert.equal(again.pixels, 1024 * 1024);
 
   // A texture past the per-image limit is fitted to it before it is drawn, never stretched.
-  assert.deepEqual(fittedTextureSize(8192, 8192), { width: 4096, height: 4096, scaled: true });
-  assert.deepEqual(fittedTextureSize(8192, 2048), { width: 4096, height: 1024, scaled: true });
+  assert.deepEqual(fittedTextureSize(16384, 16384), { width: 8192, height: 8192, scaled: true });
+  assert.deepEqual(fittedTextureSize(16384, 4096), { width: 8192, height: 2048, scaled: true });
   assert.deepEqual(fittedTextureSize(2048, 1024), { width: 2048, height: 1024, scaled: false });
   assert.equal(fittedTextureSize(0, 10), null);
 
   // The level total is a target for how large a model is drawn, not a refusal: a model over it is
   // scaled down to the room that is left, and a model that fits is left alone.
-  assert.equal(fitScaleForBudget(1024 * 1024, MODEL_TEXTURE_LIMITS.maxPixels), 1, 'a model inside the budget keeps its size');
+  assert.equal(fitScaleForBudget(1024 * 1024, textureBudgetPixels(8)), 1, 'a model inside the budget keeps its size');
   const half = fitScaleForBudget(2 * 1024 * 1024, 1024 * 1024);
   assert.ok(Math.abs(half - Math.SQRT1_2) < 1e-9, `half the pixels is ${half} of the width`);
   assert.equal(fitScaleForBudget(0, 0), 1);
@@ -216,4 +217,29 @@ test('the preview texture budget counts the model, not the level around it', () 
   let total = { seen: new Set(), pixels: 0 };
   for (let index = 0; index < 40; index++) total = modelTexturePixels(model, total);
   assert.equal(total.pixels, 1024 * 1024, 'a shared image is never counted twice');
+});
+
+// A level with three large models used to starve the last two: 64 megapixels was a fixed number
+// for every machine, the first model spent it, and the rest were drawn at 0% — and the editor died
+// anyway. The budget is the machine's now, and every model is reserved a share of it.
+test('the model texture budget follows the machine, and every model is reserved a share', () => {
+  assert.equal(textureBudgetPixels(8), 8 * MODEL_TEXTURE_LIMITS.pixelsPerDeviceGB);
+  assert.equal(textureBudgetPixels(4), 4 * MODEL_TEXTURE_LIMITS.pixelsPerDeviceGB);
+  assert.equal(textureBudgetPixels(0), 8 * MODEL_TEXTURE_LIMITS.pixelsPerDeviceGB,
+    'an unreadable value means a capable machine, not a refusal');
+  assert.equal(reportedDeviceMemoryGB({ deviceMemory: 8 }), 8);
+  assert.equal(reportedDeviceMemoryGB({}), 8, 'a browser that does not say is treated as a capable one');
+  assert.equal(reportedDeviceMemoryGB(null), 8);
+
+  // Three models, a budget that holds one and a half: each is reserved a third, so the first does
+  // not take everything and leave the others at nothing.
+  const budget = 96 * 1024 * 1024, share = budget / 3;
+  const first = fitScaleForShare(314 * 1024 * 1024, { remaining: budget, reserved: share * 2 });
+  assert.ok(first > MODEL_TEXTURE_MIN_SCALE, `the first model is drawn at ${Math.round(first * 100)}%`);
+  assert.ok(314 * first * first <= share * 1.01, 'the first model stays inside its own share');
+  const last = fitScaleForShare(21 * 1024 * 1024, { remaining: budget, reserved: 0 });
+  assert.equal(last, 1, 'a model that fits its share is not touched');
+  // Never mush: a level ten times over its budget is drawn small and reported, not shrunk to nothing.
+  assert.equal(fitScaleForShare(1000 * budget, { remaining: budget / 10 }), MODEL_TEXTURE_MIN_SCALE);
+  assert.equal(fitScaleForShare(0, { remaining: 0 }), 1);
 });

@@ -179,11 +179,16 @@ export function unpackProject(document, read = null) {
   return { project, revision: document.revision };
 }
 
+/** The mime type a stored asset file carries, from the name it was given. */
+export function assetMime(file) {
+  return EXTENSION_MIME[extname(String(file)).slice(1).toLowerCase()] || 'application/octet-stream';
+}
+
 /**
  * The data URL a stored asset file comes back as, which is the form the engine reads everywhere.
  */
 export function assetDataUrl(file, srcMime, bytes) {
-  const mime = srcMime || EXTENSION_MIME[extname(String(file)).slice(1).toLowerCase()] || 'application/octet-stream';
+  const mime = srcMime || assetMime(file);
   return `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
 }
 

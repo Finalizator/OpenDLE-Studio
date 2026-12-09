@@ -1,25 +1,48 @@
 /**
  * How much decoded texture memory the level's models bring into the 3D view.
  *
- * The per-image limit is still a hard one: 4096 is the largest any exporter means to produce, and
- * `fittedTextureSize` draws a bigger picture smaller rather than handing the GPU 256 MB of one
- * texture. The level total is a **budget, not a refusal**: a model that would push the level past it
- * is drawn with its textures scaled down to fit. Refusing it used to fail the whole 3D view — the
- * person saw a preview that would not load and a message telling them to export a 216 MB scan again,
- * which is not a decision an editor should make for them.
+ * There is no fixed ceiling any more: the budget is derived from the machine the editor is running
+ * on (`navigator.deviceMemory`, which Chromium reports in whole gigabytes), at 64 megapixels of
+ * model art per reported gigabyte — a quarter of that memory as RGBA at four bytes a pixel. The
+ * hard-coded 64 megapixels it replaced was what a 1 GB machine could take, and on real hardware it
+ * starved a level's second and third model down to nothing: three placed models reported "its
+ * textures are drawn at 0%" and the editor died anyway.
+ *
+ * The budget is an allocation, not a refusal, and it is shared **fairly**: every model in the level
+ * is reserved a share before the first one loads, so the last model is not the one that pays for the
+ * others. Nothing is ever drawn below `MODEL_TEXTURE_MIN_SCALE` — a model scaled into mush is worse
+ * than one that overruns the budget and says so.
  *
  * Only **model** textures count — a level's own walls, flats and sprites are already accounted for
- * by their own loader, and counting them here made the editor refuse a perfectly ordinary model once
- * a big map was open, with a message about "model textures" that the user could do nothing about.
+ * by their own loader.
  */
-export const MODEL_TEXTURE_LIMITS = Object.freeze({ maxSize: 4096, maxPixels: 64 * 1024 * 1024 });
+export const MODEL_TEXTURE_LIMITS = Object.freeze({ maxSize: 8192, pixelsPerDeviceGB: 64 * 1024 * 1024 });
+
+/** Never draw a model's textures below this share of their own size: below it there is nothing left. */
+export const MODEL_TEXTURE_MIN_SCALE = 1 / 8;
+
+/**
+ * The device memory Chromium reports, in gigabytes.
+ *
+ * `navigator.deviceMemory` is capped at 8 and absent outside a browser, so an unknown machine is
+ * treated as a capable one rather than as a small one.
+ */
+export function reportedDeviceMemoryGB(navigatorLike = globalThis.navigator) {
+  const value = Number(navigatorLike?.deviceMemory);
+  return Number.isFinite(value) && value > 0 ? value : 8;
+}
+
+/** The pixels of model texture this machine is budgeted, derived from its own memory. */
+export function textureBudgetPixels(deviceMemoryGB = reportedDeviceMemoryGB()) {
+  const memory = Number.isFinite(deviceMemoryGB) && deviceMemoryGB > 0 ? deviceMemoryGB : 8;
+  return Math.max(MODEL_TEXTURE_LIMITS.pixelsPerDeviceGB, Math.floor(memory * MODEL_TEXTURE_LIMITS.pixelsPerDeviceGB));
+}
 
 /**
  * The size a model texture is drawn at: never larger than the per-image limit, and never stretched.
  *
- * A model exported at 8192 is refused by nothing else in the pipeline — the drawing code would take
- * it — but a single 8192 RGBA texture is 256 MB of video memory, and a Blockbench user cannot always
- * re-export at half the size. Fitting it is kinder than refusing the whole model.
+ * 8192 is the largest texture WebGPU guarantees any device can take, so a picture past it is drawn
+ * smaller rather than handed to a GPU that may refuse to allocate it; nothing smaller is touched.
  */
 export function fittedTextureSize(width, height, maxSize = MODEL_TEXTURE_LIMITS.maxSize) {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) return null;
@@ -73,4 +96,17 @@ export function fitScaleForBudget(pixels, remaining) {
   if (!Number.isFinite(pixels) || pixels <= 0) return 1;
   if (!Number.isFinite(remaining) || remaining >= pixels) return 1;
   return Math.max(1 / 4096, Math.sqrt(Math.max(remaining, 1) / pixels));
+}
+
+/**
+ * How much to shrink one model when the level has more models still to load.
+ *
+ * `reserved` is what the models after this one are entitled to, so the first model loaded does not
+ * spend the whole budget and leave the rest at nothing — that is exactly what "its textures are
+ * drawn at 0%" was. The scale never goes below `MODEL_TEXTURE_MIN_SCALE`: past that a model is
+ * illegible, and overrunning the budget with a visible model beats meeting it with an invisible one.
+ */
+export function fitScaleForShare(pixels, { remaining, reserved = 0 } = {}) {
+  const scale = fitScaleForBudget(pixels, Math.max(1, (Number(remaining) || 0) - (Number(reserved) || 0)));
+  return Math.min(1, Math.max(MODEL_TEXTURE_MIN_SCALE, scale));
 }

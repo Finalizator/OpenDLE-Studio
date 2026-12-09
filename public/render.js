@@ -60,7 +60,8 @@ import { WEDGE_INDICES, wedgeCorners } from '/shared/ramp.js';
 import { createWorldNodeObject, createWorldTerminalController, gameplayCrosshairVisible, setWorldNodePose } from './world-media.js';
 import { chunkFoliage, chunkVisible, foliageInstanceCount, foliageOf, instanceTransform, transformQuaternion } from '../shared/foliage.js';
 import { brushFaceRecord } from '/shared/brush-batch.js';
-import { MODEL_TEXTURE_LIMITS, fitScaleForBudget, fittedTextureSize, modelTexturePixels } from '/shared/model-texture-budget.js';
+import { MODEL_TEXTURE_LIMITS, MODEL_TEXTURE_MIN_SCALE, fitScaleForShare, fittedTextureSize, modelTexturePixels,
+  reportedDeviceMemoryGB, textureBudgetPixels } from '/shared/model-texture-budget.js';
 import { PHYSICS_SCALE } from '/shared/physics.js';
 import { contactObjects, contactWaterDrops } from '/shared/reference-water-contact.js';
 import { createReferenceWaterRuntime } from './reference-water-runtime.js';
@@ -147,6 +148,10 @@ function faceNormal(positions, indices) {
 }
 let rapierReady;
 
+/** A pixel count as a person reads it: 314M, 1.2G. */
+const megapixels = pixels => (pixels >= 1e9
+  ? `${Math.round(pixels / 1e8) / 10} billion pixels` : `${Math.round(pixels / 1e5) / 10} million pixels`);
+
 /**
  * Model scenes decoded once per page and shared by the previews that need them.
  *
@@ -201,7 +206,7 @@ function releaseSharedModels(used) {
 }
 
 export async function createPreview(canvas, project, state, {
-  editor = false, onMediaError = () => {}, virtualMeshSettings = {},
+  editor = false, onMediaError = () => {}, virtualMeshSettings = {}, engineSettings = null,
 } = {}) {
   if (!editor) {
     rapierReady ||= RAPIER.init();
@@ -1308,6 +1313,16 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
     // without waiting for a frame to place its instance.
     const modelBounds = new Map();
     // Model textures only: a level's own walls and flats are not part of this budget.
+    // The budget this machine can hold, and an equal share of it for every model the level places:
+    // the models are loaded one at a time, so without the share the first one spends everything and
+    // the rest are drawn at 0% — which is exactly what a level with three large models used to do.
+    const reportedDeviceMemory = reportedDeviceMemoryGB();
+    // The Model texture budget engine setting is in megapixels; it overrides what the machine
+    // reports. The 3D editor loads its models before any setting is applied to it, so the caller
+    // hands the tweaks in as well.
+    const configuredMegapixels = Number(engineSettings?.modelTextureBudgetMP ?? state.settings?.modelTextureBudgetMP);
+    const modelTextureBudget = Number.isFinite(configuredMegapixels) && configuredMegapixels > 0
+      ? Math.round(configuredMegapixels * 1024 * 1024) : textureBudgetPixels(reportedDeviceMemory);
     const modelTextureAccounting = { seen: new Set(), pixels: 0 };
     // Painted foliage can name a model the level places nowhere, so its art has to be loaded too.
     const paintedFoliage = foliageOf(project);
@@ -1315,7 +1330,10 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       .filter(layer => layer.kind === 'model' && layer.assetId).map(layer => layer.assetId);
     const usedModels = new Set([...project.map.entities.map(entity => entity.modelAsset).filter(Boolean),
       ...foliageModelIds.filter(id => assetMap.has(id))]);
-    for (const id of usedModels) {
+    const modelOrder = [...usedModels];
+    for (const [modelIndex, id] of modelOrder.entries()) {
+      const share = modelTextureBudget / Math.max(1, modelOrder.length);
+      const reserved = share * (modelOrder.length - modelIndex - 1);
       const asset = assetMap.get(id), key = sharedModelKey(asset);
       let loaded = null, entry = sharedModels.get(key), sharedScene = null;
       if (entry) {
@@ -1330,9 +1348,9 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         validateModelDocument(json, binary?.length);
         // The budget, decided from the sizes the model declares rather than from what the loader
         // has already decoded: four times over it is cheaper to decode the pictures small.
-        const room = Math.max(1, MODEL_TEXTURE_LIMITS.maxPixels - modelTextureAccounting.pixels);
         const declared = declaredTexturePixels(json, binary);
-        const earlyScale = fitScaleForBudget(declared, room);
+        const earlyScale = fitScaleForShare(declared,
+          { remaining: modelTextureBudget - modelTextureAccounting.pixels, reserved });
         const source = asset.format === 'glb' ? bytes.buffer : new TextDecoder().decode(bytes);
         // Only when the model is several times over the budget is re-encoding every picture worth
         // it: a model a little over is better served by the cheaper fitting pass below.
@@ -1372,16 +1390,23 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       // The budget decides how big this model's textures are drawn, not whether the level loads: a
       // model over it is fitted to the room that is left and the editor says so. Refusing the model
       // failed the whole preview, which is what "the 3D view crashes" looked like from the outside.
-      const room = Math.max(1, MODEL_TEXTURE_LIMITS.maxPixels - modelTextureAccounting.pixels);
       const own = modelTexturePixels(loaded.scene, { pixels: 0 }).pixels;
-      const scale = fitScaleForBudget(own, room);
+      const scale = fitScaleForShare(own,
+        { remaining: modelTextureBudget - modelTextureAccounting.pixels, reserved });
       fitModelTextures(loaded.scene, { scale });
       Object.assign(modelTextureAccounting, modelTexturePixels(loaded.scene, modelTextureAccounting));
-      if (scale < 1) onMediaError(`Model ${asset.name}: its textures are drawn at ${Math.round(scale * 100)}% `
-        + `so the level's model textures stay inside the editor's ${Math.round(MODEL_TEXTURE_LIMITS.maxPixels / 1048576)} million pixel budget.`);
-      if (modelTextureAccounting.pixels > MODEL_TEXTURE_LIMITS.maxPixels) onMediaError(
-        `The level's model textures are over the editor's ${Math.round(MODEL_TEXTURE_LIMITS.maxPixels / 1048576)} million pixel `
-        + 'budget; they are drawn anyway, and the 3D view may load slowly.');
+      if (scale < 1) onMediaError(`Model ${asset.name}: its textures are drawn at ${Math.max(1, Math.round(scale * 100))}% `
+        + `so this level's ${modelOrder.length} models stay inside the ${megapixels(modelTextureBudget)} budgeted `
+        + `(${configuredMegapixels > 0 ? 'Model texture budget, Engine Settings' : `${reportedDeviceMemory} GB reported`}).`);
+      // One note per level, not one per model: a level over its budget says so once, after the last
+      // model is in, so a message meant for the status bar is not overwritten by the next model.
+      if (modelIndex === modelOrder.length - 1 && modelTextureAccounting.pixels > modelTextureBudget) {
+        const floor = Math.round(MODEL_TEXTURE_MIN_SCALE * 100);
+        onMediaError(`This level's model textures come to ${megapixels(modelTextureAccounting.pixels)}, over the `
+          + `${megapixels(modelTextureBudget)} budgeted for this machine. They are drawn at no less than ${floor}% of their `
+          + 'own size, because a model shrunk further than that is not worth drawing — raise the budget in Engine Settings '
+          + '(Model texture budget) if this machine has the memory.');
+      }
       modelAssets.set(id, loaded);
       const local = new THREE.Box3().setFromObject(loaded.scene);
       if (!local.isEmpty()) modelBounds.set(id, local);
