@@ -22,7 +22,8 @@
  */
 
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
+import { payloadByFile } from '../shared/model-payload.js';
 import { extname, isAbsolute, posix, relative, resolve } from 'node:path';
 
 /** Written into `project.json` so a reader knows the assets live beside it. */
@@ -85,13 +86,25 @@ export function assetFileName(asset, mime, digest) {
  * Returns `{ document, files }` where `files` is `[{ path, bytes }]` with paths relative to the
  * project folder and `/` separators. The caller writes them; nothing here touches the disk.
  */
-export function packProject(project, { revision = 0, immutableSections = false } = {}) {
+export function packProject(project, { revision = 0, immutableSections = false, read = null } = {}) {
   const document = structuredClone(project);
-  const files = new Map(), shared = new Map();
+  const files = new Map(), shared = new Map(), referenced = new Set();
   let inline = 0, split = 0;
   for (const asset of document.assets || []) {
     const src = asset.src;
-    if (typeof src !== 'string') continue;
+    if (typeof src !== 'string') {
+      // A payload the document already names by file (a saved model, see `shared/model-payload.js`):
+      // it is not in memory, so a caller that has to ship the bytes hands `read` in to fetch them.
+      if (typeof asset.file === 'string' && asset.file) {
+        referenced.add(asset.file);
+        if (read) {
+          const bytes = read(asset.file);
+          if (!bytes) throw new Error(`Asset "${asset.name || asset.id}" names ${asset.file}, which is not in the project folder`);
+          files.set(asset.file, bytes);
+        }
+      }
+      continue;
+    }
     const match = DATA_URL.exec(src);
     // A `src` that is already a URL or a blob stays in the document: only bytes we hold move.
     if (!match || !match[2]) { inline++; continue; }
@@ -126,6 +139,8 @@ export function packProject(project, { revision = 0, immutableSections = false }
   return {
     document: { version: FOLDER_VERSION, format: 'project-folder', revision, sections, project: document },
     files: [...files].map(([path, bytes]) => ({ path, bytes })),
+    // Paths named by the document whose bytes are already on disk rather than in the project.
+    referenced: [...referenced],
     assets: split,
     inline,
   };
@@ -137,15 +152,29 @@ export function packProject(project, { revision = 0, immutableSections = false }
  * A project document can be hand-edited, so a path in it is untrusted input: the resolved file
  * has to stay inside the project folder, and a missing file is `null` (reported by the caller).
  */
-export function readFolderFile(directory, path) {
+export function folderFilePath(directory, path) {
   // The document can be hand-edited, so the path is untrusted input of any type: a
   // non-string is a missing file, never an argument error from the path resolver.
   if (typeof path !== 'string') return null;
   const root = resolve(directory), target = resolve(root, path);
   const inside = relative(root, target);
   if (!inside || inside.startsWith('..') || isAbsolute(inside)) return null;
+  return target;
+}
+
+export function readFolderFile(directory, path) {
+  const target = folderFilePath(directory, path);
+  if (!target) return null;
   try { return readFileSync(target); }
   catch { return null; }
+}
+
+/** Whether a document path names a regular file inside the folder, without reading it. */
+export function folderFileExists(directory, path) {
+  const target = folderFilePath(directory, path);
+  if (!target) return false;
+  try { return statSync(target).isFile(); }
+  catch { return false; }
 }
 
 /**
@@ -154,7 +183,7 @@ export function readFolderFile(directory, path) {
  * `read(path)` returns the bytes of one file (or throws when it is missing). A document that was
  * never split — an old single-file project — comes back unchanged.
  */
-export function unpackProject(document, read = null) {
+export function unpackProject(document, read = null, { reference = null } = {}) {
   if (!Number.isSafeInteger(document.revision) || document.revision < 0) throw new Error('Saved project revision is invalid');
   const project = structuredClone(document.project);
   const missing = [];
@@ -168,6 +197,12 @@ export function unpackProject(document, read = null) {
   for (const asset of project.assets || []) {
     if (typeof asset.file !== 'string') { if (asset.file) missing.push(String(asset.file)); continue; }
     if (!asset.file) continue;
+    // `reference(asset)` answers whether the file is there without reading it: a model (or an HDR sky)
+    // stays a file the client fetches, rather than a base64 copy of itself held while the project is open.
+    if (reference && payloadByFile(asset)) {
+      if (!reference(asset.file)) missing.push(asset.file);
+      continue;
+    }
     const bytes = read ? read(asset.file) : null;
     if (!bytes) { missing.push(asset.file); continue; }
     asset.src = assetDataUrl(asset.file, asset.srcMime, bytes);
@@ -198,8 +233,8 @@ export function isFolderDocument(saved) {
 }
 
 /** The zip entries of a project folder: the document first, then its assets. */
-export function projectZipEntries(project, { revision = 0 } = {}) {
-  const { document, files } = packProject(project, { revision });
+export function projectZipEntries(project, { revision = 0, read = null } = {}) {
+  const { document, files } = packProject(project, { revision, read });
   return [
     { path: PROJECT_FILE, data: documentBytes(document), mode: 0o644 },
     ...files.map(file => ({ path: file.path, data: file.bytes, mode: 0o644 })),

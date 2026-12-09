@@ -213,19 +213,34 @@ function measureAssetPayload(asset) {
   }
   if (asset.kind === 'model') {
     assert(['glb', 'gltf'].includes(asset.format), 'Invalid model format');
-    assert(isDataUri(asset.src, ['model/gltf-binary', 'model/gltf+json']), 'Models must be embedded GLB/glTF');
-    const parsed = readModel(decodeDataURI(asset.src), asset.format);
-    validateModelDocument(parsed.json, parsed.binary?.length);
     array(asset.animations, 'Animation clip names', 256);
     assert(asset.animations.every(name => typeof name === 'string' && name.length <= 200), 'Invalid clip name');
-    assert(JSON.stringify(asset.animations) === JSON.stringify((parsed.json.animations || []).map(clip => clip.name)), 'Model clip metadata does not match its source');
     if (asset.preview !== undefined) {
       assert(isDataUri(asset.preview, ['image/png']), 'Model preview must be an embedded PNG');
       assert(asset.preview.length <= 96 * 1024, 'Model preview is too large');
     }
+    // A saved model is a file the document names (see `shared/model-payload.js`). Its bytes were
+    // checked when they were embedded, and the renderer reads them through the same parser.
+    if (asset.src === undefined) {
+      assert(typeof asset.file === 'string' && asset.file.length > 0 && asset.file.length <= 512,
+        'Models must be embedded GLB/glTF or name their file');
+      return { bucket: 'model', bytes: 0 };
+    }
+    assert(isDataUri(asset.src, ['model/gltf-binary', 'model/gltf+json']), 'Models must be embedded GLB/glTF');
+    const parsed = readModel(decodeDataURI(asset.src), asset.format);
+    validateModelDocument(parsed.json, parsed.binary?.length);
+    assert(JSON.stringify(asset.animations) === JSON.stringify((parsed.json.animations || []).map(clip => clip.name)), 'Model clip metadata does not match its source');
     return { bucket: 'model', bytes: asset.src.length };
   }
   if (asset.kind === 'sky') {
+    // An HDR, EXR or DDS sky saved beside its project is named by file, the way a model is.
+    if (asset.src === undefined) {
+      assert(typeof asset.file === 'string' && asset.file.length > 0 && asset.file.length <= 512,
+        'A sky must be an embedded image or name its file');
+      assert(['exr', 'hdr', 'dds'].includes(String(asset.format || asset.file.match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase()),
+        'Only an HDR, EXR or DDS sky can be stored by file');
+      return { bucket: 'image', bytes: 0 };
+    }
     // A sky may be a tone-mapped panorama (HDR/EXR), a compressed cubemap (DDS) or one of the
     // textures a mod ships as-is. Every other kind stays PNG: the sprite, material and HUD
     // pipelines decode PNG and nothing else, and a picture that cannot be decoded there is a bug

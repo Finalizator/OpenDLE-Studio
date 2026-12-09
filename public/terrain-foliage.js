@@ -20,6 +20,7 @@ import * as THREE from '/vendor/three/three.module.js';
 import { GLTFLoader } from '/vendor/three-addons/loaders/GLTFLoader.js';
 import { registerSpecularGlossinessExtension } from './specular-glossiness.js';
 import { chunkFoliage, chunkVisible, foliageSignature, instanceTransform, transformQuaternion } from '../shared/foliage.js';
+import { modelPayload, modelPayloadReady } from '../shared/model-payload.js';
 
 /**
  * Two quads crossing at 90°, base at y = 0, centred on the origin.
@@ -66,8 +67,9 @@ export function instanceMatrix(instance, target = new THREE.Matrix4()) {
  *
  * `resolveAsset(layer)` answers `{ kind, src, width, height }` for a layer's asset, and is the
  * only thing the caller has to supply: the project's own asset list is the authority on art.
+ * `loadModel(asset)` answers the bytes of a saved model the page has not got in memory.
  */
-export function createFoliagePreview({ resolveAsset = () => null, maxDistance = Infinity } = {}) {
+export function createFoliagePreview({ resolveAsset = () => null, maxDistance = Infinity, loadModel = null } = {}) {
   const group = new THREE.Group();
   group.name = 'foliage';
   const meshes = new Map();
@@ -88,7 +90,7 @@ export function createFoliagePreview({ resolveAsset = () => null, maxDistance = 
     const cached = assetCache.get(`${layer.kind}:${id}`);
     if (cached) return cached;
     const meta = resolveAsset(layer, project);
-    if (!meta?.src) return null;
+    if (!meta?.src && !(layer.kind === 'model' && (modelPayloadReady(meta) || (loadModel && meta?.file)))) return null;
     let entry = null;
     if (layer.kind === 'sprite') {
       const texture = await new Promise(resolve => {
@@ -108,11 +110,9 @@ export function createFoliagePreview({ resolveAsset = () => null, maxDistance = 
       };
     } else {
       try {
-        const data = meta.src.startsWith('data:') ? atob(meta.src.split(',')[1] || '') : null;
-        if (!data) return null;
-        const bytes = new Uint8Array(data.length);
-        for (let index = 0; index < data.length; index++) bytes[index] = data.charCodeAt(index);
-        const gltf = await loader.parseAsync(bytes.buffer, '');
+        const bytes = modelPayload(meta) || await loadModel?.(meta);
+        if (!bytes) return null;
+        const gltf = await loader.parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '');
         let geometry = null, material = null, height = 64;
         gltf.scene?.traverse(node => {
           if (geometry || !node.geometry) return;

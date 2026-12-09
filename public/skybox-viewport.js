@@ -13,6 +13,7 @@ import { createBrowserRenderer } from './renderer-backend.js';
 import { createSkyMaterial } from './sky-material.js';
 import { skyboxSignature, animationFrameAt } from '/shared/skybox.js';
 import { decodeSkyImage, skyImageFormat } from './sky-textures.js';
+import { embeddedPayload, fetchPayload } from '/shared/model-payload.js';
 
 const DEG = Math.PI / 180;
 const EYE_HEIGHT = 41;
@@ -80,9 +81,18 @@ export async function createSkyViewport(canvas, { background = '#333333' } = {})
   async function textureFor(asset) {
     const cached = textures.get(asset.id);
     if (cached) return cached;
-    const format = skyImageFormat({ name: asset.name || '', type: '', src: asset.src });
-    const decoded = await decodeSkyImage({ src: asset.src, format, name: asset.name }, { THREE });
-    textures.set(asset.id, decoded.texture);
+    const format = asset.format || skyImageFormat({ name: asset.file || asset.name || '', type: '', src: asset.src });
+    const bytes = embeddedPayload(asset) ? null : await fetchPayload(asset);
+    const decoded = await decodeSkyImage({ src: asset.src, bytes, format, name: asset.name }, { THREE });
+    const texture = decoded.texture;
+    // This view lives as long as the studio does, so an EXR's 225 MB of half floats would stay with
+    // it after one visit to the tab: once the texture is on the GPU only the sampler reads it.
+    if (texture.isDataTexture && texture.image?.data) {
+      renderer.initTexture(texture);
+      const { width, height, depth = 1 } = texture.image;
+      texture.source.data = { width, height, depth, data: null, released: true };
+    }
+    textures.set(asset.id, texture);
     return decoded.texture;
   }
 
@@ -91,7 +101,7 @@ export async function createSkyViewport(canvas, { background = '#333333' } = {})
     for (const layer of skybox?.layers || []) {
       for (const id of skyboxImages(layer)) if (!textures.has(id)) {
         const asset = assets.find(item => item.id === id);
-        if (asset?.src) pending.set(id, textureFor(asset).catch(() => null));
+        if (asset?.src || asset?.file) pending.set(id, textureFor(asset).catch(() => null));
       }
     }
     await Promise.all(pending.values());

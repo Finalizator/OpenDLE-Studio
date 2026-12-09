@@ -26,6 +26,8 @@ import { upgradeCrusherRules } from '/shared/doom-specials.js';
 import { migrateGeneratedEnemyRules } from '/shared/enemy-script.js';
 import { installGameDefaults } from './defaults.js';
 import { hydrateAssets } from './assets.js';
+import { ensureModelPayloads } from '/model-payloads.js';
+import { heldModelPayloadBytes, referencedModelAssets } from '/shared/model-payload.js';
 import { captureGameSave, restoreGameSave } from '/shared/save-game.js';
 import { saveFileDocument, serializeSaveFile, parseSaveFile } from '/shared/save-files.js';
 import { createSaveStore, SAVE_SLOT_COUNT } from '/shared/player-saves.js';
@@ -302,7 +304,7 @@ function maybeFullscreenOnGesture() {
 // ---------------------------------------------------------------------------------------------------
 
 /** The snapshot and runtime for one level, with this session's settings and save files. */
-function buildRuntime({ levelId = null, screen = 'playing', progress = null } = {}) {
+async function buildRuntime({ levelId = null, screen = 'playing', progress = null } = {}) {
   const playing = levelId || game.project?.game?.entry || null;
   const playable = playing ? stripInactiveLevels(game.project, playing) : game.project;
   const snapshot = structuredClone(playable);
@@ -316,6 +318,16 @@ function buildRuntime({ levelId = null, screen = 'playing', progress = null } = 
     if (level.id === snapshot.game.active) continue;
     level.data = {}; level.assetIds = [];
   }
+  // The level's models, fetched now and only now: colliders and bounds read them while the runtime
+  // is built, and the models of levels not being played are let go.
+  await ensureModelPayloads(snapshot, {
+    fetchBytes: async asset => {
+      const response = await fetch(asset.file);
+      if (!response.ok) throw new Error(`${asset.file} could not be loaded (${response.status})`);
+      return new Uint8Array(await response.arrayBuffer());
+    },
+    onError: (error, asset) => showToast(`Model ${asset.name || asset.id} could not be loaded: ${error.message}`, true),
+  });
   const runtime = createRuntime(snapshot, {
     settings: { ...(game.settings || {}) }, gameMode: Boolean(snapshot.game), screen, progress,
     saveFiles: saveFileHost(),
@@ -435,7 +447,7 @@ async function openMenu() {
       const { failed } = await loadArtwork();
       game.hydrated = failed.length === 0;
     }
-    const engine = buildRuntime({ screen: game.project.gameMenus?.entry || 'playing' });
+    const engine = await buildRuntime({ screen: game.project.gameMenus?.entry || 'playing' });
     game.engine = { ...engine, preview: null, hud: null, audio: null, last: performance.now() };
     attachHud(game.engine);
     hideFatal();
@@ -503,7 +515,8 @@ async function startLevel(levelId, { progress = null, record = null, attempt = 1
       if (token !== startToken) return;
     }
     setLoading('Loading the level…', 70);
-    let engine = buildRuntime({ levelId, screen: 'playing', progress });
+    let engine = await buildRuntime({ levelId, screen: 'playing', progress });
+    if (token !== startToken) return;
     // A record rebuilds the runtime the save was written from: same level, same carried stats, same
     // place on the map. Its physics is restored once the collision world exists, which is after the
     // renderer has been created — a save that moves the player without moving their body would put
@@ -976,6 +989,11 @@ function frame(now) {
 window.__game = {
   /** Start a level without clicking through the menus; a test hook, and a way to reproduce a report. */
   start: levelId => playLevel(levelId || game.project?.game?.entry || null),
+  /** The models the running level names, and the bytes held for them: only that level's are kept. */
+  models: () => {
+    const snapshot = game.engine?.snapshot;
+    return { referenced: snapshot ? referencedModelAssets(snapshot).length : 0, ...heldModelPayloadBytes() };
+  },
   /**
    * Ask the game for something, exactly as an engine rule does (`saveGame`, `loadGame`,
    * `saveGameState`, `loadGameState` all end up as a `menuRequests` entry).

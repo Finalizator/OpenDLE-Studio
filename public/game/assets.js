@@ -19,6 +19,17 @@
  */
 export async function hydrateAssets(project, report = () => {}, fetchImpl = (...args) => fetch(...args),
   { concurrency = 8, timeout = 20000, onFailure = () => {} } = {}) {
+  // A model is fetched only when a level that places it starts (`buildRuntime` in game.js), and kept as
+  // its bytes rather than a base64 string: it names its file the way a studio project does.
+  // An HDR sky is the same: the renderer fetches it once while it decodes it.
+  for (const asset of project.assets || []) {
+    if (typeof asset?.src !== 'string' || /^(data|blob):/i.test(asset.src)) continue;
+    // The same rule as `payloadByFile` in `shared/model-payload.js`, which this module cannot import.
+    const format = String(asset.format || asset.src.match(/\.([a-z0-9]+)(?:[?#].*)?$/i)?.[1] || '').toLowerCase();
+    if (asset.kind !== 'model' && !(asset.kind === 'sky' && ['exr', 'hdr', 'dds'].includes(format))) continue;
+    asset.file = asset.src;
+    delete asset.src;
+  }
   const network = (project.assets || []).filter(asset =>
     typeof asset?.src === 'string' && asset.src && !/^(data|blob|https?):/i.test(asset.src));
   const queue = [...network];

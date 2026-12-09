@@ -99,7 +99,7 @@ export function meshFromExport(files = {}) {
   return { name, bytes: files[name], binary: /\.glb$/i.test(name) };
 }
 
-export function createTerrainPanel({ root, project: getProject, edit, status, addModel }) {
+export function createTerrainPanel({ root, project: getProject, edit, status, addModel, loadModel = null }) {
   const body = document.createElement('div');
   body.className = 'terrain-body';
   const form = document.createElement('form');
@@ -399,6 +399,7 @@ export function createTerrainPanel({ root, project: getProject, edit, status, ad
       const module = await import('./terrain-foliage.js');
       foliagePreview = module.createFoliagePreview({
         resolveAsset: layer => (getProject()?.assets || []).find(asset => asset.id === layer.assetId) || null,
+        loadModel,
       });
       viewport.scene.add(foliagePreview.object);
     }

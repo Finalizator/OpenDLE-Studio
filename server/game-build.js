@@ -184,8 +184,9 @@ export function gameVendorFiles(root, { packagesDir = join(root, 'node_modules')
  * asset. Asset `src` values become URLs the page can fetch — that is what takes a hundred-megabyte
  * JSON and turns it into a folder a person can browse.
  */
-export function gameDataFiles(project, { revision = 0 } = {}) {
-  const packed = packProject(project, { revision });
+export function gameDataFiles(project, { revision = 0, read = null } = {}) {
+  // `read` fetches a payload the document names by file (a saved model) rather than carries.
+  const packed = packProject(project, { revision, read });
   const document = packed.document;
   for (const asset of document.project.assets || []) {
     if (typeof asset.file !== 'string' || !asset.file) continue;

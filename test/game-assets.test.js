@@ -136,3 +136,51 @@ test('a document that is not a project is refused by name', () => {
   assert.throws(() => missingDefaults('nope'), /no project document/);
   assert.throws(() => missingDefaults([]), /no project document/);
 });
+
+test('a model is not inflated into the document: only the level that places it fetches its bytes', async () => {
+  const { ensureModelPayloads } = await import('../public/model-payloads.js');
+  const { modelPayload, heldModelPayloadBytes } = await import('../shared/model-payload.js');
+  const project = {
+    assets: [
+      { id: 'car', name: 'Car', kind: 'model', format: 'glb', src: 'data/assets/car-1.glb' },
+      { id: 'dog', name: 'Dog', kind: 'model', format: 'glb', src: 'data/assets/dog-1.glb' },
+    ],
+    map: { vertices: [], walls: [], sectors: [], entities: [{ id: 'e1', type: 'model', assetId: 'car' }] },
+  };
+  const { fetch, seen } = fakeFetch(bytes);
+  await hydrateAssets(project, undefined, fetch);
+  assert.deepEqual(seen, [], 'loading the game fetches no model');
+  assert.equal(project.assets[0].src, undefined);
+  assert.equal(project.assets[0].file, 'data/assets/car-1.glb', 'the model names its file instead');
+
+  const asked = [];
+  await ensureModelPayloads(project, { fetchBytes: async asset => { asked.push(asset.file); return bytes; } });
+  assert.deepEqual(asked, ['data/assets/car-1.glb'], 'only the placed model is fetched');
+  assert.deepEqual(modelPayload(project.assets[0]), bytes);
+  assert.equal(modelPayload(project.assets[1]), null);
+
+  // The next level places nothing: the car is let go.
+  await ensureModelPayloads({ ...project, map: { ...project.map, entities: [] } }, { fetchBytes: async () => bytes });
+  assert.equal(heldModelPayloadBytes().models, 0);
+});
+
+test('an HDR sky stays a file the renderer fetches, and a PNG sky is still inlined', async () => {
+  const { fetchPayload, payloadByFile } = await import('../shared/model-payload.js');
+  const project = {
+    assets: [
+      { id: 'nebula', name: 'nebula.exr', kind: 'sky', format: 'exr', src: 'data/assets/nebula-1.exr' },
+      { id: 'sky1', name: 'SKY1', kind: 'sky', src: 'data/assets/sky1.png' },
+    ],
+  };
+  const { fetch, seen } = fakeFetch(bytes);
+  await hydrateAssets(project, undefined, fetch);
+  assert.deepEqual(seen, ['data/assets/sky1.png'], 'only the picture an <img> can show is inlined');
+  assert.equal(project.assets[0].src, undefined);
+  assert.equal(project.assets[0].file, 'data/assets/nebula-1.exr');
+  assert.equal(payloadByFile(project.assets[0]), true);
+  assert.equal(payloadByFile(project.assets[1]), false);
+  const original = globalThis.fetch;
+  globalThis.fetch = fetch;
+  try { assert.deepEqual(await fetchPayload(project.assets[0]), bytes); }
+  finally { globalThis.fetch = original; }
+});

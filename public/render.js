@@ -42,7 +42,8 @@ import { normalizeSkybox, coverageWindow, skyboxSignature, SKY_LAYER_DRAW_LIMIT,
 import { liveProjectPlan, entityRepresentation, entityMediaSignature, modelOrientation, modelWorldBox, modelPivotOffset as entityModelPivotOffset,
   modelScalePivotOffset as entityModelScalePivotOffset, entityOrigin, spriteWorldBox, spritePlacement } from '/shared/entity-visuals.js';
 import { renderBufferSize } from '/shared/render-resolution.js';
-import { decodeDataURI, readModel, validateModelDocument } from '/shared/gltf.js';
+import { readModel, validateModelDocument } from '/shared/gltf.js';
+import { embeddedPayload, fetchPayload, modelPayload } from '/shared/model-payload.js';
 import { registerSpecularGlossinessExtension } from './specular-glossiness.js';
 import { PANEL_DEFAULTS } from '/shared/panel.js';
 import { cloneNodeMaterial } from '/shared/node-material.js';
@@ -165,6 +166,8 @@ const megapixels = pixels => (pixels >= 1e9
  * using it lets go, and no preview ever disposes an object the cache owns (`sharedOwnedObjects`).
  */
 const sharedModels = new Map();
+/** How much picture data a preview sends to the GPU before it waits for the queue to take it. */
+const UPLOAD_BATCH_BYTES = 32 * 1024 * 1024;
 /** Objects a cached model owns. A preview that borrowed them must not dispose them. */
 const sharedOwnedObjects = new Set();
 
@@ -192,12 +195,44 @@ function modelResources(scene) {
   return owned;
 }
 
+/**
+ * Frees the decoded pictures of a cached model once every preview holding it has uploaded them.
+ *
+ * three keeps `texture.image` for the life of the texture, so a model's textures were held twice:
+ * once on the GPU, where they are drawn from, and once in the renderer as decoded RGBA — 1.6 GB for
+ * a 217 MB village model, at idle, for pixels nothing reads again. After the upload only the size is
+ * kept. A released model is no longer lent to a new preview (its pictures are gone, and every
+ * preview has its own GPU device), so a preview created later decodes its own copy, uploads it and
+ * frees it the same way.
+ */
+function releaseUploadedPixels(key, entry) {
+  if (entry.released || entry.users < 1 || entry.uploaded.size < entry.users) return;
+  entry.released = true;
+  if (sharedModels.get(key) === entry) sharedModels.delete(key);
+  const sources = new Set([...entry.owned.textures].map(texture => texture.source).filter(Boolean));
+  for (const source of sources) releaseSourcePixels(source);
+}
+
+/** Lets go of the decoded picture behind a texture three has already uploaded. */
+function releaseSourcePixels(source) {
+  const image = source.data;
+  if (!image || image.released) return;
+  const width = image.width ?? 0, height = image.height ?? 0, depth = image.depth ?? 1;
+  try {
+    if (typeof image.close === 'function') image.close();
+    else if (typeof image.getContext === 'function') { image.width = 0; image.height = 0; }
+  } catch { /* a picture the browser already let go of */ }
+  // The size stays: three reads it to describe the texture it has already created.
+  source.data = { width, height, depth, data: null, released: true };
+}
+
 /** Lets go of every cached scene this preview used, disposing the ones nobody else holds. */
-function releaseSharedModels(used) {
+function releaseSharedModels(used, token) {
   for (const [key, entry] of used) {
     entry.users -= 1;
-    if (entry.users > 0) continue;
-    sharedModels.delete(key);
+    entry.uploaded.delete(token);
+    if (entry.users > 0) { releaseUploadedPixels(key, entry); continue; }
+    if (sharedModels.get(key) === entry) sharedModels.delete(key);
     for (const set of [entry.owned.geometries, entry.owned.materials, entry.owned.textures]) {
       for (const object of set) { try { object.dispose(); } catch { /* already gone */ } sharedOwnedObjects.delete(object); }
     }
@@ -492,6 +527,8 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
   const mediaRaycaster = new THREE.Raycaster(), mediaPointer = new THREE.Vector2();
   let geometry = editor ? sectorGeometry(project) : state.sectors;
   const textures = new Map();
+  /** Skies decoded to float pixels (EXR, HDR): uploaded and freed once the level has loaded. */
+  const decodedSkies = new Set();
   const worldNodes = new Map(), worldNodeList = [];
   const videoPlayers = new Map();
   let terminalController = null;
@@ -578,6 +615,8 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
   const materials = new Set(), geometries = new Set();
   /** Cached model scenes this preview borrowed, released when it is disposed (see `sharedModels`). */
   const borrowedModels = new Map();
+  /** Who this preview is to the model cache, which counts the previews that have uploaded a model. */
+  const previewToken = {};
   // Painted foliage: one InstancedMesh per chunk per layer, built once and culled per frame.
   const foliageGroup = new THREE.Group();
   foliageGroup.name = 'foliage';
@@ -1121,7 +1160,7 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
     for (const material of materials) if (!sharedOwnedObjects.has(material)) material.dispose();
     for (const geometry of geometries) if (!sharedOwnedObjects.has(geometry)) geometry.dispose();
     // The models this preview decoded or borrowed go last: the last one to let go disposes them.
-    releaseSharedModels(borrowedModels);
+    releaseSharedModels(borrowedModels, previewToken);
     renderer.dispose();
   }
   try {
@@ -1156,9 +1195,12 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       // image loader.
       const format = asset.kind === 'sky' ? skyImageFormat(asset) : null;
       if (format && !['png', 'jpeg'].includes(format)) {
-        const decoded = await decodeSkyImage({ src: asset.src, format, name: asset.name }, { THREE });
+        // A stored HDR sky is a file (`payloadByFile`): its bytes are fetched for this decode only.
+        const bytes = embeddedPayload(asset) ? null : await fetchPayload(asset);
+        const decoded = await decodeSkyImage({ src: asset.src, bytes, format, name: asset.name }, { THREE });
         alphaModes.set(asset.id, 'opaque');
         textures.set(asset.id, decoded.texture);
+        if (decoded.texture.isDataTexture) decodedSkies.add(decoded.texture);
         return;
       }
       const texture = await loader.loadAsync(asset.src);
@@ -1361,11 +1403,15 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         // Decoded by an earlier preview — cloned so this one owns its own node tree; geometry,
         // materials and textures stay the objects the cache holds.
         sharedScene = cloneModel(entry.scene);
-        loaded = { scene: sharedScene };
+        loaded = { scene: sharedScene, animations: entry.animations };
         entry.users += 1;
         borrowedModels.set(key, entry);
       } else {
-        const bytes = decodeDataURI(asset.src), { json, binary } = readModel(bytes, asset.format);
+        // A saved model's bytes are fetched before a scene is built (`public/model-payloads.js`);
+        // one that has not arrived is drawn as its marker until the next build.
+        const bytes = modelPayload(asset);
+        if (!bytes) continue;
+        const { json, binary } = readModel(bytes, asset.format);
         validateModelDocument(json, binary?.length);
         // The budget, decided from the sizes the model declares rather than from what the loader
         // has already decoded: four times over it is cheaper to decode the pictures small.
@@ -1393,7 +1439,8 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         if (!loaded.scene) throw new Error(`Model ${asset.name} has no default scene`);
         opaqueTransmission(loaded.scene);
         if (resourceErrors.size) throw new Error(`Model ${asset.name} has ${resourceErrors.size} unreadable resources; check its exported textures/buffers`);
-        entry = { scene: loaded.scene, users: 1, owned: modelResources(loaded.scene) };
+        entry = { scene: loaded.scene, animations: loaded.animations || [], users: 1,
+          owned: modelResources(loaded.scene), uploaded: new Set(), released: false };
         sharedModels.set(key, entry);
         borrowedModels.set(key, entry);
         for (const set of [entry.owned.geometries, entry.owned.materials, entry.owned.textures]) {
@@ -1429,7 +1476,9 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
           + 'own size, because a model shrunk further than that is not worth drawing — raise the budget in Engine Settings '
           + '(Model texture budget) if this machine has the memory.');
       }
-      modelAssets.set(id, loaded);
+      // Only the scene and its clips: the loader's parser holds the whole GLB body and every
+      // buffer view it sliced from it, which is the model's size again for as long as it is kept.
+      modelAssets.set(id, { scene: loaded.scene, animations: loaded.animations || [] });
       const local = new THREE.Box3().setFromObject(loaded.scene);
       if (!local.isEmpty()) modelBounds.set(id, local);
     }
@@ -4411,8 +4460,43 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         restoreVisibility(hidden);
       }
     };
+    // Every model texture goes to the GPU now rather than the first time it is in view, so the
+    // decoded pictures can be freed once the level has loaded instead of never.
+    //
+    // A few at a time, waiting for the queue in between. Chromium stages every picture it uploads
+    // in memory shared with the GPU process and keeps that memory pooled for reuse; uploaded all at
+    // once — which is what compiling the scene did — the pool grew to the size of every texture in
+    // the level and stayed there: 590 MB, at idle, for a 217 MB model. Paced, the same few staging
+    // blocks are reused for the whole model.
+    const uploadQueue = renderer.backend.device?.queue;
+    let staged = 0;
+    for (const [key, entry] of borrowedModels) {
+      if (entry.released) continue;
+      for (const texture of entry.owned.textures) {
+        const image = texture.image;
+        renderer.initTexture(texture);
+        staged += (image?.width || 0) * (image?.height || 0) * 4;
+        if (uploadQueue && staged >= UPLOAD_BATCH_BYTES) { staged = 0; await uploadQueue.onSubmittedWorkDone(); }
+      }
+    }
+    if (uploadQueue && staged) await uploadQueue.onSubmittedWorkDone();
     await warmEverything();
     if (shaderCompileError) throw new Error(`GPU shader compilation failed: ${shaderCompileError}`);
+    for (const [key, entry] of borrowedModels) {
+      if (entry.released) continue;
+      entry.uploaded.add(previewToken);
+      releaseUploadedPixels(key, entry);
+    }
+    // A float sky is the largest picture a level has — 225 MB of half floats for an 8K EXR — and,
+    // like a model's, nothing reads it on the CPU once it is on the GPU: the sky material, the
+    // water's reflection of it and `ChangeSky` all sample the texture. A sky the level does not draw
+    // yet is uploaded first, so `ChangeSky` still finds it.
+    for (const texture of decodedSkies) {
+      if (!texture.source?.data?.data) continue;
+      renderer.initTexture(texture);
+      releaseSourcePixels(texture.source);
+    }
+    decodedSkies.clear();
     async function virtualMeshBakePayload() {
       const encodeBase64 = bytes => {
         let binary = '';

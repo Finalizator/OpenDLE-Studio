@@ -8,6 +8,7 @@ import vm from 'node:vm';
 import { cloneProjectForEdit, createProject, validateProject } from '../shared/project.js';
 import { draftProject, recoverProject, writeProjectDraft } from '../public/project-recovery.js';
 import { decodeDataURI } from '../shared/gltf.js';
+import { payloadByFile } from '../shared/model-payload.js';
 import { upgradeSceneInstances } from '../shared/entity-groups.js';
 import { createProjectAutosave } from '../public/project-autosave.js';
 import { ProjectStore } from '../server/store.js';
@@ -57,7 +58,7 @@ function fixture(api = async () => {}) {
     syncMultiSelection() {}, __opendleWindows: null, multiSelection: [], multiSelectionKind: null,
     lastPrimarySelection: null, selectionKey: value => (value?.kind && value?.id ? `${value.kind}:${value.id}` : null),
     MULTI_KINDS: new Set(['entity', 'sector', 'brush', 'path', 'brushFace', 'brushVertex', 'brushEdge']),
-    api, validateProject, draftProject, recoverProject, writeProjectDraft, upgradeSceneInstances, decodeDataURI,
+    api, validateProject, draftProject, recoverProject, writeProjectDraft, upgradeSceneInstances, decodeDataURI, payloadByFile,
     confirm: () => true, askConfirm: () => context.confirm(),
     draftTooLarge: () => (context.project.assets?.length || 0) > 300 || (context.project.game?.levels.length || 0) > 4,
     historyLimit: () => 10, syncRampModels() {}, render() {}, clearDraft() {}, fitMap() {}, renderSceneObjectTabs() {},

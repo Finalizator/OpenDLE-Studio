@@ -21,6 +21,9 @@ import { createGeometryCutTool } from './geometry-cut-tool.js';
 import { bundleModel, dataURI, decodeDataURI } from '/shared/gltf.js';
 import { terrainEntity, modelBounds } from '/shared/terrain-surface.js';
 import { modelAssetTriangles } from '/shared/model-geometry.js';
+import { holdModelPayload, modelPayloadKey, modelPayloadReady, payloadByFile, referencedModelAssets, releaseModelPayloads,
+  setPayloadFetcher } from '/shared/model-payload.js';
+import { ensureModelPayloads, missingModelPayloads } from './model-payloads.js';
 import { measureAssetBounds, measureAssetForward } from '/shared/model-forward.js';
 import { nodeIcon } from './node-icons.js';
 import { groupDroppedFiles, readDroppedFiles, IMAGE_KINDS } from './asset-drop.js';
@@ -389,6 +392,7 @@ materialPanel = createMaterialPanel({
 });
 const terrainPanel = createTerrainPanel({
   root: $('terrain-panel'), project: () => project, edit, status, addModel: placeTerrainModel,
+  loadModel: asset => fetchModelBytes(asset),
 });
 const skyboxPanel = createSkyboxPanel({
   root: $('skybox-panel'), project: () => project, edit, status,
@@ -608,7 +612,11 @@ function render() {
   mapNeedsDraw = true;
   // Editing geometry in 3D must stay interactive: update the existing scene in
   // place instead of disposing the renderer and reloading every texture.
-  if (sceneMode === '3d' && sceneEditor && !sceneLoading) {
+  // A model the level just started using has to arrive before the scene can draw it, so the scene
+  // is rebuilt once it has (`refreshScene` waits for it) instead of being updated without it.
+  const modelsMissing = sceneMode === '3d' && sceneModelsMissing(project).length > 0;
+  if (modelsMissing) loadModelPayloads();
+  if (sceneMode === '3d' && sceneEditor && !sceneLoading && !modelsMissing) {
     let synced = false;
     try { synced = sceneEditor.update(project); }
     catch (error) { status(`3D update failed, reloading the scene: ${error.message}`, true); }
@@ -622,6 +630,7 @@ async function refreshScene() {
   sceneLoading = true; $('scene-loading').hidden = false;
   const snapshot = project;
   try {
+    await modelsReady(snapshot);
     if (sceneEditor) scenePose = sceneEditor.pose();
     sceneEditor?.dispose(); sceneEditor = null; sceneProject = null;
     const editor = await createSceneEditor($('scene-3d'), snapshot, {
@@ -799,6 +808,10 @@ async function refreshScene() {
     if (sceneMode !== '3d' || project !== snapshot) { scenePose = editor.pose(); editor.dispose(); return; }
     editor.settings(readEngineTweaks());
     sceneEditor = editor; sceneProject = snapshot;
+    // The scene holds what it drew on the GPU now; the files' bytes are not read again until the
+    // next rebuild, so they are let go rather than kept for the life of the level.
+    sceneModelKeys = new Set(referencedModelAssets(snapshot).filter(modelPayloadReady).map(modelPayloadKey));
+    releaseIdleModels();
     // A document can already hold brushes — an imported map, or the project as it was saved. The
     // scene used to build brush geometry only after the first edit, so a level made of nothing but
     // brushes opened on an empty 3D view and stayed empty until something was touched.
@@ -7025,7 +7038,10 @@ canvas.addEventListener('wheel', event => {
  */
 async function hydrateProjectAssets(document) {
   const assets = document?.assets || [];
-  const missing = assets.filter(asset => typeof asset.src !== 'string' && typeof asset.file === 'string' && asset.file);
+  // Models are the exception: their bytes are fetched only while the open level uses them
+  // (`loadModelPayloads`), so a library of unplaced models costs nothing. An HDR sky is fetched by the
+  // renderer while it decodes it, rather than held as a 63 MB string (`payloadByFile`).
+  const missing = assets.filter(asset => !payloadByFile(asset) && typeof asset.src !== 'string' && typeof asset.file === 'string' && asset.file);
   let done = 0;
   for (const asset of missing) {
     const query = `file=${encodeURIComponent(asset.file)}`;
@@ -7042,6 +7058,75 @@ async function hydrateProjectAssets(document) {
   return document;
 }
 
+/** The bytes of one saved model, streamed from the project folder. */
+async function fetchModelBytes(asset) {
+  const { response, token: next } = await requestWithSession(`/api/project/asset?file=${encodeURIComponent(asset.file)}`, {}, token);
+  token = next;
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return new Uint8Array(await response.arrayBuffer());
+}
+// The renderer reads an HDR sky held by file through the same route.
+setPayloadFetcher(fetchModelBytes);
+
+// Models a running playtest uses: the editor keeps their bytes while it releases its own.
+let previewModels = [];
+let modelLoad = null;
+const failedModels = new Set();
+const modelsToLoad = target => missingModelPayloads(target, previewModels).filter(asset => !failedModels.has(asset.file));
+// The payloads the open 3D scene was built from. An in-place update clones what the scene already
+// decoded, so a model in this set needs no bytes until the scene is rebuilt.
+let sceneModelKeys = new Set();
+const sceneModelsMissing = target => modelsToLoad(target).filter(asset => !sceneModelKeys.has(modelPayloadKey(asset)));
+
+/**
+ * Lets go of model bytes nothing is about to read. Placement reads the bounds and facing measured
+ * while the bytes were here (`shared/model-forward.js`); a rebuild, a collider and a playtest fetch
+ * them again. A running playtest keeps its own: its physics can build a collider at any moment.
+ */
+function releaseIdleModels() {
+  if (modelLoad) return;
+  for (const asset of referencedModelAssets(project)) {
+    if (!modelPayloadReady(asset)) continue;
+    measureAssetBounds(asset);
+    measureAssetForward(asset);
+  }
+  releaseModelPayloads(new Set(previewModels.map(modelPayloadKey)));
+}
+
+/**
+ * Fetches the models `target` uses that are not in memory, and drops held models nothing names.
+ * One load at a time; a load that finishes while the open project still lacks a model starts the
+ * next, and a model whose file cannot be read is reported once rather than on every edit.
+ */
+function loadModelPayloads(target = project) {
+  if (modelLoad) return modelLoad;
+  modelLoad = (async () => {
+    const count = modelsToLoad(target).length;
+    if (count) status(`Loading ${count} model${count === 1 ? '' : 's'}…`);
+    await ensureModelPayloads(target, { fetchBytes: fetchModelBytes, extra: previewModels,
+      onError: (error, asset) => {
+        failedModels.add(asset.file);
+        status(`Model "${asset.name}" could not be read from the project folder (${error.message}). Import it again.`, true);
+      } });
+    return count;
+  })().finally(() => { modelLoad = null; });
+  modelLoad.then(count => {
+    if (!count) return;
+    // Footprints, collision and the 3D view all measured the models as missing until now.
+    mapNeedsDraw = true;
+    if (sceneMode !== '3d') { releaseIdleModels(); return; }
+    if (project && sceneModelsMissing(project).length) loadModelPayloads();
+    else if (sceneProject !== project) refreshScene();
+  }, () => {});
+  return modelLoad;
+}
+
+/** Waits until every model `target` uses is in memory or has been reported unreadable. */
+async function modelsReady(target) {
+  // A load already running may be for an older document, so this loops until `target` is served.
+  for (let pass = 0; pass < 4 && modelsToLoad(target).length; pass++) await loadModelPayloads(target).catch(() => {});
+}
+
 /**
  * Uploads payloads the server does not already hold, one streamed file each.
  *
@@ -7054,10 +7139,18 @@ async function uploadPayloads(pending) {
     if (typeof asset.src !== 'string' || !asset.src.startsWith('data:')) continue;
     const mime = asset.src.slice(5, asset.src.indexOf(';'));
     const query = `name=${encodeURIComponent(String(asset.name || asset.id || 'asset'))}&mime=${encodeURIComponent(mime)}`;
+    const bytes = decodeDataURI(asset.src);
     const uploaded = await api(`/api/project/assets?${query}`, { method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' }, body: decodeDataURI(asset.src) });
+      headers: { 'Content-Type': 'application/octet-stream' }, body: bytes });
     if (!uploaded?.file) throw new Error(`${asset.name || asset.id} was not stored by the local service`);
     asset.file = uploaded.file;
+    if (payloadByFile(asset)) {
+      // A stored model is held as its bytes rather than as a base64 string a third larger, the same
+      // as one opened from disk (`shared/model-payload.js`); an HDR sky is read from its file again.
+      if (asset.kind === 'model') holdModelPayload(asset, bytes);
+      delete asset.src;
+      continue;
+    }
     storedPayloadSrc.add(asset.src);
   }
 }
@@ -7443,6 +7536,8 @@ function stopPreview() {
   $('play-dialog').close(); runtime = null; previewRenderer?.dispose(); previewRenderer = null; keys.clear(); pressed.clear();
   hudView?.dispose(); hudView = null; acsHud?.dispose(); acsHud = null; acsHost?.remove(); acsHost = null;
   previewProject = null; hudCursorActive = false;
+  previewModels = [];
+  releaseIdleModels();
   $('hud-cursor').setAttribute('aria-pressed', 'false');
   $('show-statusbar').hidden = true;
   // Stopping while the preview is still loading leaves the start's own `finally` unreached — it
@@ -7586,6 +7681,11 @@ async function beginPreview(gameMode = false, resumeSettings, start = false, lev
     if (project.assets !== undefined) snapshot.assets = project.assets.map(asset => ({ ...asset }));
     else delete snapshot.assets;
     if (snapshot.game) selectGameLevel(snapshot, playing);
+    // The level about to be played can place models the map on screen does not; the runtime reads
+    // them synchronously (colliders, bounds), so they are here before it is built.
+    previewModels = referencedModelAssets(snapshot);
+    await modelsReady(snapshot);
+    if (generation !== previewGeneration) throw new Error('Preview was stopped while loading.');
     const restored = savedGame ? restoreGameSave(snapshot, savedGame, identity) : null;
     installIntermission(snapshot);
     // A project imported before monsters dropped anything has pickup rules for the items its
@@ -9143,7 +9243,12 @@ function collisionShapeOf(id) {
  * walked into and the object that is drawn are the same node from then on. Every rule that named
  * the old object names the new one, because a duplicate is only a replacement if its scripts follow.
  */
-function generateCollisionForObject(id) {
+async function generateCollisionForObject(id) {
+  // The collider is built from the model's own triangles, which may still be on their way.
+  const placed = project.map.entities.find(candidate => candidate.id === id);
+  const model = placed?.modelAsset && (project.assets || []).find(candidate => candidate.id === placed.modelAsset);
+  if (model && !modelPayloadReady(model)) await modelsReady(project);
+  if (model && !modelPayloadReady(model)) throw new Error(`The model of ${placed.name} could not be loaded, so it has no triangles to collide with`);
   const entity = project.map.entities.find(candidate => candidate.id === id);
   if (!entity) throw new Error('That object no longer exists');
   if (entity.collision) throw new Error('A collision shape cannot have a collision shape of its own');
@@ -9169,6 +9274,7 @@ function generateCollisionForObject(id) {
     render();
   }
   status(`Collision mesh generated: ${entity.name} is now the node scene "${sceneName}" with a CollisionShape3D under it. Turn on Show collision mesh in the node editor to see the shape.`);
+  releaseIdleModels();
 }
 
 function captureSceneFromSelection(scope) {
@@ -9370,6 +9476,7 @@ function ensureSceneObjectEditor() {
   if (sceneObjectEditor) return sceneObjectEditor;
   sceneObjectEditor = createSceneObjectEditor({
     callbacks: {
+      loadModel: asset => fetchModelBytes(asset),
       scenes: () => project?.scenes || [],
       openScenes: () => openSceneIds,
       assets: () => project?.assets || [],

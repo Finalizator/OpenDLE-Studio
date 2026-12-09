@@ -13,7 +13,8 @@
  * so a rotated node does not report the wrong axis.
  */
 
-import { decodeDataURI, readModel } from './gltf.js';
+import { readModel } from './gltf.js';
+import { modelPayload, modelPayloadKey } from './model-payload.js';
 import { modelBounds } from './model-bounds.js';
 export { modelBounds } from './model-bounds.js';
 
@@ -46,24 +47,31 @@ export function modelForwardAngle(json, { tolerance = .05 } = {}) {
  */
 const measured = new WeakMap();
 const measuredBounds = new WeakMap();
+// The same, by stored file: a file is named after its content, and a model held by reference lets
+// its bytes go once drawn, so the object-keyed answer alone would be lost with the next edit.
+const measuredByFile = new Map();
+const boundsByFile = new Map();
+const fileKey = key => (typeof key === 'string' && key.startsWith('file:') ? key : null);
 
 export function measureAssetBounds(asset, { format = null } = {}) {
   if (!asset || asset.kind !== 'model') return null;
-  const src = asset.src;
+  const src = modelPayloadKey(asset);
   if (!format) {
     const cached = measuredBounds.get(asset);
     if (cached?.src === src) return cached.bounds;
+    if (boundsByFile.has(fileKey(src))) return boundsByFile.get(src);
   }
-  if (typeof src !== 'string' || !src.startsWith('data:')) return null;
+  const bytes = modelPayload(asset);
+  if (!bytes) return null;
   let bounds = null;
   try {
-    const bytes = decodeDataURI(src);
     const kind = format || asset.format || (asset.name?.toLowerCase().endsWith('.glb') ? 'glb' : 'gltf');
     bounds = modelBounds(readModel(bytes, kind).json);
   } catch {
     bounds = null;
   }
   if (!format) measuredBounds.set(asset, { src, bounds });
+  if (!format && fileKey(src)) boundsByFile.set(src, bounds);
   return bounds;
 }
 
@@ -76,16 +84,17 @@ export function measureAssetBounds(asset, { format = null } = {}) {
  */
 export function measureAssetForward(asset, { format = null } = {}) {
   if (!asset || asset.kind !== 'model') return null;
-  const src = asset.src;
-  // The `src` is compared as well as the object, so even a write-through edit is measured again.
+  const src = modelPayloadKey(asset);
+  // The payload is compared as well as the object, so even a write-through edit is measured again.
   if (!format) {
     const cached = measured.get(asset);
     if (cached && cached.src === src) return cached.angle;
+    if (measuredByFile.has(fileKey(src))) return measuredByFile.get(src);
   }
-  if (typeof src !== 'string' || !src.startsWith('data:')) return null;
+  const bytes = modelPayload(asset);
+  if (!bytes) return null;
   let angle = null;
   try {
-    const bytes = decodeDataURI(src);
     // An asset carries its format, and a MODELDEF-converted OBJ keeps its `.obj`
     // name while storing GLB bytes; the name is only a fallback for old records.
     const kind = format || asset.format || (asset.name?.toLowerCase().endsWith('.glb') ? 'glb' : 'gltf');
@@ -94,5 +103,6 @@ export function measureAssetForward(asset, { format = null } = {}) {
     angle = null;
   }
   if (!format) measured.set(asset, { src, angle });
+  if (!format && fileKey(src)) measuredByFile.set(src, angle);
   return angle;
 }

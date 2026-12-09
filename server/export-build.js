@@ -615,7 +615,7 @@ export function createZipArchive(entries, when) {
 
 export async function createPortableBuild({
   project, projectJson, version, gameVersion = null, platform = 'portable', runtime = 'portable',
-  now = new Date(), root = engineRoot, limits = {}, electronDist = null, electronVersion = null,
+  now = new Date(), root = engineRoot, limits = {}, electronDist = null, electronVersion = null, readAsset = null,
 } = {}) {
   const kind = checkRuntime(runtime);
   const bounds = checkLimits(limits, kind);
@@ -656,7 +656,7 @@ export async function createPortableBuild({
   const virtualMeshCache = virtualMeshBuildFiles(root, document.project);
   for (const file of modules) add(file.path, file.data, 0o644);
   for (const file of gameVendorFiles(root, { packagesDir: nodeModules, virtualMesh })) add(file.path, file.data, 0o644);
-  const data = gameDataFiles(document.project, { revision: document.revision });
+  const data = gameDataFiles(document.project, { revision: document.revision, read: readAsset });
   add('data/project.json', documentBytes(data.document), 0o644);
   for (const file of data.files) add(file.path, file.bytes, 0o644);
   for (const file of virtualMeshCache) add(file.path, file.data, 0o644);

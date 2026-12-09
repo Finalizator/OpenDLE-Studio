@@ -82,12 +82,12 @@ export function skyImageBytes(src) {
  * Answers `{ texture, format, hdr, cube, width, height }`. `options.THREE` and `options.loaders`
  * exist so a test can drive the decode without a browser.
  */
-export async function decodeSkyImage({ src, format = null, name = '' }, options = {}) {
+export async function decodeSkyImage({ src, bytes: given = null, format = null, name = '' }, options = {}) {
   const THREE = options.THREE;
   if (!THREE) throw new Error('decodeSkyImage needs the three module');
   const kind = format || skyImageFormat({ name, src });
   if (!kind) throw new Error(`${name || 'That picture'} is not an image a sky can use`);
-  const { bytes } = skyImageBytes(src);
+  const bytes = given || skyImageBytes(src).bytes;
   if (kind === 'dds') {
     const { decodeDds } = await import('/shared/dds.js');
     const decoded = decodeDds(bytes);

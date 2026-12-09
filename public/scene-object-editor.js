@@ -1676,7 +1676,7 @@ export function createSceneObjectEditor({ callbacks }) {
     if (view3dPending) return view3dPending;
     view3dPending = (async () => {
       try {
-        view3d = await createScene3dView(dom.canvas3d);
+        view3d = await createScene3dView(dom.canvas3d, { loadModel: callbacks.loadModel });
         view3dSignature = '';
         sync3d(true);
         return view3d;

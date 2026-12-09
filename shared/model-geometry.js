@@ -5,7 +5,8 @@
 // a shape nobody could see was collided. Reading the triangles back out of the model closes it —
 // what is drawn is what is hit — and it means a ramp cut in Blockbench and one built by the ramp
 // tool are collided by the same code.
-import { decodeDataURI, modelAccessor, modelTriangleIndices, readModel } from './gltf.js';
+import { modelAccessor, modelTriangleIndices, readModel } from './gltf.js';
+import { modelPayload, modelPayloadKey, onModelPayloadRelease } from './model-payload.js';
 
 function identity() {
   return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
@@ -100,14 +101,21 @@ export function modelTriangles(json, binary) {
  */
 const triangleCache = new Map();
 const TRIANGLE_CACHE_LIMIT = 6;
+// A model held by reference keeps its triangles only as long as its bytes: the village's are tens
+// of megabytes the idle editor never reads.
+onModelPayloadRelease(key => triangleCache.delete(key));
 
 /** The triangles of a model asset, cached by its source so a rebuild does not reparse it. */
 export function modelAssetTriangles(asset, cache) {
   if (!asset || asset.kind !== 'model') return null;
-  const key = asset.src;
+  const key = modelPayloadKey(asset);
   if (cache?.has(key)) return cache.get(key);
   if (typeof key === 'string' && triangleCache.has(key)) return triangleCache.get(key);
-  const { json, binary } = readModel(decodeDataURI(asset.src), asset.format);
+  // A model held by reference whose bytes have not arrived yet: nothing to measure, and nothing
+  // cached, so the next call once they are here reads the real faces.
+  const bytes = modelPayload(asset);
+  if (!bytes) return null;
+  const { json, binary } = readModel(bytes, asset.format);
   const triangles = modelTriangles(json, binary || new Uint8Array());
   cache?.set(key, triangles);
   if (typeof key === 'string') {

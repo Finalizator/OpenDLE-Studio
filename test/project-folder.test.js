@@ -649,3 +649,23 @@ test('the payload route refuses anything that is not a stream of bytes', async t
   assert.equal(good.status, 200);
   assert.equal((await good.json()).bytes, 'RIFFaaaaWAVE'.length);
 });
+
+test('an HDR sky opens as the file it is, and the document still validates', () => {
+  const project = createProject();
+  project.assets = [...(project.assets || []), { id: 'nebula', name: 'nebula.exr', kind: 'sky', format: 'exr', width: 8, height: 4,
+    src: `data:image/x-exr;base64,${Buffer.from('not really an exr').toString('base64')}` }];
+  const { document, files } = packProject(project, { revision: 3 });
+  const stored = new Map(files.map(file => [file.path, file.bytes]));
+  const sky = document.project.assets.find(asset => asset.id === 'nebula');
+  assert.ok(stored.has(sky.file));
+  const read = [];
+  const opened = unpackProject(document, path => { read.push(path); return stored.get(path) || null; },
+    { reference: path => stored.has(path) });
+  const reopened = opened.project.assets.find(asset => asset.id === 'nebula');
+  assert.equal(reopened.src, undefined, 'no 63 MB base64 copy is held for an 8K EXR');
+  assert.equal(reopened.file, sky.file);
+  assert.equal(read.includes(sky.file), false, 'the file is not even read');
+  assert.doesNotThrow(() => validateProject(opened.project));
+  assert.throws(() => validateProject({ ...opened.project, assets: opened.project.assets.map(asset =>
+    asset.id === 'nebula' ? { ...asset, format: 'png', file: 'assets/nebula.png' } : asset) }), /HDR, EXR or DDS/);
+});

@@ -56,7 +56,95 @@ export async function gpuAdapterInfo(gpu = globalThis.navigator?.gpu) {
   }
 }
 
+/**
+ * Makes `createBuffer({ mappedAtCreation: true })` upload through `queue.writeBuffer` instead.
+ *
+ * three's WebGPU backend creates every vertex and index buffer mapped at creation. In Chromium a
+ * mapped range is shared memory between the page and the GPU process, and the pool it comes from
+ * keeps what it handed out: after a 217 MB model was uploaded, 590 MB stayed mapped in the page and
+ * again in the GPU process at idle, for buffers that were long unmapped. `writeBuffer` streams the
+ * same bytes through the bounded transfer ring, so nothing outlives the upload.
+ *
+ * The buffer handed back is the real `GPUBuffer`; only its `getMappedRange`/`unmap` are answered by
+ * the page until the first `unmap`, which writes the ranges and puts the browser's methods back.
+ * Buffers the page maps for reading or writing later are left alone.
+ */
+export function streamMappedBufferUploads(Device = globalThis.GPUDevice, usage = globalThis.GPUBufferUsage) {
+  const proto = Device?.prototype;
+  if (!proto?.createBuffer || !usage || proto.createBuffer.streamsUploads) return false;
+  const original = proto.createBuffer;
+  const mappable = usage.MAP_READ | usage.MAP_WRITE;
+  function createBuffer(descriptor) {
+    if (!descriptor?.mappedAtCreation || (descriptor.usage & mappable)) return original.call(this, descriptor);
+    const buffer = original.call(this, { ...descriptor, mappedAtCreation: false, usage: descriptor.usage | usage.COPY_DST });
+    const queue = this.queue;
+    const ranges = [];
+    buffer.getMappedRange = (offset = 0, size = buffer.size - offset) => {
+      const data = new ArrayBuffer(size);
+      ranges.push({ offset, data });
+      return data;
+    };
+    buffer.unmap = () => {
+      delete buffer.getMappedRange;
+      delete buffer.unmap;
+      for (const { offset, data } of ranges.splice(0)) queue.writeBuffer(buffer, offset, data);
+    };
+    return buffer;
+  }
+  createBuffer.streamsUploads = true;
+  proto.createBuffer = createBuffer;
+  return true;
+}
+
+/** The most picture data one `writeTexture` call sends; larger uploads go in strips of rows. */
+export const TEXTURE_STRIP_BYTES = 1024 * 1024;
+
+/**
+ * Splits a large `queue.writeTexture` into strips of rows no bigger than `TEXTURE_STRIP_BYTES`.
+ *
+ * The pixels of a `writeTexture` travel inside the command stream, and Chromium grows the memory it
+ * shares with the GPU process to fit the largest command and keeps it: a model's derived roughness
+ * maps, 16 MB apiece, left 226 MB of it in the page and again in the GPU process at idle. In strips
+ * the same pictures pass through a few megabytes. Block-compressed formats and arrays are written
+ * whole: their rows come in blocks, and they are not what grew it.
+ */
+export function stripTextureWrites(Queue = globalThis.GPUQueue, stripBytes = TEXTURE_STRIP_BYTES) {
+  const proto = Queue?.prototype;
+  if (!proto?.writeTexture || proto.writeTexture.writesStrips) return false;
+  const original = proto.writeTexture;
+  function writeTexture(destination, data, layout, size) {
+    const bytesPerRow = layout?.bytesPerRow;
+    const height = size?.height ?? 1;
+    const bytes = data?.byteLength ?? 0;
+    const format = destination?.texture?.format || '';
+    const plain = !Array.isArray(size) && !Array.isArray(destination?.origin)
+      && (size?.depthOrArrayLayers ?? 1) <= 1 && !/^(bc|etc2|eac|astc)/.test(format);
+    if (!plain || !(bytesPerRow > 0) || height < 2 || bytes <= stripBytes || bytesPerRow * height <= stripBytes) {
+      return original.call(this, destination, data, layout, size);
+    }
+    const view = ArrayBuffer.isView(data)
+      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+    const start = layout.offset || 0;
+    const origin = destination.origin || {};
+    const rows = Math.max(1, Math.floor(stripBytes / bytesPerRow));
+    for (let y = 0; y < height; y += rows) {
+      const count = Math.min(rows, height - y);
+      const from = start + y * bytesPerRow;
+      original.call(this,
+        { ...destination, origin: { x: origin.x || 0, y: (origin.y || 0) + y, z: origin.z || 0 } },
+        view.subarray(from, Math.min(view.length, from + count * bytesPerRow)),
+        { offset: 0, bytesPerRow, rowsPerImage: count },
+        { width: size.width, height: count, depthOrArrayLayers: 1 });
+    }
+  }
+  writeTexture.writesStrips = true;
+  proto.writeTexture = writeTexture;
+  return true;
+}
+
 export async function createBrowserRenderer(WebGPURenderer, canvas, environment) {
+  streamMappedBufferUploads();
+  stripTextureWrites();
   const restoration = contextRestorations.get(canvas);
   if (restoration) {
     const error = await restoration;

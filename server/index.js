@@ -2,7 +2,7 @@ import express from 'express';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { resolve, dirname, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { ProjectStore, projectSlug } from './store.js';
@@ -421,6 +421,7 @@ export function createApp({
     const target = req.query.platform || process.platform;
     const electron = runtime === 'bundled' ? await resolveDist({ target, root }) : null;
     const built = await createPortableBuild({ project, projectJson: JSON.stringify(project),
+      readAsset: path => store.readAssetFile(path),
       version: readEngineVersion(versionFile), platform: target, runtime,
       ...(electron ? { electronDist: electron.directory, electronVersion: electron.version } : {}) });
     res.set({ 'Content-Type': 'application/zip',
@@ -539,8 +540,13 @@ export function createApp({
   // One stored payload, streamed from the project folder. `?file=` is the name the document carries.
   app.get('/api/project/asset', (req, res, next) => {
     try {
-      const { bytes, mime } = store.assetPayload(String(req.query.file || ''));
-      res.set({ 'Content-Type': mime, 'Content-Length': String(bytes.length), 'Cache-Control': 'no-store' }).send(bytes);
+      // Streamed from disk: reading a 200 MB model into one Buffer to answer a fetch cost the server
+      // that much memory again, for every model the editor opened.
+      const { path, size, mime } = store.assetPayloadFile(String(req.query.file || ''));
+      res.set({ 'Content-Type': mime, 'Content-Length': String(size), 'Cache-Control': 'no-store' });
+      const stream = createReadStream(path);
+      stream.on('error', next);
+      stream.pipe(res);
     } catch (error) { next(error); }
   });
   app.put('/api/project', (req, res) => {
@@ -580,7 +586,8 @@ export function createApp({
   const exportProject = (req, res) => {
     const snapshot = req.method === 'POST'
       ? { project: validateProject(req.body?.project), revision: 0 } : store.snapshot();
-    const entries = projectZipEntries(snapshot.project, { revision: snapshot.revision });
+    const entries = projectZipEntries(snapshot.project, { revision: snapshot.revision,
+      read: path => store.readAssetFile(path) });
     const bytes = createZipArchive(entries, new Date());
     const slug = projectSlug(snapshot.project.title || 'project');
     res.set({ 'Content-Type': 'application/zip',

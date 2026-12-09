@@ -338,6 +338,10 @@ async function scenario(_context, steps, scriptletMode = false) {
       { timeout: process.env.OPENDLE_AUTOMATION_REFERENCE_WATER === '1' ? 60000 : 30000, label: 'a running level' })
       .catch(error => { check('the level starts', false, error.message); });
     check('the level starts', playState?.screen === 'playing', playState);
+    // A model is a file of the build fetched when a level that places it starts, not part of the
+    // document: every model the level names has to be in memory, and nothing else.
+    const models = await page.evaluate('window.__game.models()');
+    check('the level holds exactly the models it places', models.models === models.referenced, models);
     if (scriptletMode) {
       const counter = await waitForGame(page, `(() => {
         const node = document.querySelector('#hud [data-hud-id="${fpsCounterText}"] .hud-content');

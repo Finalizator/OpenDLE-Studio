@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
-import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, createWriteStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSET_DIRECTORY, PROJECT_FILE, assetDataUrl, assetFileName, assetMime, documentBytes, isFolderDocument,
-  packProject, readFolderFile, unpackProject } from './project-folder.js';
+  folderFileExists, folderFilePath, packProject, readFolderFile, unpackProject } from './project-folder.js';
 import { migrateModelFacing } from '../shared/entity-visuals.js';
 import { migrateEnemySpriteRules } from '../shared/sprite-animation.js';
 import { migratePropDeathStates } from '../shared/actors.js';
@@ -17,6 +17,7 @@ import { refreshShippedShaders } from '../shared/shaders.js';
 import { setShaderLibrary } from '../shared/shader-library.js';
 import { readShaderLibrary } from './shader-library.js';
 import { syncRampModels } from '../shared/ramp-model.js';
+import { payloadByFile } from '../shared/model-payload.js';
 
 // The shaders the engine ships are folders under `shaders/`, so the store reads them once at
 // start-up: everything that creates or refreshes a shipped effect works from that library.
@@ -111,7 +112,10 @@ function readSaved(file) {
   if (saved.version === 1) return { project: migrateGeneratedEnemyRules(migratePropDeathStates(migrateEnemySpriteRules(migrateModelFacing(saved)))), revision: 0 };
   if (isFolderDocument(saved)) {
     const directory = dirname(file);
-    const unpacked = unpackProject(saved, path => readFolderFile(directory, path));
+    // Models stay the files they are (see `shared/model-payload.js`): the client fetches the ones the
+    // open level draws, and the server never holds a base64 copy of a 200 MB model it does not use.
+    const unpacked = unpackProject(saved, path => readFolderFile(directory, path),
+      { reference: path => folderFileExists(directory, path) });
     return { ...unpacked, project: migrateGeneratedEnemyRules(migratePropDeathStates(migrateEnemySpriteRules(migrateModelFacing(unpacked.project)))) };
   }
   if (!Number.isSafeInteger(saved.revision) || saved.revision < 0) throw new Error('Saved project revision is invalid');
@@ -248,8 +252,21 @@ export class ProjectStore {
     const assets = join(directory, ASSET_DIRECTORY);
     mkdirSync(assets, { recursive: true });
     const oldDocument = existsSync(file) ? readFileSync(file) : null;
-    const { document, files } = packProject(project, { revision, immutableSections: true });
+    const { document, files, referenced } = packProject(project, { revision, immutableSections: true });
     const written = new Set();
+    // A model the document names by file is already on disk: in this folder for an ordinary save, or
+    // in the folder of the project open until now when this save adopts or promotes it under a new id.
+    for (const path of referenced) {
+      written.add(path);
+      const target = folderFilePath(directory, path);
+      if (!target) throw new Error(`Asset path ${path} leaves the project folder`);
+      if (existsSync(target)) continue;
+      const source = this.referencedSource(path);
+      if (!source) throw new Error(`${path} is not in the project folder or the upload cache. Import the model again.`);
+      mkdirSync(dirname(target), { recursive: true });
+      // A hard link costs no space and no time for a 200 MB model; a copy across file systems does.
+      try { linkSync(source, target); } catch { copyFileSync(source, target); }
+    }
     for (const payload of files) {
       written.add(payload.path);
       const target = join(directory, payload.path);
@@ -303,6 +320,9 @@ export class ProjectStore {
       for (const [index, asset] of (next.assets || []).entries()) {
         const file = transaction.assetFiles[index];
         if (file) asset.file = file; else delete asset.file;
+        // Its bytes are on disk now; keeping them in memory as base64 cost 1.33 bytes per byte of
+        // every model in the project for as long as it was open.
+        if (file && payloadByFile(asset)) delete asset.src;
       }
     }
     try { this.saveIndex(index); }
@@ -562,16 +582,32 @@ export class ProjectStore {
       title: document.title ?? null, temporary: Boolean(entry?.temporary) };
   }
 
-  /** One stored asset payload, as its bytes and its mime type. */
-  assetPayload(file) {
-    const folder = this.activeFolder();
-    const bytes = folder ? readFolderFile(folder, file) : null;
-    if (!bytes) {
+  /** Where one stored asset payload is on disk, its size and its mime type. */
+  assetPayloadFile(file) {
+    const path = this.referencedSource(file);
+    if (!path) {
       const error = new Error(`${file} is not in this project folder`);
       error.status = 404;
       throw error;
     }
-    return { bytes, mime: assetMime(file) };
+    return { path, size: statSync(path).size, mime: assetMime(file) };
+  }
+
+  /**
+   * Where a payload file the document names lives right now: beside the open project, or in the
+   * upload cache. `null` when it is in neither.
+   */
+  referencedSource(path) {
+    for (const directory of [this.activeFolder(), this.directory]) {
+      if (directory && folderFileExists(directory, path)) return folderFilePath(directory, path);
+    }
+    return null;
+  }
+
+  /** The bytes of a payload file the open project names, for an export that has to ship them. */
+  readAssetFile(path) {
+    const source = this.referencedSource(path);
+    return source ? readFileSync(source) : null;
   }
 
   /** The folder of the open project, which is where its asset files live. */
@@ -596,6 +632,8 @@ export class ProjectStore {
     for (const asset of project?.assets || []) {
       if (typeof asset.src === 'string' && asset.src) continue;
       if (typeof asset.file !== 'string' || !asset.file) continue;
+      // A model (or HDR sky) stays a reference: `writeProject` links its file into the folder being written.
+      if (payloadByFile(asset) && folder && folderFileExists(folder, asset.file)) continue;
       // Beside the project the document belongs to, or in the upload cache for a payload that
       // arrived before its project did.
       const bytes = (folder ? readFolderFile(folder, asset.file) : null)
@@ -712,8 +750,8 @@ export class ProjectStore {
     if (!existsSync(file)) return null;
     const directory = dirname(file);
     const name = `superseded-rev${this.revision}.json`;
-    const { document, files } = packProject(this.project, { revision: this.revision, immutableSections: true });
-    const paths = files.map(payload => payload.path);
+    const { document, files, referenced } = packProject(this.project, { revision: this.revision, immutableSections: true });
+    const paths = [...files.map(payload => payload.path), ...referenced];
     pruneSuperseded(directory);
     writeFileSync(join(directory, `${name}.tmp`), documentBytes(document), { mode: 0o600 });
     renameSync(join(directory, `${name}.tmp`), join(directory, name));
