@@ -52,6 +52,6 @@ child.on('exit', code => {
   for (const sample of samples) for (const key of Object.keys(sample)) if (key !== 'at') peak[key] = Math.max(peak[key] || 0, sample[key]);
   console.log(JSON.stringify({ code, peak, samples: samples.length,
     series: samples.map(sample => `${((sample.at - first) / 1000).toFixed(0)}s ${sample.all.toFixed(0)}/r${sample.renderer.toFixed(0)}/g${sample.gpu.toFixed(0)}`) }, null, 1));
-  const tail = output.split('\n').filter(Boolean).slice(-2).join('\n').slice(0, 500);
+  const tail = output.split('\n').filter(line => line.trim()).slice(-12).join('\n').slice(0, 1500);
   if (tail) console.log(tail);
 });

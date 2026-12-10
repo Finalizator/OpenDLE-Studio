@@ -45,7 +45,7 @@ import { liveProjectPlan, entityRepresentation, entityMediaSignature, modelOrien
   modelScalePivotOffset as entityModelScalePivotOffset, entityOrigin, spriteWorldBox, spritePlacement } from '/shared/entity-visuals.js';
 import { renderBufferSize } from '/shared/render-resolution.js';
 import { readModel, validateModelDocument } from '/shared/gltf.js';
-import { embeddedPayload, fetchPayload, modelPayload } from '/shared/model-payload.js';
+import { embeddedPayload, fetchPayload, modelPayload, modelPayloadReady } from '/shared/model-payload.js';
 import { registerSpecularGlossinessExtension } from './specular-glossiness.js';
 import { PANEL_DEFAULTS } from '/shared/panel.js';
 import { cloneNodeMaterial } from '/shared/node-material.js';
@@ -2926,6 +2926,9 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       }
       forgetPanel(id);
       unrenderable.delete(id);
+      missingPictures.delete(id);
+      // A placeholder is a report entry, not a drawing, but it names an object that is gone.
+      for (const key of [...placeholders.keys()]) if (key.endsWith(`:${id}`)) placeholders.delete(key);
     }
     // World bounds of what is actually drawn for an object, so the editor's
     // selection box matches the model instead of guessing from its sprite. The box
@@ -4632,19 +4635,20 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       required.add(next.environment?.skyAsset);
       for (const id of required) if (id && !textures.has(id)) return false; // new artwork needs a full reload
       // A model the scene has never loaded is decoded here and added as it arrives, so placing the
-      // first crate of a level does not re-decode every model already in it. Only one whose bytes
-      // have not arrived yet needs the full rebuild the caller falls back to.
+      // first crate of a level does not re-decode every model already in it. One whose bytes are not
+      // in memory is *asked for* rather than answered with a rebuild — the caller fetches it and
+      // asks again, which is what a full reload used to be spent on.
       const nextAssets = new Map((next.assets || []).map(asset => [asset.id, asset]));
       const missing = [...new Set(next.map.entities.map(entity => entity.modelAsset)
         .filter(id => id && !modelAssets.has(id)))];
-      const pending = new Set(missing.filter(id => {
+      const pending = new Set(), waiting = new Set();
+      for (const id of missing) {
         const asset = nextAssets.get(id);
-        return asset && asset.kind === 'model' && Boolean(modelPayload(asset));
-      }));
-      const needsReload = missing.some(id => !pending.has(id));
-      if (needsReload) return false;
+        if (!asset || asset.kind !== 'model') continue;
+        (modelPayloadReady(asset) ? pending : waiting).add(id);
+      }
       const plan = liveProjectPlan(next.map.entities, {
-        hasModel: id => modelAssets.has(id) || pending.has(id),
+        hasModel: id => modelAssets.has(id) || pending.has(id) || waiting.has(id),
         drawn: id => (worldNodes.has(id) ? 'media' : models.has(id) ? 'model' : panels.has(id) ? 'panel' : sprites.has(id) ? 'sprite' : null),
         drawnModel: id => models.get(id)?.assetId,
         drawnMedia: id => worldNodes.get(id)?.signature,
@@ -4681,13 +4685,22 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       // Objects that gained or lost their model swap representation, and new objects
       // appear without a reload. Runtime spawns are handled by the frame loop.
       const byId = new Map(project.map.entities.map(entity => [entity.id, entity]));
+      // An object that left the document leaves the scene with it. Nothing else removed it: a
+      // deleted model kept its meshes in the scene graph, so every placement and deletion left a
+      // copy behind — drawn, and never freed — which is what made an editing session climb.
+      for (const id of [...models.keys(), ...sprites.keys(), ...worldNodes.keys(), ...panels.keys(),
+        ...zoneMeshes.keys(), ...colliderBoxes.keys()]) {
+        if (!byId.has(id)) forgetEntity(id);
+      }
       for (const id of plan.swap) forgetEntity(id);
-      // An object whose model is still decoding is drawn the moment it lands, by `loadPlacedModel`.
+      // An object whose model is still coming is drawn the moment it lands, by `loadPlacedModel`.
       for (const id of plan.add) {
-        if (pending.has(byId.get(id)?.modelAsset)) continue;
+        const model = byId.get(id)?.modelAsset;
+        if (pending.has(model) || waiting.has(model)) continue;
         addEntity(byId.get(id));
       }
       for (const id of pending) void loadPlacedModel(id);
+      for (const id of waiting) options.onModelNeeded?.(id);
       return true;
     }
     /** The models this preview is decoding right now, so a burst of edits starts one load each. */

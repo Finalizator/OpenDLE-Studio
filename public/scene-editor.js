@@ -79,7 +79,8 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
   const view = await createPreview(canvas, project, state, { editor: true, engineSettings: tweaks,
     virtualMeshSettings: { ...tweaks, virtualMeshEnabled: tweaks.virtualMeshInEditor === true },
     onMediaError: message => { canvas.dataset.mediaError = message; },
-    onModelLoaded: id => callbacks.modelLoaded?.(id) });
+    onModelLoaded: id => callbacks.modelLoaded?.(id),
+    onModelNeeded: () => callbacks.modelNeeded?.() });
   const { scene, camera } = view;
   let sectors = sectorGeometry(project);
   let sectorById = new Map(sectors.map(sector => [sector.id, sector]));

@@ -174,3 +174,23 @@ whose planes do not really enclose a volume imports as degenerate polygons and h
 the PSS of every Electron process it spawns, per class (renderer, gpu, browser). The `peak.all` it
 prints is the number to quote: opening the real campaign's 3D view peaked at 5.3 GB before the
 virtual-mesh bake was taken out of the editor, and 3.1 GB after.
+
+Three scenarios exist only for measuring and are named with a leading underscore so they never read
+as feature checks:
+
+- `_real3d` opens `data/projects/my-first-opendle-world-42` in the 3D view and reports how long it
+  took and what it drew. `--no-vmesh` and `--gc` switch off virtual-mesh baking and force garbage
+  collection, which is how the bake's cost was separated from the rest.
+- `_addmodel` adds eight copies of a real level model to that campaign in the live 3D view, then
+  deletes them, and returns `before`, `grown`, `removed` and `problems`. It is the check for "adding
+  a model must not rebuild the scene". `rebuilds` must stay 1 and `removed` must equal `before`.
+- `_leak` moves and places objects in the automation document and reads the object count after each
+  phase; the count has to return to its starting value, so a mesh left behind by a deleted object
+  shows up as a number, not as a crash hours later.
+
+```sh
+node tools/automation/memory.mjs tools/automation/run.mjs _addmodel --port 3000
+```
+
+Note the missing `node` in front of `tools/automation/run.mjs`: `memory.mjs` spawns its argument
+list itself, so a leading `node` is taken as the script to load.

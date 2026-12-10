@@ -617,15 +617,28 @@ function render() {
   // place instead of disposing the renderer and reloading every texture.
   // A model the level just started using has to arrive before the scene can draw it, so the scene
   // is rebuilt once it has (`refreshScene` waits for it) instead of being updated without it.
-  const modelsMissing = sceneMode === '3d' && sceneModelsMissing(project).length > 0;
-  if (modelsMissing) loadModelPayloads();
-  if (sceneMode === '3d' && sceneEditor && !sceneLoading && !modelsMissing) {
-    let synced = false;
-    try { synced = sceneEditor.update(project); }
-    catch (error) { status(`3D update failed, reloading the scene: ${error.message}`, true); }
-    if (synced) { sceneProject = project; return; }
-  }
+  // A model the level has just started using is fetched and added to the running scene; the scene
+  // is only rebuilt when the renderer itself says it cannot take the change (new artwork), because
+  // rebuilding re-decodes every model in the level. This used to rebuild for a model too, which is
+  // what made placing one model cost a minute and climb the renderer's memory.
+  if (sceneMode === '3d' && sceneModelsMissing(project).length) loadModelPayloads();
+  if (updateSceneInPlace()) return;
   refreshScene();
+}
+/**
+ * Hands the current document to the running 3D scene, without rebuilding it.
+ *
+ * Answers whether the scene took it. A model whose bytes are not in memory yet is fetched and the
+ * scene asks again when they land (`onModelNeeded` below), so an edit never pays for the whole
+ * level being decoded again.
+ */
+function updateSceneInPlace() {
+  if (sceneMode !== '3d' || !sceneEditor || sceneLoading || !project) return false;
+  let synced = false;
+  try { synced = sceneEditor.update(project); }
+  catch (error) { status(`3D update failed, reloading the scene: ${error.message}`, true); }
+  if (synced) sceneProject = project;
+  return synced;
 }
 async function refreshScene() {
   if (sceneMode !== '3d' || sceneLoading || !project) return;
@@ -727,6 +740,14 @@ async function refreshScene() {
       },
       grid: () => Number($('grid').value),
       engineSettings: () => readEngineTweaks(),
+      modelNeeded: () => {
+        // The renderer wants a model it has no bytes for: fetch them, then hand the document over
+        // again so it lands in the running scene. Once per edit — a model whose file cannot be read
+        // must not turn into a fetch loop.
+        if (payloadRetryVersion === editVersion) return;
+        payloadRetryVersion = editVersion;
+        void loadModelPayloads().then(() => { updateSceneInPlace(); });
+      },
       modelLoaded: id => {
         // A model added to the running scene has its own payload released like any other: the
         // scene holds what it drew.
@@ -7114,6 +7135,8 @@ const modelsToLoad = target => missingModelPayloads(target, previewModels).filte
 // The payloads the open 3D scene was built from. An in-place update clones what the scene already
 // decoded, so a model in this set needs no bytes until the scene is rebuilt.
 let sceneModelKeys = new Set();
+/** The edit a model fetch was last started for, so a model that cannot be read is asked for once. */
+let payloadRetryVersion = -1;
 const sceneModelsMissing = target => modelsToLoad(target).filter(asset => !sceneModelKeys.has(modelPayloadKey(asset)));
 
 /**

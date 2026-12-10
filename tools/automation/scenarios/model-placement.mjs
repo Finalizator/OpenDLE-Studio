@@ -58,9 +58,18 @@ export async function run({ page }) {
     project.map.entities.find(entity => entity.id === 'second').x += 32;
     window.__opendle.setProject(project); })()`);
   await wait(600);
-  const moved = await page.evaluate(`(() => { const stats = window.__opendle.sceneStats();
-    return { objects: stats.objects, rebuilds: Number(document.getElementById('scene-3d').dataset.rebuilds || 0) }; })()`);
+  const moved = await seen();
   check('moving it afterwards does not rebuild either', moved.rebuilds === before.rebuilds, moved);
+
+  // Deleting it takes its meshes with it. An object that left the document used to stay in the
+  // scene graph — drawn, and never freed — which is what made an editing session climb.
+  await page.evaluate(`(() => { const project = window.__opendle.project();
+    project.map.entities = project.map.entities.filter(entity => entity.id !== 'second');
+    window.__opendle.setProject(project); })()`);
+  await wait(800);
+  const deleted = await seen();
+  check('deleting it leaves nothing behind', deleted.objects === before.objects, { before, deleted });
+  check('and does not rebuild the scene', deleted.rebuilds === before.rebuilds, deleted);
   const errors = await page.evaluate('window.__opendle.errors()');
   check('no errors were logged', !errors?.length, errors);
   return steps;
