@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { addEmptyLevel } from '../shared/game-levels.js';
 import { createProject, validateProject } from '../shared/project.js';
 import { installEngineScripts } from '../shared/engine-script.js';
 import { installAddon, removeAddon } from '../shared/addons.js';
@@ -351,4 +352,30 @@ test('a preview clone carries only the level it is about to play', () => {
   assert.deepEqual(project.game.levels[1].data, { map: { walls: [{ id: 'w2' }] } });
   assert.equal(stripInactiveLevels(createProject(), 'MAP01').game, undefined,
     'a single-level project has no level list to strip');
+});
+
+test('a new layout is an empty map, and the project it was made from becomes its first level', () => {
+  const project = cloneForLevelSwitch(createProject());
+  const id = addEmptyLevel(project);
+  // Naming and ids are derived from the layouts already there, so two in a row do not collide.
+  assert.equal(id, 'layout-2');
+  assert.deepEqual(project.game.levels.map(level => level.name), ['My first OpenDLE world', 'Layout 2']);
+  selectGameLevel(project, id);
+  assert.equal(project.game.active, id);
+  // Empty on purpose: the map is where the first room gets drawn.
+  assert.deepEqual(project.map.vertices, []);
+  assert.deepEqual(project.map.walls, []);
+  assert.deepEqual(project.map.sectors, []);
+  assert.deepEqual(project.map.brushes, []);
+  assert.deepEqual(project.map.entities.map(entity => entity.type), ['player']);
+  assert.deepEqual(project.events, []);
+  // An empty layout is a map that has nothing in it yet, not a broken one.
+  assert.doesNotThrow(() => validateProject(project));
+  assert.equal(addEmptyLevel(project), 'layout-3');
+});
+
+test('a map with vertices still needs its walls', () => {
+  const project = createProject();
+  project.map.walls = project.map.walls.slice(0, 1);
+  assert.throws(() => validateProject(project), /needs at least three vertices and walls/);
 });

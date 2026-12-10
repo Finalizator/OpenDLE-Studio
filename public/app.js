@@ -105,6 +105,7 @@ import { askDeleteObject } from './delete-object.js';
 import { entityReferences, referenceLabel } from '/shared/references.js';
 import { assetUsage, removeAsset } from '/shared/asset-removal.js';
 import { addCollisionNode } from '/shared/scene-nodes.js';
+import { addEmptyLevel, uniqueLevelId } from '/shared/game-levels.js';
 import { COLLISION_MODE_LABELS } from '/shared/model-collision.js';
 import { openAssetPicker, PICTURE_KINDS, MODEL_KINDS } from './asset-picker.js';
 import { captureModelPreview, modelPreviewAllowed } from './model-thumbnail.js';
@@ -1287,6 +1288,7 @@ function renderLayoutTree() {
     return entry;
   }));
 }
+$('new-layout').addEventListener('click', guard(newLayout));
 $('game-level').addEventListener('change', guard(() => switchLevel($('game-level').value)));
 for (const [id, key] of [['game-next-level', 'next'], ['game-secret-level', 'secretNext'], ['game-entry-level', 'entry']])
   $(id).addEventListener('change', guard(() => {
@@ -8507,16 +8509,7 @@ $('new').addEventListener('click', guard(async () => {
  * Layouts section with the rest of the project's levels.
  */
 let pendingMapImport = null;
-function levelIdFor(project, name) {
-  const base = String(name).replace(/\.map$/i, '').toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'layout';
-  const taken = new Set((project.game?.levels || []).map(level => level.id));
-  if (!taken.has(base)) return base;
-  for (let index = 2; ; index++) {
-    const candidate = `${base}-${index}`;
-    if (!taken.has(candidate)) return candidate;
-  }
-}
+const levelIdFor = uniqueLevelId;
 
 /**
  * A level document for the imported map: the shared starter's shape, with an empty map and no
@@ -8557,6 +8550,27 @@ function addMapAsLayout(project, parsed, { assets = [], textures } = {}) {
     assetIds: fresh.map(asset => asset.id), next: null, secretNext: null });
   selectGameLevel(project, id);
   return id;
+}
+
+/**
+ * "+ New layout": an empty map beside the one being edited, opened ready to draw in.
+ *
+ * A project with a single document becomes a campaign the way an imported map makes it one — the
+ * open map is saved as its first layout — so nothing in front of the mapper is lost. The new layout
+ * is empty on purpose: an empty level is where a room gets drawn, and filling it with a starter room
+ * that then has to be deleted first is not the same thing.
+ */
+function newLayout() {
+  const next = cloneForLevelSwitch(project);
+  const id = addEmptyLevel(next);
+  selection = null; scriptScope = '$all'; scenePose = null;
+  selectGameLevel(next, id);
+  const name = next.game.levels.find(level => level.id === id)?.name || id;
+  commit(next, `Layout "${name}" added and opened`);
+  mapNeedsDraw = true;
+  render();
+  fitMap();
+  status(`Layout "${name}" created. Draw its first room with the brush tools, or place a model.`);
 }
 
 function reportMapImport(parsed, summary) {

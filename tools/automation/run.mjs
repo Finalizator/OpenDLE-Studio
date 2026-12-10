@@ -32,6 +32,7 @@ const scenarios = {
   'transform-mode': () => import('./scenarios/transform-mode.mjs'),
   'collision-simplify': () => import('./scenarios/collision-simplify.mjs'),
   'model-placement': () => import('./scenarios/model-placement.mjs'),
+  'new-layout': () => import('./scenarios/new-layout.mjs'),
   _real3d: () => import('./scenarios/_real3d.mjs'),
   'scenes-collision': () => import('./scenarios/scenes-collision.mjs'),
   'model-pivot': () => import('./scenarios/model-pivot.mjs'),

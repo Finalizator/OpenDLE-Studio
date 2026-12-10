@@ -1,5 +1,5 @@
 import { LIMITS } from './limits.js';
-import { cloneProjectForEdit } from './project.js';
+import { cloneProjectForEdit, createProject } from './project.js';
 import { resolveMusicAsset, musicReport } from './music.js';
 import { resolveString } from './language.js';
 import { engineCommand } from './engine-script.js';
@@ -99,7 +99,8 @@ export function gameLevelAssetIds(project) {
   // A game-wide sheet's rules are not in any level's data, but the artwork they name still has to
   // travel with every level they run on.
   visit(gameScopedSheets(project) || {});
-  const assets = new Map(project.assets.map(asset => [asset.id, asset]));
+  // A project that has never held an asset has no list yet; it is not a level with artwork.
+  const assets = new Map((project.assets || []).map(asset => [asset.id, asset]));
   // Rotation tables can refer back to their base frame or to other tables.
   for (const id of references) visit(assets.get(id)?.rotations);
   // Sprite clips belong to the game as a whole, and a projectile's artwork is only
@@ -135,7 +136,7 @@ export function gameLevelAssetIds(project) {
     }
   }
   // Skies travel with every level: a script can ChangeSky to one no map thing names.
-  return project.assets.filter(asset => ['sound', 'music', 'sky'].includes(asset.kind) || references.has(asset.id)).map(asset => asset.id);
+  return (project.assets || []).filter(asset => ['sound', 'music', 'sky'].includes(asset.kind) || references.has(asset.id)).map(asset => asset.id);
 }
 
 /**
@@ -198,6 +199,67 @@ export function selectGameLevel(project, id) {
   applyGameScopedSheets(project, scoped);
   game.active = id;
   return project;
+}
+
+/**
+ * A map with no geometry at all: the shared starter's shape, an empty level, and the one player the
+ * validator requires.
+ *
+ * This is what "+ New layout" adds beside the map being edited. The brushes, sectors, walls and
+ * objects are empty, so the mapper draws the first room; the events, timesheets and variables are
+ * empty because they describe a level that has nothing in it yet, and a rule that names an object
+ * this map does not have would be a broken rule from the moment it was created.
+ */
+export function blankLevelData() {
+  const data = levelData(createProject());
+  const player = data.map.entities.find(entity => entity.type === 'player');
+  data.map = { vertices: [], walls: [], sectors: [], entities: [{ ...player, x: 0, y: 0 }], brushes: [] };
+  data.events = [];
+  data.timesheets = [];
+  data.paths = [];
+  data.variables = {};
+  return data;
+}
+
+/** A level id no other level uses, from a name: `My Room` becomes `my-room` (then `my-room-2`). */
+export function uniqueLevelId(project, name) {
+  const base = String(name).replace(/\.(map|bsp)$/i, '').toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'layout';
+  const taken = new Set((project.game?.levels || []).map(level => level.id));
+  if (!taken.has(base)) return base;
+  for (let index = 2; ; index++) {
+    const candidate = `${base}-${index}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+}
+
+/** The next free `Layout N`, so two new layouts in a row are not both called Layout 2. */
+export function uniqueLevelName(project) {
+  const taken = new Set((project.game?.levels || []).map(level => level.name));
+  for (let index = (project.game?.levels?.length || 0) + 1; ; index++) {
+    const name = `Layout ${index}`;
+    if (!taken.has(name)) return name;
+  }
+}
+
+/**
+ * Adds an empty layout and answers its id, making the open document the first layout of a project
+ * that had only one.
+ *
+ * The current document becomes a level exactly as an imported map beside it would, so nothing that
+ * was open is lost: `selectGameLevel` saves it when the caller switches.
+ */
+export function addEmptyLevel(project, { name } = {}) {
+  if (!project.game) {
+    const firstId = uniqueLevelId(project, project.title);
+    project.game = { version: 1, levels: [], entry: firstId, active: firstId };
+    project.game.levels.push({ id: firstId, name: project.title, data: levelData(project),
+      assetIds: project.assets?.length ? gameLevelAssetIds(project) : [], next: null, secretNext: null });
+  }
+  const levelName = name || uniqueLevelName(project);
+  const id = uniqueLevelId(project, levelName);
+  project.game.levels.push({ id, name: levelName, data: blankLevelData(), assetIds: [], next: null, secretNext: null });
+  return id;
 }
 
 export function nextGameLevel(game, secret = false) {

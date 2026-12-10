@@ -869,9 +869,13 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
   array(walls, 'Walls', LIMITS.walls);
   array(entities, 'Entities', LIMITS.entities);
   // A map is either sector geometry (walls and vertices) or authored brushes. An imported
-  // Quake-family map is brush-only, so it must not be refused for having no sectors.
-  assert((vertices.length >= 3 && walls.length >= 3) || brushes.length > 0,
+  // Quake-family map is brush-only, so it must not be refused for having no sectors; a layout made
+  // with "+ New layout" is not refused either, because an empty one is where drawing starts — it is
+  // a map with nothing in it yet, not a map that lost its geometry.
+  assert((vertices.length >= 3 && walls.length >= 3) || brushes.length > 0 || !vertices.length && !walls.length && !brushes.length,
     'A map needs at least three vertices and walls, or at least one brush');
+  assert(vertices.length >= 3 ? walls.length >= 3 : !vertices.length && !walls.length,
+    'A map with vertices needs its walls: a half-drawn outline is not a map');
   const ids = new Set();
   const unique = (item, label) => {
     object(item, label);
