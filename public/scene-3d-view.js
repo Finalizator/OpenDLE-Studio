@@ -322,9 +322,9 @@ export async function createScene3dView(canvas, { loadModel = null } = {}) {
   /**
    * A generated collision shape, drawn the way Godot draws debug collision.
    *
-   * The shape is measured from the parent node's own geometry, so the preview is built from the
-   * same model the parent draws: its faces for a trimesh, the hull of those faces for a convex
-   * shape, and the box the collider is for a bounding box. Nothing is drawn until the node's own
+   * The shape is what the body is built from — a generated collision mesh when there is one, and
+   * otherwise the parent's own geometry: its faces for a trimesh, the hull of those faces for a
+   * convex shape, and the box the collider is for a bounding box. Nothing is drawn until the node's own
    * Show collision mesh is on — a shape that is always visible is a shape you cannot tell from
    * artwork.
    */
@@ -332,7 +332,9 @@ export async function createScene3dView(canvas, { loadModel = null } = {}) {
     const collision = entity.collision;
     if (!collision.show) return group;
     const parent = entities.find(item => item.id === entity.parentId);
-    const asset = parent?.modelAsset ? assetsById.get(parent.modelAsset) : null;
+    // What is drawn is the collider: the simplified mesh when one was generated, or the model.
+    const asset = (collision.asset && assetsById.get(collision.asset))
+      || (parent?.modelAsset ? assetsById.get(parent.modelAsset) : null);
     const material = new THREE.MeshBasicMaterial({ color: COLLISION_COLOR, wireframe: true,
       transparent: true, opacity: .85, depthWrite: false });
     const scale = Math.max(.001, Number(parent?.modelScale) || 32);

@@ -5,8 +5,9 @@ import { ShapeUtils, Vector2 } from 'three';
 import { createPhysics } from '../shared/physics.js';
 import { createProject, validateProject } from '../shared/project.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
-import { encodeGLB } from '../shared/gltf.js';
+import { encodeGLB, meshGLB } from '../shared/gltf.js';
 import { holdModelPayload } from '../shared/model-payload.js';
+import { collisionPhysics } from '../shared/scene-nodes.js';
 
 await R.init();
 const triangulate = (outer, holes) => ShapeUtils.triangulateShape(outer.map(point => new Vector2(point.x, point.y)),
@@ -87,4 +88,45 @@ test('terrain written in map units keeps its exact surface however detailed it i
   state.physics = createPhysics(project, state, R, triangulate);
   t.after(() => state.physics.dispose());
   assert.deepEqual(state.physics.collisionNotes(), [], 'nothing was approximated');
+});
+
+test('a generated collider is built from its own simplified mesh, not from the model it draws', t => {
+  const project = createProject();
+  project.events = [];
+  const drawn = denseModelAsset(60);
+  // The collider is a single flat plate high above the object's own surface: if the body read the
+  // model instead, the player would land on the model.
+  const plate = { id: 'asset_plate', name: 'plate.glb', kind: 'model', format: 'glb', file: 'plate.glb', animations: [] };
+  holdModelPayload(plate, meshGLB({ positions: new Float32Array([-2, 1, -2, 2, 1, -2, 2, 1, 2, -2, 1, 2]),
+    indices: new Uint32Array([0, 1, 2, 0, 2, 3]) }));
+  project.assets = [...(project.assets || []), drawn, plate];
+  project.map.entities.push({ id: 'slab', name: 'Slab', type: 'decoration', x: 0, y: 64, angle: 0, modelAsset: drawn.id,
+    modelScale: 32, physics: { body: 'fixed', shape: 'model', modelCollision: 'trimesh', collisionAsset: plate.id,
+      width: 32, height: 8, depth: 32, radius: 16, mass: 1, friction: .7, restitution: 0, sensor: false, lockRotation: true } });
+  validateProject(project);
+  const state = createRuntime(project);
+  state.physics = createPhysics(project, state, R, triangulate);
+  t.after(() => state.physics.dispose());
+  // Inside the room, above the plate: a trimesh is two-sided, and a player whose head is through
+  // the ceiling is pushed out of it instead of falling.
+  state.player.x = 0; state.player.y = 64; state.player.z = 60;
+  state.physics.teleport('player', 0, 64, 60);
+  for (let frame = 0; frame < 180; frame++) stepRuntime(project, state, 1 / 60, new Set());
+  // The plate is one model unit up, which at 32 units a unit is 32 above the floor — the drawn
+  // model's own surface is at the floor, so landing there would mean the body ignored the asset.
+  assert.ok(Math.abs(state.player.z - 32) <= 4, `the player stands on the plate (z=${Math.round(state.player.z)})`);
+});
+
+test('a collision node hands its simplified mesh to the body it makes', () => {
+  const entities = [
+    { id: 'parent', name: 'Car', type: 'decoration', x: 0, y: 0, modelAsset: 'asset_car' },
+    { id: 'shape', name: 'Collision shape', type: 'decoration', parentId: 'parent', collision: { mode: 'trimesh', body: 'fixed',
+      asset: 'asset_simplified', faces: { from: 184570, to: 18457 }, width: 100, height: 100, depth: 100 } },
+  ];
+  const config = collisionPhysics(entities, entities[1]);
+  assert.equal(config.modelCollision, 'trimesh');
+  assert.equal(config.collisionAsset, 'asset_simplified');
+  const exact = collisionPhysics([entities[0], { ...entities[1], collision: { ...entities[1].collision, asset: undefined } }],
+    { ...entities[1], collision: { ...entities[1].collision, asset: undefined } });
+  assert.equal(exact.collisionAsset, undefined, 'an exact collider names no separate mesh');
 });

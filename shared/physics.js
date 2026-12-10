@@ -726,7 +726,8 @@ export function createPhysics(project, state, R, triangulate) {
    * its hull, which is at least honest about being a solid; it is not silently passed through.
    */
   function modelCollider(entity, config, height) {
-    const asset = (project.assets || []).find(item => item.id === entity.modelAsset);
+    // A generated collider may be its own simplified mesh; the object keeps drawing its model.
+    const asset = (project.assets || []).find(item => item.id === (config.collisionAsset || entity.modelAsset));
     const triangles = modelAssetTriangles(asset, modelCache);
     const scale = (Number(entity.modelScale) || 32) / PHYSICS_SCALE;
     // One model, several colliders: `modelColliderShapes` explains why a detailed mesh is not a

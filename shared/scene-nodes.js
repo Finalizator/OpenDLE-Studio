@@ -94,6 +94,8 @@ export function collisionPhysics(entities, entity) {
   const depth = Math.max(.1, Number(collision.depth) || 32);
   return {
     body, shape: mode === 'box' ? 'box' : 'model', ...(mode === 'box' ? {} : { modelCollision: mode }),
+    // A simplified collider is its own mesh asset; the object still draws the model it always did.
+    ...(mode !== 'box' && collision.asset ? { collisionAsset: collision.asset } : {}),
     width, height, depth, radius: Math.max(width, depth) / 2,
     mass: 1, friction: .7, restitution: 0, sensor: false, lockRotation: body !== 'dynamic',
   };
@@ -130,7 +132,7 @@ export function applyCollisionNodes(entities) {
  * The size is measured once and kept on the node, so the runtime needs no model parsing to build
  * the box a primitive or a bounding-box shape uses, and the node stays readable in the project.
  */
-export function addCollisionNode(scene, parentId, { asset = null, mode = 'trimesh', body = null, cache = null } = {}) {
+export function addCollisionNode(scene, parentId, { asset = null, mode = 'trimesh', body = null, cache = null, mesh = null } = {}) {
   const parent = (scene.entities || []).find(entity => entity.id === parentId);
   if (!parent) throw new Error('Select the node that should become solid');
   if (parent.collision) throw new Error('A collision shape cannot have a collision shape of its own');
@@ -150,6 +152,9 @@ export function addCollisionNode(scene, parentId, { asset = null, mode = 'trimes
     x: parent.x, y: parent.y, ...(parent.z !== undefined ? { z: parent.z } : { elevation: parent.elevation || 0 }),
     angle: parent.angle || 0, parentId,
     collision: { mode: chosen, body: chosenBody, show: false,
+      // `mesh` is a simplified collider: an asset holding the faces the physics world reads, and
+      // the counts it was made from, so the node says how coarse it is.
+      ...(mesh && chosen !== 'box' ? { asset: mesh.id, faces: mesh.faces } : {}),
       width: Math.max(.1, volume.width * scale), height: Math.max(.1, volume.height * scale),
       depth: Math.max(.1, volume.depth * scale) },
   });

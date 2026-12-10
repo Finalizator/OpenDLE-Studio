@@ -18,9 +18,11 @@ import { createRampProfileEditor } from './ramp-profile-editor.js';
 import { geometryEdges, snapGeometryPoint, snapGeometrySurface, cutLevelGeometry,
   createWallOpening, validateWallOpening, extrudeWallOpening } from '/shared/geometry-cut.js';
 import { createGeometryCutTool } from './geometry-cut-tool.js';
-import { bundleModel, dataURI, decodeDataURI } from '/shared/gltf.js';
+import { bundleModel, dataURI, decodeDataURI, meshGLB } from '/shared/gltf.js';
 import { terrainEntity, modelBounds } from '/shared/terrain-surface.js';
 import { modelAssetTriangles } from '/shared/model-geometry.js';
+import { simplifyTriangles } from '/shared/mesh-simplify.js';
+import { TRIMESH_TRIANGLE_BUDGET as MODEL_TRIMESH_BUDGET } from '/shared/model-collider.js';
 import { holdModelPayload, modelPayloadKey, modelPayloadReady, payloadByFile, referencedModelAssets, releaseModelPayloads,
   setPayloadFetcher } from '/shared/model-payload.js';
 import { ensureModelPayloads, missingModelPayloads } from './model-payloads.js';
@@ -3128,10 +3130,20 @@ function renderInspector() {
           parent.append(make('h2', 'Collision mesh'));
           const shape = collisionShapeOf(item.id);
           if (shape) {
-            parent.append(make('p', `${shape.name} is a ${(COLLISION_MODE_LABELS[shape.collision.mode] || shape.collision.mode).toLowerCase()} collider measured from this model's own geometry. It moves, turns and scales with the object, it is never drawn in play, and its wireframe is drawn in the node editor once Show collision mesh is on.`, 'info'));
+            const faces = shape.collision.faces;
+            parent.append(make('p', `${shape.name} is a ${(COLLISION_MODE_LABELS[shape.collision.mode] || shape.collision.mode).toLowerCase()} collider `
+              + `${faces ? `simplified from ${faces.from.toLocaleString()} of this model's faces to ${faces.to.toLocaleString()}` : "measured from this model's own geometry"}`
+              + '. It moves, turns and scales with the object, it is never drawn in play, and its wireframe is drawn in the node editor once Show collision mesh is on.', 'info'));
           } else {
+            // The detail is picked before generating: it decides the mesh stored with the object,
+            // not something re-decided while the level plays.
+            field(parent, 'Collision detail', select(COLLISION_DETAILS, collisionDetail,
+              value => { collisionDetail = value; renderInspector(); }));
             parent.append(button('Generate collision mesh', guard(() => generateCollisionForObject(item.id))));
-            parent.append(make('p', 'Makes this model solid from its own faces, the way Godot\'s mesh menu does: the object becomes a node scene with a CollisionShape3D under it, and the scene instance takes the model\'s place. Nothing is drawn until you turn on Show collision mesh in the node editor.', 'info'));
+            parent.append(make('p', collisionDetail === 'exact'
+              ? 'Makes this model solid from its own faces, the way Godot\'s mesh menu does: the object becomes a node scene with a CollisionShape3D under it, and the scene instance takes the model\'s place. Nothing is drawn until you turn on Show collision mesh in the node editor.'
+              : 'Simplifies this model to a collider of its own before making it solid, with quadric error metrics — the simplifier the virtual-mesh builder uses inside each cluster — so the surface stays where the model\'s surface is instead of merely having fewer faces. The object keeps drawing the full model; only the body is coarse.', 'info'));
+            parent.append(make('p', `A collider of up to ${MODEL_TRIMESH_BUDGET.toLocaleString()} faces is used exactly. Above that the physics world builds it from convex parts, because a trimesh the player stands inside costs the character controller a frame; simplifying under that line keeps the surface exactly as simplified.`, 'info'));
           }
         }
         }
@@ -5079,7 +5091,8 @@ function renderAssets() {
     folder.classList.toggle('selected', option.value === filter);
     return folder;
   }));
-  const assets = filter === 'scene' ? [] : (project.assets || []).filter(asset => (filter === 'all' || asset.kind === filter) && asset.name.toLowerCase().includes(search));
+  // Generated collision meshes are bodies, not artwork: they belong to their object, not to the shelf.
+  const assets = filter === 'scene' ? [] : (project.assets || []).filter(asset => !asset.collisionOnly && (filter === 'all' || asset.kind === filter) && asset.name.toLowerCase().includes(search));
   if (filter === 'scene') {
     for (const scene of project.scenes || []) {
       const tile = make('div', undefined, 'asset-tile');
@@ -9247,6 +9260,22 @@ function collisionShapeOf(id) {
 }
 
 /**
+ * How much of a model a generated collider keeps: `exact` is every face, a smaller number is the
+ * share of faces to simplify it to. Chosen before generating, because it decides the mesh stored
+ * with the object rather than something applied while it plays.
+ */
+let collisionDetail = 'exact';
+const COLLISION_DETAILS = [
+  ['exact', 'Exact (every face)'],
+  ['0.5', 'Half the faces'],
+  ['0.2', 'A fifth'],
+  ['0.1', 'A tenth'],
+  ['0.05', 'A twentieth'],
+  ['0.02', 'A fiftieth'],
+  ['0.01', 'A hundredth'],
+];
+
+/**
  * Godot's Mesh > Create Collision Shape, for an object in the layout.
  *
  * Godot turns the mesh it is given into a CollisionShape3D child and, for a file imported with the
@@ -9262,6 +9291,9 @@ async function generateCollisionForObject(id) {
   const model = placed?.modelAsset && (project.assets || []).find(candidate => candidate.id === placed.modelAsset);
   if (model && !modelPayloadReady(model)) await modelsReady(project);
   if (model && !modelPayloadReady(model)) throw new Error(`The model of ${placed.name} could not be loaded, so it has no triangles to collide with`);
+  // A simplified collider is simplified here, once, and stored: it is the same shape in play
+  // wherever the player is, which a distance-based level of detail could not promise.
+  const simplified = collisionDetail === 'exact' ? null : await simplifiedColliderFor(model, placed.name);
   const entity = project.map.entities.find(candidate => candidate.id === id);
   if (!entity) throw new Error('That object no longer exists');
   if (entity.collision) throw new Error('A collision shape cannot have a collision shape of its own');
@@ -9277,17 +9309,58 @@ async function generateCollisionForObject(id) {
       name: uniqueSceneName(entity.name),
       prepare: captured => {
         const node = captured.entities.find(copy => copy.modelAsset === entity.modelAsset) || captured.entities[0];
-        addCollisionNode(captured, node.id, { asset });
+        addCollisionNode(captured, node.id, { asset,
+          ...(simplified ? { mesh: { id: simplified.asset.id, faces: simplified.faces } } : {}) });
       },
     });
+    // The mesh the collider reads is part of the project like any other asset.
+    if (simplified) next.assets.push(simplified.asset);
     rootId = placed.group.rootId; sceneName = scene.name;
   }, 'Collision mesh generated as a node scene');
   if (rootId) {
     selection = { kind: 'entity', id: rootId };
     render();
   }
-  status(`Collision mesh generated: ${entity.name} is now the node scene "${sceneName}" with a CollisionShape3D under it. Turn on Show collision mesh in the node editor to see the shape.`);
+  const faces = simplified ? ` from ${simplified.faces.from.toLocaleString()} faces simplified to ${simplified.faces.to.toLocaleString()}` : '';
+  status(`Collision mesh generated${faces}: ${entity.name} is now the node scene "${sceneName}" with a CollisionShape3D under it. Turn on Show collision mesh in the node editor to see the shape.`);
   releaseIdleModels();
+}
+
+/**
+ * The simplified collider for a model, as a model asset the physics world can read.
+ *
+ * Simplification is quadric edge collapse — the same algorithm the virtual-mesh builder runs per
+ * cluster — because what collision needs is a surface that stays where the model's surface is, not
+ * one that merely has fewer triangles. A mesh small enough to collide with anyway is left alone.
+ */
+async function simplifiedColliderFor(model, name) {
+  const triangles = modelAssetTriangles(model, new Map());
+  if (!triangles?.positions?.length) throw new Error(`${name}'s model has no readable triangles to simplify`);
+  const from = triangles.indices.length / 3;
+  const share = Math.min(1, Math.max(.001, Number(collisionDetail) || 1));
+  const target = Math.max(4, Math.round(from * share));
+  if (target >= from) return null;
+  // Seconds, not milliseconds, for a detailed model: the status line says what is happening.
+  let lastReport = 0;
+  const started = performance.now();
+  const simplified = await simplifyTriangles(triangles, target, {
+    onProgress: (done, total) => {
+      const now = performance.now();
+      if (now - lastReport < 250) return;
+      lastReport = now;
+      status(`Simplifying ${name}'s collision: ${Math.round(done / total * 100)}% ...`);
+    },
+  });
+  if (!simplified.triangles) throw new Error(`${name}'s collision mesh could not be simplified`);
+  const glb = meshGLB(simplified);
+  const file = new File([glb], `${String(name || 'collision').slice(0, 60)}-collision.glb`, { type: 'model/gltf-binary' });
+  const bundled = await bundleModel(file, [], newId('asset'));
+  status(`${name}: ${from.toLocaleString()} faces simplified to ${simplified.triangles.toLocaleString()} `
+    + `in ${((performance.now() - started) / 1000).toFixed(1)} s.`);
+  // `collisionOnly` keeps it out of the assets list: it is a body, not artwork.
+  return { asset: { ...bundled.asset, name: `${name || 'Model'} collision mesh`.slice(0, 100),
+    collisionOnly: true, ...(bundled.warnings?.length ? { importWarnings: bundled.warnings } : {}) },
+    faces: { from, to: simplified.triangles } };
 }
 
 function captureSceneFromSelection(scope) {

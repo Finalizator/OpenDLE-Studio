@@ -310,6 +310,42 @@ export function encodeGLB(json, binary) {
   return result;
 }
 
+/**
+ * A standalone GLB holding one mesh, which is what a generated collision mesh is.
+ *
+ * Positions are model-space floats and indices are 32-bit, so a simplified collider of any size
+ * fits without a second code path. The bounds go into the accessor because the rest of the engine
+ * measures a model by them (`modelBounds`, `collisionSize`) and a document without them is invalid.
+ */
+export function meshGLB({ positions, indices }) {
+  if (!positions?.length || !indices?.length || indices.length % 3)
+    throw new Error('A collision mesh needs a position array and whole triangles');
+  const vertex = new Float32Array(positions);
+  const order = new Uint32Array(indices);
+  const binary = new Uint8Array(vertex.byteLength + order.byteLength);
+  binary.set(new Uint8Array(vertex.buffer), 0);
+  binary.set(new Uint8Array(order.buffer), vertex.byteLength);
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  for (let at = 0; at < vertex.length; at += 3) for (let axis = 0; axis < 3; axis++) {
+    min[axis] = Math.min(min[axis], vertex[at + axis]);
+    max[axis] = Math.max(max[axis], vertex[at + axis]);
+  }
+  return encodeGLB({
+    asset: { version: '2.0', generator: 'OpenDLE collision mesh' }, scene: 0, scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: vertex.length / 3, type: 'VEC3', min, max },
+      { bufferView: 1, componentType: 5125, count: order.length, type: 'SCALAR' },
+    ],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: vertex.byteLength },
+      { buffer: 0, byteOffset: vertex.byteLength, byteLength: order.byteLength },
+    ],
+    buffers: [{ byteLength: binary.byteLength }],
+  }, binary);
+}
+
 export async function bundleModel(file, files, id) {
   if (/\.bbmodel$/i.test(file.name)) return bundleBlockbench(file, id);
   const format = file.name.toLowerCase().endsWith('.glb') ? 'glb' : 'gltf';

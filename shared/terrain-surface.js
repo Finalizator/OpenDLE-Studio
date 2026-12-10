@@ -109,7 +109,8 @@ export function createTerrainSurface(project, cache) {
     // A hull collider is a solid approximation, not a surface: its triangles do not describe the
     // top of anything, and using them would float monsters over a box that is drawn differently.
     if (physics.modelCollision !== 'trimesh') continue;
-    const asset = (project.assets || []).find(item => item.id === entity.modelAsset);
+    // The ground is the collider's surface, which is the simplified mesh when one was generated.
+    const asset = (project.assets || []).find(item => item.id === (physics.collisionAsset || entity.modelAsset));
     if (!asset) continue;
     const triangles = modelAssetTriangles(asset, cache);
     if (!triangles) continue;
