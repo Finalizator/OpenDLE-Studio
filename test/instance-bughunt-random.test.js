@@ -199,6 +199,8 @@ test('the preview texture budget counts the model, not the level around it', () 
   // The same model twice does not pay twice for the image it shares.
   const again = modelTexturePixels(model, accounting);
   assert.equal(again.pixels, 1024 * 1024);
+  const weakAccounting = modelTexturePixels(model, { seen: new WeakSet(), pixels: 0 });
+  assert.equal(modelTexturePixels(model, weakAccounting).pixels, 1024 * 1024);
 
   // A texture past the per-image limit is fitted to it before it is drawn, never stretched.
   assert.deepEqual(fittedTextureSize(16384, 16384), { width: 8192, height: 8192, scaled: true });

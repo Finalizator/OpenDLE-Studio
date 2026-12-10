@@ -219,5 +219,24 @@ export async function run({ page }) {
   check('the editor viewport reports it is drawing a skybox', drawn.sky === 'skybox', drawn);
   check('the editor logged no error', (await page.evaluate('window.__opendle.errors()')).length === 0);
 
+  await page.evaluate(`(() => {
+    window.__opendle.view('2d');
+    const project = window.__opendle.project();
+    project.assets.push({ id: 'asset_test_exr', name: 'test.exr', kind: 'sky', format: 'exr',
+      width: 128, height: 64, file: 'assets/test.exr' });
+    project.environment.skyMode = 'doom';
+    window.__opendle.setProject(project);
+    document.querySelector('[data-tab="environment"]').click();
+  })()`);
+  const projection = await page.evaluate(`(() => {
+    const row = [...document.querySelectorAll('#environment-form label')]
+      .find(label => label.textContent.startsWith('Sky panorama'));
+    const select = row.querySelector('select');
+    select.value = 'asset_test_exr';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    return window.__opendle.project().environment.skyMode;
+  })()`);
+  check('choosing an EXR panorama switches from Doom projection', projection === 'panorama', projection);
+
   return { steps: steps.length };
 }

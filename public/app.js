@@ -324,6 +324,7 @@ let wadImport = null;
 let packageSource = null, packageInspection = null, packageBusy = false, packageController = null;
 let engineVersion = '';
 let sceneMode = '2d', sceneEditor = null, sceneProject = null, sceneLoading = false, scenePose = null;
+let sceneLoadingDone = Promise.resolve();
 // Scene objects open in their own editor, the way Godot opens a scene in a tab. The
 // list of open ids is what the tab strip shows; the active one is edited below.
 let sceneObjectEditor = null, openSceneIds = [], activeSceneId = null;
@@ -509,7 +510,7 @@ function status(message, error = false) {
 function guard(fn) {
   return async (...args) => {
     try { await fn(...args); }
-    catch (error) { playtestLog.error('editor', error.message, { stack: error.stack }); status(error.message, true); }
+    catch (error) { playtestLog.error('editor', error.message, { stack: error.cause?.stack || error.stack }); status(error.message, true); }
   };
 }
 async function api(path, options = {}) {
@@ -633,6 +634,7 @@ function render() {
  * level being decoded again.
  */
 function updateSceneInPlace() {
+  if (sceneEditor && (previewLoading || sceneEditor.suspended())) { sceneProject = null; return false; }
   if (sceneMode !== '3d' || !sceneEditor || sceneLoading || !project) return false;
   let synced = false;
   try { synced = sceneEditor.update(project); }
@@ -641,9 +643,11 @@ function updateSceneInPlace() {
   return synced;
 }
 async function refreshScene() {
-  if (sceneMode !== '3d' || sceneLoading || !project) return;
+  if (sceneMode !== '3d' || sceneLoading || previewLoading || sceneEditor?.suspended() || !project) return;
   if (sceneProject === project && sceneEditor) { sceneEditor.select(withSelectionGroup(selection)); return; }
   sceneLoading = true; $('scene-loading').hidden = false;
+  let finishSceneLoading;
+  sceneLoadingDone = new Promise(resolve => { finishSceneLoading = resolve; });
   const snapshot = project;
   try {
     await modelsReady(snapshot);
@@ -869,6 +873,7 @@ async function refreshScene() {
   }
   finally {
     sceneLoading = false; $('scene-loading').hidden = true;
+    finishSceneLoading();
     if (sceneMode === '3d' && project !== snapshot) refreshScene();
   }
 }
@@ -1127,6 +1132,7 @@ function renderLive(message) {
   mapNeedsDraw = true;
   if (message) status(message);
   if (sceneMode === '3d' && sceneEditor && !sceneLoading) {
+    if (previewLoading || sceneEditor.suspended()) { sceneProject = null; return; }
     try { sceneEditor.update(project); }
     catch (error) { status(`3D update failed, reloading the scene: ${error.message}`, true); }
     return;
@@ -4955,7 +4961,10 @@ function renderEnvironment() {
   for (const key of ['sky', 'floor']) field(parent, key === 'sky' ? 'Sky color' : 'Floor color',
     input(project.environment[key], 'color', value => edit(next => { next.environment[key] = value; })));
   imageAssetField(parent, 'Sky panorama', project.environment.skyAsset, value => edit(next => {
-    next.environment.skyAsset = value; delete next.environment.skybox;
+    next.environment.skyAsset = value;
+    const asset = next.assets.find(item => item.id === value);
+    if (asset && ['exr', 'hdr'].includes(String(asset.format || skyImageFormat(asset)).toLowerCase())) next.environment.skyMode = 'panorama';
+    delete next.environment.skybox;
   }), ['sky']);
   field(parent, 'Sky projection', select([['doom', 'Doom sky (90-degree horizontal repeat)'], ['panorama', '360-degree panorama']],
     project.environment.skyMode || 'panorama', value => edit(next => { next.environment.skyMode = value; })));
@@ -7825,8 +7834,16 @@ async function beginPreview(gameMode = false, resumeSettings, start = false, lev
     try { nextRuntime.saveSlots = saveSlotLabels(await gameSaves.list(identity)); }
     catch (error) { nextRuntime.saveStatus = `Saved games unavailable: ${error.message}`; status(nextRuntime.saveStatus, true); }
     if (generation !== previewGeneration) throw new Error('Preview was stopped while loading.');
+    await sceneLoadingDone;
+    const editorForSharing = sceneEditor;
+    await editorForSharing?.modelsReady();
+    await editorForSharing?.rendererLease.whenAvailable();
+    if (generation !== previewGeneration) throw new Error('Preview was stopped while loading.');
+    if (version !== editVersion) throw new Error('Project changed while preview loaded. Play again.');
     const preview = await createPreview($('preview'), snapshot, nextRuntime, {
       virtualMeshSettings,
+      engineSettings: readEngineTweaks(),
+      sharedRenderer: editorForSharing === sceneEditor ? editorForSharing?.rendererLease : null,
       // A model whose textures had to be drawn smaller is a note that outlives the next status
       // line: the status bar is overwritten the moment the scene finishes loading.
       onMediaError: message => { mouseStatus(message, true); playtestLog.warn('render', message); },
@@ -7902,7 +7919,11 @@ async function beginPreview(gameMode = false, resumeSettings, start = false, lev
     if (replacingPreview || !runtime) stopPreview();
     throw error;
   }
-  finally { previewLoading = false; $('play').disabled = false; $('play-game').disabled = false; $('play-level').disabled = false; }
+  finally {
+    if (generation === previewGeneration) {
+      previewLoading = false; $('play').disabled = false; $('play-game').disabled = false; $('play-level').disabled = false;
+    }
+  }
 }
 function saveSlotLabels(slots) {
   return Array.from({ length: 6 }, (_, index) => {
@@ -8457,6 +8478,9 @@ function frame(now) {
     try { sceneObjectEditor?.frame(dt); } catch (error) { status(`Scene editor failed: ${error.message}`, true); }
   } else if (project && !$('map-panel').hidden) {
     if (sceneMode === '3d') {
+      if (sceneEditor && !previewLoading && !sceneEditor.suspended() && sceneProject !== project && !sceneLoading) {
+        if (!updateSceneInPlace()) refreshScene();
+      }
       try { sceneEditor?.frame(dt); } catch (error) { status(`3D editor failed: ${error.message}`, true); setSceneMode('2d'); }
     } else {
       resizeMap();
@@ -11230,15 +11254,24 @@ function installAutomation() {
     getLastDrag: () => automationLastDrag,
     getProjection: () => mapProjection,
     getBrushMode: () => brushMode,
-    getViewState: () => ({ view: sceneMode, zoom: camera.zoom, sceneReady: Boolean(sceneEditor) }),
+    getViewState: () => ({ view: sceneMode, zoom: camera.zoom, sceneReady: Boolean(sceneEditor),
+      sceneSuspended: Boolean(sceneEditor?.suspended()), modelsLoading: sceneEditor?.modelsLoading() || 0 }),
     /** What the 3D view is drawing: an empty scene and a lost camera look the same on screen. */
     getSceneStats: () => sceneEditor?.stats?.() || null,
     getModelMaterials: () => sceneEditor?.modelMaterials?.() || null,
     /** Whether a playtest is running, and the same pixel read from *its* canvas rather than the editor's. */
-    getPlayInfo: () => (previewRenderer
-      ? { playing: true, lighting: previewRenderer.lightingReport?.() || null,
-        perf: previewRenderer.perf?.() || null }
-      : { playing: false }),
+    getPlayInfo: () => {
+      if (!previewRenderer) return { playing: false };
+      const editor = sceneEditor?.resources(), play = previewRenderer.resources();
+      const same = (left, right) => [...left].filter(([key, value]) => right?.get(key) === value).length;
+      return { playing: true, lighting: previewRenderer.lightingReport?.() || null,
+        perf: previewRenderer.perf?.() || null,
+        sharing: { renderer: editor?.renderer === play.renderer,
+          models: same(play.models, editor?.models), modelTotal: play.models.size,
+          images: same(play.images, editor?.images), imageTotal: play.images.size,
+          surfaces: [...play.surfaces].filter(geometry => editor?.surfaces.has(geometry)).length,
+          surfaceTotal: play.surfaces.size } };
+    },
     playProbe: (x = .5, y = .5) => (previewRenderer ? previewRenderer.probePixel(x, y) : null),
     playStats: () => (previewRenderer?.spriteReport ? { sprites: previewRenderer.spriteReport() } : null),
     getView: () => sceneMode,

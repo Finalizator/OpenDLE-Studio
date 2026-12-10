@@ -73,7 +73,7 @@ export function modelImages(scene) {
  * the model for that, and a budget is not the place to report it.
  */
 export function modelTexturePixels(scene, { seen = new Set(), pixels = 0 } = {}) {
-  if (!(seen instanceof Set)) throw new TypeError('Model texture accounting needs a seen-images set');
+  if (!(seen instanceof Set || seen instanceof WeakSet)) throw new TypeError('Model texture accounting needs a seen-images set');
   if (!Number.isFinite(pixels) || pixels < 0) throw new RangeError('Model texture accounting needs a pixel total');
   let total = pixels;
   for (const image of modelImages(scene)) {

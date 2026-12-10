@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createBrowserRenderer, selectRendererBackend } from '../public/renderer-backend.js';
+import { createBrowserRenderer, createRendererLease, createSurfaceGeometryCache, selectRendererBackend } from '../public/renderer-backend.js';
 
 class FakeRenderer {
   constructor(options) {
@@ -51,4 +51,106 @@ test('a failing adapter request is treated as no adapter, not as an error', asyn
   assert.equal(renderer.options.forceWebGL, true);
   assert.equal(gpuDevice, null);
   assert.equal(gpuContext, null);
+});
+
+test('WebGPU canvas leases share one device and survive either disposal order', async () => {
+  class Target {
+    constructor(canvas) { this.canvas = canvas; this.disposed = 0; this.colorTexture = {}; this.depthTexture = {}; }
+    dispose() { this.disposed++; }
+  }
+  for (const ownerFirst of [true, false]) {
+    const root = new Target(canvas()), contexts = new Map(), deleted = [], destroyed = [];
+    const renderer = {
+      current: root, disposed: 0,
+      backend: {
+        get: target => contexts.get(target) || {},
+        delete: target => deleted.push(target),
+        destroyTexture: texture => destroyed.push(texture),
+      },
+      getCanvasTarget() { return this.current; },
+      setCanvasTarget(target) { this.current = target; },
+      getContext() {
+        const data = { context: { unconfigured: 0, unconfigure() { this.unconfigured++; } } };
+        contexts.set(this.current, data);
+        return data.context;
+      },
+      dispose() { this.disposed++; },
+    };
+    const status = { backend: 'webgpu', requested: 'webgpu', fallbackReason: '', adapter: '' };
+    const owner = createRendererLease({ renderer, status, gpuDevice: {}, gpuContext: renderer.getContext() });
+    const child = owner.borrow(canvas(), Target);
+    assert.equal(child.renderer, owner.renderer);
+    assert.equal(child.gpuDevice, owner.gpuDevice);
+    assert.equal(owner.isActive(), false);
+    assert.equal(child.isActive(), true);
+    const available = owner.whenAvailable();
+    const first = ownerFirst ? owner : child, last = ownerFirst ? child : owner;
+    first.release();
+    assert.equal(await available, !ownerFirst);
+    assert.equal(renderer.disposed, 0);
+    assert.equal(last.isActive(), true);
+    assert.equal(renderer.current, last.target);
+    last.release();
+    last.release();
+    assert.equal(renderer.disposed, 1);
+    assert.equal(root.disposed, 1);
+    assert.equal(child.target.disposed, 1);
+    assert.equal(contexts.get(root).context.unconfigured, 1);
+    assert.equal(contexts.get(child.target).context.unconfigured, 1);
+    assert.equal(deleted.length, 2);
+    assert.equal(destroyed.length, 4);
+  }
+});
+
+test('WebGL leases refuse sharing between distinct canvas contexts', () => {
+  const renderer = { dispose() { this.disposed = true; } };
+  const owner = createRendererLease({ renderer, status: { backend: 'webgl2' }, gpuDevice: null, gpuContext: null });
+  assert.equal(owner.borrow(canvas(), class {}), null);
+  owner.release();
+  assert.equal(renderer.disposed, true);
+});
+
+test('a failed WebGPU canvas setup restores the existing owner', () => {
+  const root = { dispose() {} };
+  let failedTarget;
+  const renderer = {
+    current: root,
+    backend: { get: () => ({}), delete() {} },
+    getCanvasTarget() { return this.current; },
+    setCanvasTarget(target) { this.current = target; },
+    getContext() { throw new Error('canvas initialization failed'); },
+    dispose() {},
+  };
+  class Target {
+    constructor() { failedTarget = this; }
+    dispose() { this.disposed = true; }
+  }
+  const owner = createRendererLease({ renderer, status: { backend: 'webgpu' }, gpuDevice: {}, gpuContext: {} });
+  assert.throws(() => owner.borrow(canvas(), Target), /canvas initialization failed/);
+  assert.equal(renderer.current, root);
+  assert.equal(owner.isActive(), true);
+  assert.equal(failedTarget.disposed, true);
+  owner.release();
+});
+
+test('equal immutable world buffers are shared until the last view releases them', () => {
+  const cache = createSurfaceGeometryCache();
+  const merged = value => ({ positions: new Float32Array([0, value, 2]), uvs: new Float32Array([0, 1]),
+    lights: new Float32Array([1]), normals: new Float32Array([0, 1, 0]), index: new Uint16Array([0, 1, 2]) });
+  let created = 0;
+  const create = () => ({ id: ++created, disposed: 0, dispose() { this.disposed++; } });
+  const editor = cache.acquire(merged(1), create);
+  const play = cache.acquire(merged(1), create);
+  assert.equal(editor.geometry, play.geometry);
+  const edited = cache.acquire(merged(3), create);
+  assert.notEqual(edited.geometry, editor.geometry);
+  cache.release(editor);
+  assert.equal(play.geometry.disposed, 0);
+  cache.release(play);
+  assert.equal(play.geometry.disposed, 1);
+  cache.release(edited);
+  assert.equal(edited.geometry.disposed, 1);
+  const replacement = cache.acquire(merged(1), create);
+  assert.equal(replacement.geometry.id, 3);
+  cache.release(replacement);
 });

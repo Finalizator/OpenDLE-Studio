@@ -65,11 +65,13 @@ export function fitModelTextures(root, { scale = 1, canvas = defaultCanvas } = {
     const list = node.material ? (Array.isArray(node.material) ? node.material : [node.material]) : [];
     for (const material of list) {
       for (const value of Object.values(material || {})) {
-        if (value?.isTexture && value.image) images.set(value.image, value);
+        if (!value?.isTexture || !value.image) continue;
+        if (!images.has(value.image)) images.set(value.image, new Set());
+        images.get(value.image).add(value);
       }
     }
   });
-  for (const [image, texture] of images) {
+  for (const [image, textures] of images) {
     // A picture with no pixels left — a bitmap already closed, a canvas already emptied — cannot be
     // fitted from: drawing it produced an empty texture, and an empty texture is a black model.
     if (!(image?.width > 0) || !(image?.height > 0)) continue;
@@ -80,8 +82,10 @@ export function fitModelTextures(root, { scale = 1, canvas = defaultCanvas } = {
       if (!resampled) continue;
       // A `DataTexture` keeps working with a typed-array image, so its pixels are swapped for the
       // smaller ones instead of a canvas it could never be uploaded from.
-      texture.image = resampled;
-      texture.needsUpdate = true;
+      for (const texture of textures) {
+        texture.image = resampled;
+        texture.needsUpdate = true;
+      }
       continue;
     }
     const surface = canvas(fit.width, fit.height);
@@ -90,8 +94,10 @@ export function fitModelTextures(root, { scale = 1, canvas = defaultCanvas } = {
     if (!context) continue;
     context.imageSmoothingQuality = 'high';
     context.drawImage(image, 0, 0, fit.width, fit.height);
-    texture.image = surface;
-    texture.needsUpdate = true;
+    for (const texture of textures) {
+      texture.image = surface;
+      texture.needsUpdate = true;
+    }
     // Read the size before closing: a closed bitmap reports 0x0, and the fitted-from note is what a
     // report reads when a model has to be judged by the picture behind its map.
     const source = `${image.width}x${image.height}`;

@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { uniform, float, vec2, vec3, vec4, attribute, varying, materialColor, positionWorld, positionGeometry, output, uv, screenUV, viewportUV, texture, sin, cos, cross, normalize, length, clamp, mix, fract, step,
   reference, materialRotation, modelWorldMatrix, cameraViewMatrix, cameraWorldMatrix, rotate } from 'three/tsl';
-import { createBrowserRenderer } from './renderer-backend.js';
+import { createBrowserRenderer, createRendererLease, createSurfaceGeometryCache } from './renderer-backend.js';
 import { compileGLSLEffect } from './shader-effects.js';
 import { createPostFxStack, toDisplaySpace } from './post-fx-pass.js';
 import { LUT_SIZE, lutTableBytes, postFxParamDefault, postFxSignature } from '/shared/post-fx.js';
@@ -45,7 +45,7 @@ import { liveProjectPlan, entityRepresentation, entityMediaSignature, modelOrien
   modelScalePivotOffset as entityModelScalePivotOffset, entityOrigin, spriteWorldBox, spritePlacement } from '/shared/entity-visuals.js';
 import { renderBufferSize } from '/shared/render-resolution.js';
 import { readModel, validateModelDocument } from '/shared/gltf.js';
-import { embeddedPayload, fetchPayload, modelPayload, modelPayloadReady } from '/shared/model-payload.js';
+import { embeddedPayload, fetchPayload, modelPayload, modelPayloadKey, modelPayloadReady } from '/shared/model-payload.js';
 import { registerSpecularGlossinessExtension } from './specular-glossiness.js';
 import { PANEL_DEFAULTS } from '/shared/panel.js';
 import { cloneNodeMaterial } from '/shared/node-material.js';
@@ -156,7 +156,7 @@ const megapixels = pixels => (pixels >= 1e9
   ? `${Math.round(pixels / 1e8) / 10} billion pixels` : `${Math.round(pixels / 1e5) / 10} million pixels`);
 
 /**
- * Model scenes decoded once per page and shared by the previews that need them.
+ * Model scenes decoded once per renderer and shared by the previews that use it.
  *
  * A project holding a 206 MB model costs 216 MB of decoded GLB plus 264 MB of decoded textures every
  * time a preview loads it — and Play is a second preview of the same level while the editor's 3D view
@@ -167,21 +167,13 @@ const megapixels = pixels => (pixels >= 1e9
  * textures, so nothing is decoded or uploaded twice. The scene is disposed when the last preview
  * using it lets go, and no preview ever disposes an object the cache owns (`sharedOwnedObjects`).
  */
-const sharedModels = new Map();
+const sharedModels = new WeakMap();
+const sharedImages = new WeakMap();
+const sharedSurfaceGeometries = new WeakMap();
 /** How much picture data a preview sends to the GPU before it waits for the queue to take it. */
 const UPLOAD_BATCH_BYTES = 32 * 1024 * 1024;
 /** Objects a cached model owns. A preview that borrowed them must not dispose them. */
 const sharedOwnedObjects = new Set();
-
-/**
- * What identifies a model's decoded scene: its stored file (content-addressed, so a new payload
- * gets a new name) or, for one that was never saved, its length and its ends.
- */
-function sharedModelKey(asset) {
-  if (typeof asset.file === 'string' && asset.file) return `${asset.id}|${asset.file}`;
-  const src = typeof asset.src === 'string' ? asset.src : '';
-  return `${asset.id}|${src.length}|${src.length > 256 ? `${src.slice(0, 128)}${src.slice(-128)}` : src}`;
-}
 
 /** Everything one cached scene owns, so borrowing previews know what not to dispose. */
 function modelResources(scene) {
@@ -203,14 +195,12 @@ function modelResources(scene) {
  * three keeps `texture.image` for the life of the texture, so a model's textures were held twice:
  * once on the GPU, where they are drawn from, and once in the renderer as decoded RGBA — 1.6 GB for
  * a 217 MB village model, at idle, for pixels nothing reads again. After the upload only the size is
- * kept. A released model is no longer lent to a new preview (its pictures are gone, and every
- * preview has its own GPU device), so a preview created later decodes its own copy, uploads it and
- * frees it the same way.
+ * kept. A later preview can borrow the model only on this same renderer, where its uploaded
+ * textures remain available even though their CPU pixels have gone.
  */
-function releaseUploadedPixels(key, entry) {
+function releaseUploadedPixels(entry) {
   if (entry.released || entry.users < 1 || entry.uploaded.size < entry.users) return;
   entry.released = true;
-  if (sharedModels.get(key) === entry) sharedModels.delete(key);
   const sources = new Set([...entry.owned.textures].map(texture => texture.source).filter(Boolean));
   for (const source of sources) releaseSourcePixels(source);
 }
@@ -229,12 +219,16 @@ function releaseSourcePixels(source) {
 }
 
 /** Lets go of every cached scene this preview used, disposing the ones nobody else holds. */
-function releaseSharedModels(used, token) {
-  for (const [key, entry] of used) {
+function releaseSharedModels(cache, used, token) {
+  for (const entry of used.values()) {
     entry.users -= 1;
     entry.uploaded.delete(token);
-    if (entry.users > 0) { releaseUploadedPixels(key, entry); continue; }
-    if (sharedModels.get(key) === entry) sharedModels.delete(key);
+    if (entry.users > 0) { releaseUploadedPixels(entry); continue; }
+    const versions = cache.get(entry.assetId);
+    if (versions?.get(entry.source) === entry) {
+      versions.delete(entry.source);
+      if (!versions.size) cache.delete(entry.assetId);
+    }
     for (const set of [entry.owned.geometries, entry.owned.materials, entry.owned.textures]) {
       for (const object of set) { try { object.dispose(); } catch { /* already gone */ } sharedOwnedObjects.delete(object); }
     }
@@ -243,12 +237,29 @@ function releaseSharedModels(used, token) {
 }
 
 export async function createPreview(canvas, project, state, options = {}) {
-  const { editor = false, onMediaError = () => {}, virtualMeshSettings = {}, engineSettings = null } = options;
-  if (!editor) {
+  if (!options.editor) {
     rapierReady ||= RAPIER.init();
     await rapierReady;
   }
-  const { renderer, status: rendererStatus, gpuDevice, gpuContext } = await createBrowserRenderer(THREE.WebGPURenderer, canvas);
+  const rendererLease = options.sharedRenderer?.borrow(canvas, THREE.CanvasTarget)
+    || createRendererLease(await createBrowserRenderer(THREE.WebGPURenderer, canvas));
+  try {
+    return await createPreviewWithLease(canvas, project, state, options, rendererLease);
+  } catch (error) {
+    rendererLease.release();
+    throw error;
+  }
+}
+
+async function createPreviewWithLease(canvas, project, state, options, rendererLease) {
+  const { editor = false, onMediaError = () => {}, virtualMeshSettings = {}, engineSettings = null } = options;
+  const { renderer, status: rendererStatus, gpuDevice, gpuContext } = rendererLease;
+  let modelCache = sharedModels.get(renderer);
+  if (!modelCache) { modelCache = new Map(); sharedModels.set(renderer, modelCache); }
+  let imageCache = sharedImages.get(renderer);
+  if (!imageCache) { imageCache = new Map(); sharedImages.set(renderer, imageCache); }
+  let surfaceCache = sharedSurfaceGeometries.get(renderer);
+  if (!surfaceCache) { surfaceCache = createSurfaceGeometryCache(); sharedSurfaceGeometries.set(renderer, surfaceCache); }
   state.rendererStatus = rendererStatus;
   const defaultEngineTweaks = engineTweaks(virtualMeshSettings);
   let virtualMeshDrawing = false, virtualMeshRenderer = null, virtualMeshCamera = null;
@@ -528,6 +539,7 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
   const mediaRaycaster = new THREE.Raycaster(), mediaPointer = new THREE.Vector2();
   let geometry = editor ? sectorGeometry(project) : state.sectors;
   const textures = new Map();
+  const borrowedImages = new Map();
   /** Skies decoded to float pixels (EXR, HDR): uploaded and freed once the level has loaded. */
   const decodedSkies = new Set();
   const worldNodes = new Map(), worldNodeList = [];
@@ -614,6 +626,7 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
     return measure(entity, bounds, anchor);
   }
   const materials = new Set(), geometries = new Set();
+  const batchGeometryEntries = new Map();
   /** Cached model scenes this preview borrowed, released when it is disposed (see `sharedModels`). */
   const borrowedModels = new Map();
   /** Who this preview is to the model cache, which counts the previews that have uploaded a model. */
@@ -1152,17 +1165,33 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
     postQuad.material.dispose(); postQuad.geometry.dispose();
     postCopyQuad.material.dispose(); postCopyQuad.geometry.dispose();
     const images = new Set();
+    const sharedTextures = new Set([...borrowedImages.values()].flatMap(entry => [entry.texture, entry.dataTexture]));
     for (const texture of textures.values()) {
-      if (sharedOwnedObjects.has(texture)) continue;
+      if (sharedOwnedObjects.has(texture) || sharedTextures.has(texture)) continue;
       images.add(texture.image);
       texture.dispose();
     }
     for (const image of images) image?.close?.();
+    for (const [id, entry] of borrowedImages) {
+      if (--entry.users) continue;
+      entry.dataTexture?.dispose();
+      entry.texture.dispose();
+      entry.texture.image?.close?.();
+      const entries = imageCache.get(id);
+      entries.splice(entries.indexOf(entry), 1);
+      if (!entries.length) imageCache.delete(id);
+    }
+    borrowedImages.clear();
     for (const material of materials) if (!sharedOwnedObjects.has(material)) material.dispose();
+    for (const entry of batchGeometryEntries.values()) {
+      geometries.delete(entry.geometry);
+      surfaceCache.release(entry);
+    }
+    batchGeometryEntries.clear();
     for (const geometry of geometries) if (!sharedOwnedObjects.has(geometry)) geometry.dispose();
     // The models this preview decoded or borrowed go last: the last one to let go disposes them.
-    releaseSharedModels(borrowedModels, previewToken);
-    renderer.dispose();
+    releaseSharedModels(modelCache, borrowedModels, previewToken);
+    rendererLease.release();
   }
   try {
     const shaderErrors = validateShaders(project);
@@ -1190,43 +1219,62 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       if (!asset || loadedIds.has(asset.id)) continue;
       loadedIds.add(asset.id); assets.push(asset);
     }
-    for (let offset = 0; offset < assets.length; offset += 16) await Promise.all(assets.slice(offset, offset + 16).map(async asset => {
-      // A sky may be a tone-mapped HDR, an EXR, a DDS cubemap or a TGA, none of which an <img>
-      // element can read: those go through the sky decoder, everything else through the ordinary
-      // image loader.
-      const format = asset.kind === 'sky' ? skyImageFormat(asset) : null;
-      if (format && !['png', 'jpeg'].includes(format)) {
-        // A stored HDR sky is a file (`payloadByFile`): its bytes are fetched for this decode only.
-        const bytes = embeddedPayload(asset) ? null : await fetchPayload(asset);
-        const decoded = await decodeSkyImage({ src: asset.src, bytes, format, name: asset.name }, { THREE });
-        alphaModes.set(asset.id, 'opaque');
-        textures.set(asset.id, decoded.texture);
-        if (decoded.texture.isDataTexture) decodedSkies.add(decoded.texture);
-        return;
-      }
-      const texture = await loader.loadAsync(asset.src);
-      if (texture.image.width !== asset.width || texture.image.height !== asset.height) {
-        texture.dispose(); throw new Error(`Asset ${asset.name} dimensions do not match its image`);
-      }
-      texture.colorSpace = THREE.SRGBColorSpace;
-      texture.magFilter = THREE.NearestFilter; texture.minFilter = THREE.NearestFilter;
-      texture.wrapS = THREE.RepeatWrapping; texture.wrapT = THREE.RepeatWrapping;
-      // Every picture is classified, sprites included: GZDoom drops the alpha test for a
-      // sprite texture that has partial alpha (`GetTranslucency`) and blends it instead, and
-      // Lullaby's falling stars are mostly glow.
-      alphaModes.set(asset.id, alphaModeFor(texture.image));
-      textures.set(asset.id, texture);
-    }));
+    for (let offset = 0; offset < assets.length; offset += 16) {
+      const results = await Promise.allSettled(assets.slice(offset, offset + 16).map(async asset => {
+        // A sky may need a decoder that ordinary image elements cannot read.
+        const format = asset.kind === 'sky' ? skyImageFormat(asset) : null;
+        const source = asset.src || asset.file;
+        let entry = imageCache.get(asset.id)?.find(item => item.source === source && item.kind === asset.kind
+          && item.format === format && item.width === asset.width && item.height === asset.height);
+        if (entry) {
+          entry.users++;
+          borrowedImages.set(asset.id, entry);
+          alphaModes.set(asset.id, entry.alphaMode);
+          textures.set(asset.id, entry.texture);
+          return;
+        }
+        let texture, alphaMode;
+        if (format && !['png', 'jpeg'].includes(format)) {
+          // A stored HDR sky is fetched for this decode only.
+          const bytes = embeddedPayload(asset) ? null : await fetchPayload(asset);
+          const decoded = await decodeSkyImage({ src: asset.src, bytes, format, name: asset.name }, { THREE });
+          texture = decoded.texture;
+          alphaMode = 'opaque';
+          if (decoded.texture.isDataTexture) decodedSkies.add(decoded.texture);
+        } else {
+          texture = await loader.loadAsync(asset.src);
+          if (texture.image.width !== asset.width || texture.image.height !== asset.height) {
+            texture.dispose(); throw new Error(`Asset ${asset.name} dimensions do not match its image`);
+          }
+          texture.colorSpace = THREE.SRGBColorSpace;
+          texture.magFilter = THREE.NearestFilter; texture.minFilter = THREE.NearestFilter;
+          texture.wrapS = THREE.RepeatWrapping; texture.wrapT = THREE.RepeatWrapping;
+          alphaMode = alphaModeFor(texture.image);
+        }
+        entry = { source, kind: asset.kind, format, width: asset.width, height: asset.height,
+          texture, alphaMode, dataTexture: null, users: 1 };
+        if (!imageCache.has(asset.id)) imageCache.set(asset.id, []);
+        imageCache.get(asset.id).push(entry);
+        borrowedImages.set(asset.id, entry);
+        alphaModes.set(asset.id, alphaMode);
+        textures.set(asset.id, texture);
+      }));
+      const failed = results.find(result => result.status === 'rejected');
+      if (failed) throw failed.reason;
+    }
     // A normal or roughness map is data, not a picture: it must not be sRGB-decoded, and a
     // nearest-neighbour filter on a normal map turns every lit surface into a mosaic.
     for (const id of pbrTextures.keys()) {
       const loaded = textures.get(id);
       if (!loaded) continue;
-      const texture = loaded.clone();
-      texture.colorSpace = THREE.NoColorSpace;
-      texture.magFilter = texture.minFilter = THREE.LinearFilter;
-      texture.needsUpdate = true;
-      pbrTextures.set(id, texture);
+      const entry = borrowedImages.get(id);
+      if (!entry.dataTexture) {
+        entry.dataTexture = loaded.clone();
+        entry.dataTexture.colorSpace = THREE.NoColorSpace;
+        entry.dataTexture.magFilter = entry.dataTexture.minFilter = THREE.LinearFilter;
+        entry.dataTexture.needsUpdate = true;
+      }
+      pbrTextures.set(id, entry.dataTexture);
     }
     // Camera textures: ANIMDEFS reserves a surface no image backs. Rendering its
     // live view into a render target and pointing the asset's texture at it makes
@@ -1376,7 +1424,8 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
     const configuredMegapixels = Number(engineSettings?.modelTextureBudgetMP ?? state.settings?.modelTextureBudgetMP);
     const modelTextureBudget = Number.isFinite(configuredMegapixels) && configuredMegapixels > 0
       ? Math.round(configuredMegapixels * 1024 * 1024) : textureBudgetPixels(reportedDeviceMemory);
-    const modelTextureAccounting = { seen: new Set(), pixels: 0 };
+    // Accounting must not keep an uploaded model's original decoded images alive.
+    const modelTextureAccounting = { seen: new WeakSet(), pixels: 0 };
     // Painted foliage can name a model the level places nowhere, so its art has to be loaded too.
     const paintedFoliage = foliageOf(project);
     const foliageModelIds = paintedFoliage.layers
@@ -1384,6 +1433,21 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
     const usedModels = new Set([...project.map.entities.map(entity => entity.modelAsset).filter(Boolean),
       ...foliageModelIds.filter(id => assetMap.has(id))]);
     const modelOrder = [...usedModels];
+    // Upload and release each model before decoding the next, reusing bounded GPU staging space.
+    async function uploadModelTextures(entry) {
+      if (entry.released || entry.uploaded.has(previewToken)) return;
+      const queue = renderer.backend.device?.queue;
+      let staged = 0;
+      for (const texture of entry.owned.textures) {
+        const image = texture.image;
+        renderer.initTexture(texture);
+        staged += image?.data?.byteLength ?? (image?.width || 0) * (image?.height || 0) * 4;
+        if (queue && staged >= UPLOAD_BATCH_BYTES) { staged = 0; await queue.onSubmittedWorkDone(); }
+      }
+      if (queue && staged) await queue.onSubmittedWorkDone();
+      entry.uploaded.add(previewToken);
+      releaseUploadedPixels(entry);
+    }
     /**
      * Loads one model into this preview: decode, fit, share or own, and record what to release.
      *
@@ -1395,15 +1459,15 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
      * next build rather than failing the scene.
      */
     async function loadModelAsset(id, { reserved = 0, total = 1, last = false } = {}) {
-      const asset = assetMap.get(id), key = sharedModelKey(asset);
-      let loaded = null, entry = sharedModels.get(key), sharedScene = null;
+      const asset = assetMap.get(id), sourceKey = modelPayloadKey(asset);
+      let loaded = null, entry = modelCache.get(id)?.get(sourceKey), sharedScene = null;
       if (entry) {
         // Decoded by an earlier preview — cloned so this one owns its own node tree; geometry,
         // materials and textures stay the objects the cache holds.
         sharedScene = cloneModel(entry.scene);
         loaded = { scene: sharedScene, animations: entry.animations };
         entry.users += 1;
-        borrowedModels.set(key, entry);
+        borrowedModels.set(id, entry);
       } else {
         // A saved model's bytes are fetched before a scene is built (`public/model-payloads.js`);
         // one that has not arrived is drawn as its marker until the next build.
@@ -1454,10 +1518,11 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         settleModelMaterials(loaded.scene);
         if (attempt.unreadable) onMediaError(`Model ${asset.name}: ${attempt.unreadable} of its resources could not be read, `
           + 'so those are drawn empty. The level still plays; re-export the model if it looks wrong.');
-        entry = { scene: loaded.scene, animations: loaded.animations || [], users: 1,
+        entry = { assetId: id, source: sourceKey, scene: loaded.scene, animations: loaded.animations || [], users: 1,
           owned: modelResources(loaded.scene), uploaded: new Set(), released: false };
-        sharedModels.set(key, entry);
-        borrowedModels.set(key, entry);
+        if (!modelCache.has(id)) modelCache.set(id, new Map());
+        modelCache.get(id).set(sourceKey, entry);
+        borrowedModels.set(id, entry);
         for (const set of [entry.owned.geometries, entry.owned.materials, entry.owned.textures]) {
           for (const object of set) sharedOwnedObjects.add(object);
         }
@@ -1475,7 +1540,7 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       // model over it is fitted to the room that is left and the editor says so. Refusing the model
       // failed the whole preview, which is what "the 3D view crashes" looked like from the outside.
       const own = modelTexturePixels(loaded.scene, { pixels: 0 }).pixels;
-      const scale = fitScaleForShare(own,
+      const scale = entry.released ? 1 : fitScaleForShare(own,
         { remaining: modelTextureBudget - modelTextureAccounting.pixels, reserved });
       fitModelTextures(loaded.scene, { scale });
       Object.assign(modelTextureAccounting, modelTexturePixels(loaded.scene, modelTextureAccounting));
@@ -1496,6 +1561,7 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       modelAssets.set(id, { scene: loaded.scene, animations: loaded.animations || [] });
       const local = new THREE.Box3().setFromObject(loaded.scene);
       if (!local.isEmpty()) modelBounds.set(id, local);
+      await uploadModelTextures(entry);
       return true;
     }
     for (const [modelIndex, id] of modelOrder.entries()) {
@@ -1599,32 +1665,38 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         if (!piece.records.size) {
           if (mesh) {
             scene.remove(mesh);
-            geometries.delete(mesh.geometry); mesh.geometry.dispose();
+            const previous = batchGeometryEntries.get(mesh);
+            batchGeometryEntries.delete(mesh);
+            surfaceCache.release(previous);
             batchMeshes.delete(piece);
           }
           continue;
         }
         const merged = mergePiece(piece);
-        if (!mesh) {
+        const entry = surfaceCache.acquire(merged, () => {
           const geometry = new THREE.BufferGeometry();
-          geometries.add(geometry);
+          geometry.setAttribute('position', new THREE.BufferAttribute(merged.positions, 3));
+          geometry.setAttribute('uv', new THREE.BufferAttribute(merged.uvs, 2));
+          geometry.setAttribute('surfaceLight', new THREE.BufferAttribute(merged.lights, 1));
+          geometry.setAttribute('normal', new THREE.BufferAttribute(merged.normals, 3));
+          geometry.setIndex(new THREE.BufferAttribute(merged.index, 1));
+          geometry.computeBoundingSphere();
+          geometry.computeBoundingBox();
+          return geometry;
+        });
+        if (!mesh) {
           const batchMaterial = batchMaterials.get(piece.key.split('@')[0]);
-          mesh = new THREE.Mesh(geometry, batchMaterial);
+          mesh = new THREE.Mesh(entry.geometry, batchMaterial);
           if (batchMaterial?.userData?.pbrVariants) mesh.userData.pbrVariants = batchMaterial.userData.pbrVariants;
           materials.add(mesh.material);
           scene.add(mesh);
           batchMeshes.set(piece, mesh);
+        } else {
+          const previous = batchGeometryEntries.get(mesh);
+          mesh.geometry = entry.geometry;
+          surfaceCache.release(previous);
         }
-        const geometry = mesh.geometry;
-        geometry.setAttribute('position', new THREE.BufferAttribute(merged.positions, 3));
-        geometry.setAttribute('uv', new THREE.BufferAttribute(merged.uvs, 2));
-        // Sector light is per vertex, so one material covers every light level and a
-        // merged buffer can hold surfaces from sectors of different brightness.
-        geometry.setAttribute('surfaceLight', new THREE.BufferAttribute(merged.lights, 1));
-        geometry.setAttribute('normal', new THREE.BufferAttribute(merged.normals, 3));
-        geometry.setIndex(new THREE.BufferAttribute(merged.index, 1));
-        geometry.computeBoundingSphere();
-        geometry.computeBoundingBox();
+        batchGeometryEntries.set(mesh, entry);
         mesh.userData.selectionRanges = merged.ranges;
         // Blended buffers are split into rings of radius (`blendedKey`), so their order in
         // the key is their order in depth: a larger ring is farther away and has to be drawn
@@ -2805,6 +2877,7 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
     const usesWorldNodeFactory = entity => entityRepresentation(entity) === 'media';
     function mediaError(message) {
       if (disposed) { globalThis.__staleRenders = (globalThis.__staleRenders || 0) + 1; return; }
+      if (editor) renderer.toneMappingExposure = lighting.exposure;
       canvas.dataset.mediaError = message;
       onMediaError(message);
     }
@@ -4526,33 +4599,8 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         restoreVisibility(hidden);
       }
     };
-    // Every model texture goes to the GPU now rather than the first time it is in view, so the
-    // decoded pictures can be freed once the level has loaded instead of never.
-    //
-    // A few at a time, waiting for the queue in between. Chromium stages every picture it uploads
-    // in memory shared with the GPU process and keeps that memory pooled for reuse; uploaded all at
-    // once — which is what compiling the scene did — the pool grew to the size of every texture in
-    // the level and stayed there: 590 MB, at idle, for a 217 MB model. Paced, the same few staging
-    // blocks are reused for the whole model.
-    const uploadQueue = renderer.backend.device?.queue;
-    let staged = 0;
-    for (const [key, entry] of borrowedModels) {
-      if (entry.released) continue;
-      for (const texture of entry.owned.textures) {
-        const image = texture.image;
-        renderer.initTexture(texture);
-        staged += (image?.width || 0) * (image?.height || 0) * 4;
-        if (uploadQueue && staged >= UPLOAD_BATCH_BYTES) { staged = 0; await uploadQueue.onSubmittedWorkDone(); }
-      }
-    }
-    if (uploadQueue && staged) await uploadQueue.onSubmittedWorkDone();
     await warmEverything();
     if (shaderCompileError) throw new Error(`GPU shader compilation failed: ${shaderCompileError}`);
-    for (const [key, entry] of borrowedModels) {
-      if (entry.released) continue;
-      entry.uploaded.add(previewToken);
-      releaseUploadedPixels(key, entry);
-    }
     // A float sky is the largest picture a level has — 225 MB of half floats for an 8K EXR — and,
     // like a model's, nothing reads it on the CPU once it is on the GPU: the sky material, the
     // water's reflection of it and `ChangeSky` all sample the texture. A sky the level does not draw
@@ -4735,12 +4783,20 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         if (pending.has(model) || waiting.has(model)) continue;
         addEntity(byId.get(id));
       }
-      for (const id of pending) void loadPlacedModel(id);
+      for (const id of pending) {
+        const loading = loadPlacedModel(id);
+        pendingModelLoads.add(loading);
+        void loading.then(() => pendingModelLoads.delete(loading), error => {
+          pendingModelLoads.delete(loading);
+          console.error('Model loading failed:', error);
+        });
+      }
       for (const id of waiting) options.onModelNeeded?.(id);
       return true;
     }
     /** The models this preview is decoding right now, so a burst of edits starts one load each. */
     const loadingModels = new Set();
+    const pendingModelLoads = new Set();
     async function loadPlacedModel(id) {
       if (loadingModels.has(id)) return;
       loadingModels.add(id);
@@ -4752,16 +4808,6 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
           if (entity.modelAsset !== id) continue;
           forgetEntity(entity.id);
           addEntity(entity);
-        }
-        // Uploaded now and freed now, exactly as the build does it for the models it loads. A model
-        // that arrives later used to be left to upload itself on its first frame, and if anything
-        // had already let go of its decoded pictures by then, three uploaded nothing and the model
-        // was drawn black until the scene was rebuilt.
-        const key = sharedModelKey(assetMap.get(id)), cached = sharedModels.get(key);
-        if (cached && !cached.released) {
-          for (const texture of cached.owned.textures) renderer.initTexture(texture);
-          cached.uploaded.add(previewToken);
-          releaseUploadedPixels(key, cached);
         }
         options.onModelLoaded?.(id);
       } catch (error) {
@@ -4858,7 +4904,11 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       };
     }
     collectVirtualMeshBakePayload = virtualMeshBakePayload;
-    return { render, dispose, scene, camera, renderer, rendererStatus, gpuDevice, gpuContext, virtualMeshBakePayload, setProject, setLighting, lightingReport, probePixel, boundsOfEntity,
+    return { render, dispose, scene, camera, renderer, rendererStatus, rendererLease, gpuDevice, gpuContext, virtualMeshBakePayload, setProject, setLighting, lightingReport, probePixel, boundsOfEntity,
+      modelsReady: async () => { while (pendingModelLoads.size) await Promise.all([...pendingModelLoads]); },
+      modelsLoading: () => pendingModelLoads.size,
+      resources: () => ({ renderer, models: borrowedModels, images: borrowedImages,
+        surfaces: new Set([...batchGeometryEntries.values()].map(entry => entry.geometry)) }),
       modelBoundsForAsset, modelPivotOffset: (id, anchor) => modelPivotForEntity(id, anchor, entityModelPivotOffset),
       modelScalePivotOffset: (id, anchor) => modelPivotForEntity(id, anchor, entityModelScalePivotOffset),
       handlePointerDown, updateScreenInteraction, closeWorldTerminal,
@@ -4906,6 +4956,6 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       perf: () => ({ ...frameStats.summary(), slowFrame }) };
   } catch (error) {
     dispose();
-    throw new Error(`Preview could not load: ${error.message}`);
+    throw new Error(`Preview could not load: ${error.message}`, { cause: error });
   }
 }

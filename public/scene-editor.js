@@ -2843,6 +2843,11 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
 
   return {
     select, fit,
+    rendererLease: view.rendererLease,
+    suspended: () => !view.rendererLease.isActive(),
+    resources: view.resources,
+    modelsReady: view.modelsReady,
+    modelsLoading: view.modelsLoading,
     /**
      * Apply an edited project without rebuilding the renderer. Returns false when
      * the change introduces artwork that is not decoded yet, so the caller falls
@@ -2944,6 +2949,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       return [...seen.values()];
     },
     frame(dt) {
+      if (!view.rendererLease.isActive()) return;
       canvas.dataset.frameRan = String(Number(canvas.dataset.frameRan || 0) + 1);
       const rect = canvas.getBoundingClientRect();
       if (!rect.width || !rect.height) return;

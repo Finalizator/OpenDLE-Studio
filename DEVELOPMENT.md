@@ -3159,6 +3159,16 @@ is not silently reported as WebGPU success. Browsers do not expose Vulkan
 directly: a WebGPU implementation may use Vulkan internally, but OpenDLE cannot
 select or promise that native driver API.
 
+When a 3D editor view is open, a WebGPU playtest borrows its renderer and device,
+using a separate canvas target. Matching model scenes, artwork and identical static
+surface buffers are shared; model texture pixels can still be released after upload.
+The renderer and shared resources remain alive until their last view closes. Editor
+updates are deferred while Play owns the renderer, and pending model decodes finish
+before Play borrows it. Different levels or changed surfaces may need new resources.
+Runtime state, physics, per-view render targets and dynamic effects remain separate;
+this is not full asset streaming or a fixed RAM limit. WebGL2 uses separate renderers
+because its contexts cannot be moved between canvases.
+
 Environment contains a GLSL effect editor and the active **World shader**
 selector. Effects are portable project data:
 

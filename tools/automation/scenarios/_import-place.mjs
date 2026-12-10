@@ -59,5 +59,12 @@ export async function run({ page }) {
     window.__opendle.setProject(project); })()`);
   await wait(2000);
   steps.push(['after one more edit', await measure()]);
-  return { steps, errors: await page.evaluate('window.__opendle.errors().slice(0, 3)') };
+  const errors = await page.evaluate('window.__opendle.errors().slice(0, 3)');
+  for (const [step, result] of steps) {
+    if (result.error || result.lit < 20 || result.colourful < 20 || result.rebuilds !== 1) {
+      throw new Error(`${step}: ${JSON.stringify(result)}`);
+    }
+  }
+  if (errors.length) throw new Error(`Editor errors: ${JSON.stringify(errors)}`);
+  return { steps, errors };
 }

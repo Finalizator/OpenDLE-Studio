@@ -14,6 +14,10 @@ outside it.
 The tab is in the editor's tab strip (`Skybox`). It edits the layout that is open; every layout
 carries its own sky.
 
+In Environment, selecting an EXR or HDR as **Sky panorama** selects the 360-degree projection.
+Older layouts already using an EXR with Doom projection can be corrected by choosing **360-degree
+panorama** under **Sky projection**; the Doom option remains available for Doom sky artwork.
+
 * **Start from this level's sky** — an imported Doom level already has a sky picture. This adopts it
   exactly as the level drew it: `projection: doom` keeps GZDoom's own dome mapping (`skyDomeV` — the
   dome is pushed 1250 units down and squashed by `texh / 230`, so the picture's rows are compressed

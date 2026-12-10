@@ -5,7 +5,7 @@ import { canvasSource, resamplePixels, fitModelTextures } from '../shared/model-
 // A derived roughness map — what a specular-glossiness material gets — is a typed-array image.
 // `drawImage` threw on it, and the throw took the whole 3D preview down.
 test('a typed-array image is not a canvas source, and a picture is', () => {
-  class FakeImage { constructor(width, height) { this.naturalWidth = width; this.naturalHeight = height; } }
+  class FakeImage { constructor(width, height) { this.width = this.naturalWidth = width; this.height = this.naturalHeight = height; } }
   globalThis.HTMLImageElement = FakeImage;
   try {
     assert.equal(canvasSource(new FakeImage(64, 64)), true);
@@ -95,6 +95,35 @@ test('a picture is drawn through the canvas it is given', () => {
     assert.equal(texture.image.dataset.fittedFrom, '128x64');
     assert.equal(texture.needsUpdate, true);
   } finally { delete globalThis.HTMLImageElement; }
+});
+
+test('fitting updates every texture sharing a bitmap before closing it', () => {
+  class Bitmap {
+    constructor() { this.width = 8; this.height = 8; this.closed = false; }
+    close() { this.closed = true; }
+  }
+  globalThis.ImageBitmap = Bitmap;
+  try {
+    const image = new Bitmap();
+    const map = { isTexture: true, image }, emissiveMap = { isTexture: true, image };
+    const canvas = (width, height) => ({ width, height, dataset: {}, getContext: () => ({ drawImage() {} }) });
+    fitModelTextures(fakeScene({ map, emissiveMap }), { scale: .5, canvas });
+    assert.equal(image.closed, true);
+    assert.equal(map.image, emissiveMap.image);
+    assert.equal(map.image.width, 4);
+    assert.equal(map.needsUpdate, true);
+    assert.equal(emissiveMap.needsUpdate, true);
+  } finally { delete globalThis.ImageBitmap; }
+});
+
+test('fitting updates every texture sharing typed-array pixels', () => {
+  const image = { data: new Uint8Array(64), width: 4, height: 4 };
+  const map = { isTexture: true, image }, other = { isTexture: true, image };
+  fitModelTextures(fakeScene({ map, other }), { scale: .5 });
+  assert.equal(map.image, other.image);
+  assert.equal(map.image.width, 2);
+  assert.equal(map.needsUpdate, true);
+  assert.equal(other.needsUpdate, true);
 });
 
 test('a blended model material that is whole writes depth, and a truly see-through one keeps blending', async () => {
