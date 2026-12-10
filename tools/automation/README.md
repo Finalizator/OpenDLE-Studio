@@ -187,6 +187,10 @@ as feature checks:
 - `_leak` moves and places objects in the automation document and reads the object count after each
   phase; the count has to return to its starting value, so a mesh left behind by a deleted object
   shows up as a number, not as a crash hours later.
+- `_import-place` imports the campaign's 207 MB village as a data URL — what the file picker leaves
+  behind — places it into a running scene at a 64 MP texture budget, and reads the framebuffer. It
+  is the check for "a model I imported is drawn black", and it needs WebGL 2 to read pixels back
+  (`navigator.gpu` is removed before the view opens).
 
 ```sh
 node tools/automation/memory.mjs tools/automation/run.mjs _addmodel --port 3000

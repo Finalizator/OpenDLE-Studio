@@ -13,7 +13,7 @@ import { fittedTextureSize } from './model-texture-budget.js';
 
 /** Whether a texture's `image` is something a 2D canvas can draw. */
 export function canvasSource(image) {
-  if (!image) return false;
+  if (!image || !(image.width > 0) || !(image.height > 0)) return false;
   for (const name of ['HTMLImageElement', 'HTMLCanvasElement', 'ImageBitmap', 'OffscreenCanvas',
     'HTMLVideoElement', 'SVGImageElement', 'VideoFrame']) {
     const type = globalThis[name];
@@ -70,6 +70,9 @@ export function fitModelTextures(root, { scale = 1, canvas = defaultCanvas } = {
     }
   });
   for (const [image, texture] of images) {
+    // A picture with no pixels left — a bitmap already closed, a canvas already emptied — cannot be
+    // fitted from: drawing it produced an empty texture, and an empty texture is a black model.
+    if (!(image?.width > 0) || !(image?.height > 0)) continue;
     const fit = fittedTextureSize(Math.round(image.width * scale), Math.round(image.height * scale));
     if (!fit || fit.width === image.width && fit.height === image.height) continue;
     if (!canvasSource(image)) {
@@ -89,12 +92,15 @@ export function fitModelTextures(root, { scale = 1, canvas = defaultCanvas } = {
     context.drawImage(image, 0, 0, fit.width, fit.height);
     texture.image = surface;
     texture.needsUpdate = true;
+    // Read the size before closing: a closed bitmap reports 0x0, and the fitted-from note is what a
+    // report reads when a model has to be judged by the picture behind its map.
+    const source = `${image.width}x${image.height}`;
     // The decoded bitmap the canvas replaced is not used by anything now, and a model's worth of
     // them is a quarter of a gigabyte: a `ImageBitmap` holds its pixels until it is closed.
     try { image.close?.(); } catch { /* a picture without a close is not a bitmap */ }
     // `dataset` on a canvas is a read-only view of its data attributes; assigning it threw, and the
     // throw took the whole 3D preview with it the first time a model actually had to be fitted.
-    surface.dataset.fittedFrom = `${image.width}x${image.height}`;
+    surface.dataset.fittedFrom = source;
   }
   return root;
 }

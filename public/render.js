@@ -2698,6 +2698,25 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         material.map = map; material.userData.ownMap = true; material.needsUpdate = true;
       }
     }
+    /**
+     * Whether a texture's picture is gone, so the model it belongs to can only draw black.
+     *
+     * A picture released after upload is fine — the GPU has it — and says so with `released`. One
+     * that never decoded has no picture at all, and three uploads nothing for it: the mesh is
+     * drawn black, which is indistinguishable from a model whose textures are missing.
+     */
+    function pictureMissing(material) {
+      const texture = material?.map ?? material?.emissiveMap;
+      if (!texture) return false;
+      const source = texture.source?.data ?? texture.image;
+      if (!source) return true;
+      // Released after upload is fine: the GPU holds the picture and says so.
+      if (source.released) return false;
+      // A decoded picture, a canvas and a typed-array map all carry what three uploads; an empty
+      // slot carries nothing, and three then draws the material as black.
+      if ((source.width ?? 0) > 0 && (source.height ?? 0) > 0) return false;
+      return !ArrayBuffer.isView(source.data);
+    }
     function addModel(entity) {
       const loaded = modelAssets.get(entity.modelAsset);
       if (!loaded) throw new Error(`Model ${entity.modelAsset} was not loaded`);
@@ -2719,6 +2738,12 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
           node.material = Array.isArray(node.material) ? node.material.map(copy) : copy(node.material);
         }
       });
+      // A model whose pictures are not there is a black shape, and nothing else says so: the
+      // editor rebuilds the scene once for it (which re-decodes the model) instead of leaving it.
+      if (lostMaterials(object)) {
+        options.onModelLost?.(entity.modelAsset,
+          `The model of ${entity.name || entity.id} was drawn black: its textures have no picture.`);
+      }
       const mixer = new THREE.AnimationMixer(object); mixers.add(mixer);
       mixer.addEventListener('finished', () => state.animationFinished.add(entity.id));
       if (root.userData.samplesScreen) screenObjects.add(root);
@@ -2726,6 +2751,17 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         spin: entity.modelSpin || null,
         spinAxis: entity.modelSpin ? new THREE.Vector3(...(entity.modelSpin.rotationVector || [0, 1, 0])).normalize() : null };
       models.set(entity.id, entry); modelList.push(entry);
+    }
+    /** Whether anything this model draws has a picture missing, which draws as black. */
+    function lostMaterials(object) {
+      let missing = false;
+      object.traverse(node => {
+        if (missing || !node.material) return;
+        for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
+          if (pictureMissing(material)) missing = true;
+        }
+      });
+      return missing;
     }
     // Panels: plastic strips, glass and screens are real translucent slabs, so they can
     // be rigid bodies that the player pushes around.
@@ -4716,6 +4752,16 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
           if (entity.modelAsset !== id) continue;
           forgetEntity(entity.id);
           addEntity(entity);
+        }
+        // Uploaded now and freed now, exactly as the build does it for the models it loads. A model
+        // that arrives later used to be left to upload itself on its first frame, and if anything
+        // had already let go of its decoded pictures by then, three uploaded nothing and the model
+        // was drawn black until the scene was rebuilt.
+        const key = sharedModelKey(assetMap.get(id)), cached = sharedModels.get(key);
+        if (cached && !cached.released) {
+          for (const texture of cached.owned.textures) renderer.initTexture(texture);
+          cached.uploaded.add(previewToken);
+          releaseUploadedPixels(key, cached);
         }
         options.onModelLoaded?.(id);
       } catch (error) {

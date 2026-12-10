@@ -37,6 +37,7 @@ const scenarios = {
   _leak: () => import('./scenarios/_leak.mjs'),
   _real3d: () => import('./scenarios/_real3d.mjs'),
   _addmodel: () => import('./scenarios/_addmodel.mjs'),
+  '_import-place': () => import('./scenarios/_import-place.mjs'),
   'scenes-collision': () => import('./scenarios/scenes-collision.mjs'),
   'model-pivot': () => import('./scenarios/model-pivot.mjs'),
   'sector-selection': () => import('./scenarios/sector-selection.mjs'),

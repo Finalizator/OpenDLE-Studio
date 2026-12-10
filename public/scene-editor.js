@@ -60,6 +60,19 @@ function playerIconTexture() {
 /** How long a gizmo arm should be on screen, as a share of the viewport's shorter side. */
 const GIZMO_ARM_FRACTION = .15;
 
+/** The average colour of a texture's image, so a black model can be told from a dark one. */
+function samplePixels(image) {
+  if (!image || !(image.width > 0) || !(image.height > 0)) return null;
+  try {
+    const surface = document.createElement('canvas');
+    surface.width = surface.height = 1;
+    const context = surface.getContext('2d');
+    context.drawImage(image, 0, 0, 1, 1);
+    const [r, g, b, a] = context.getImageData(0, 0, 1, 1).data;
+    return [r, g, b, a];
+  } catch { return null; }
+}
+
 export async function createSceneEditor(canvas, project, callbacks, pose) {
   globalThis.__builds = globalThis.__builds || [];
   globalThis.__builds.push(['editor', Date.now() % 100000]);
@@ -80,7 +93,8 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     virtualMeshSettings: { ...tweaks, virtualMeshEnabled: tweaks.virtualMeshInEditor === true },
     onMediaError: message => { canvas.dataset.mediaError = message; },
     onModelLoaded: id => callbacks.modelLoaded?.(id),
-    onModelNeeded: () => callbacks.modelNeeded?.() });
+    onModelNeeded: () => callbacks.modelNeeded?.(),
+    onModelLost: (id, message) => callbacks.modelLost?.(id, message) });
   const { scene, camera } = view;
   let sectors = sectorGeometry(project);
   let sectorById = new Map(sectors.map(sector => [sector.id, sector]));
@@ -2921,7 +2935,10 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
           seen.set(material, { name: material.name, type: material.type, visible: material.visible && node.visible,
             transparent: material.transparent, opacity: material.opacity, depthWrite: material.depthWrite,
             alphaTest: material.alphaTest, alphaHash: Boolean(material.alphaHash), side: material.side,
-            transmission: material.transmission ?? null, map: map ? [map.width, map.height] : null });
+            transmission: material.transmission ?? null, map: map ? [map.width, map.height] : null,
+            // Whether the picture behind the map still has pixels: a released source, or a canvas
+            // fitted from one, draws black and looks exactly like a model with no texture at all.
+            fitted: map?.dataset?.fittedFrom ?? null, sample: samplePixels(map) });
         }
       });
       return [...seen.values()];

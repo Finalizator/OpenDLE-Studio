@@ -748,6 +748,15 @@ async function refreshScene() {
         payloadRetryVersion = editVersion;
         void loadModelPayloads().then(() => { updateSceneInPlace(); });
       },
+      modelLost: (id, message) => {
+        // A model the running scene drew without its pictures is a black shape for as long as it is
+        // not decoded again, which is exactly what reopening the editor did. One rebuild per edit;
+        // the message names the model so the report says what was black.
+        status(message, true);
+        if (payloadRetryVersion === editVersion) return;
+        payloadRetryVersion = editVersion;
+        void refreshScene();
+      },
       modelLoaded: id => {
         // A model added to the running scene has its own payload released like any other: the
         // scene holds what it drew.
