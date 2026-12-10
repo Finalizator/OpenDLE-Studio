@@ -43,6 +43,8 @@ test('virtual-mesh renderer settings stay out of gameplay settings', () => {
   assert.doesNotThrow(() => gameSettings(gameplay));
   assert.deepEqual(virtualMesh, {
     virtualMeshEnabled: true,
+    // The editor's own 3D view does not bake unless asked: see `virtualMeshInEditor`.
+    virtualMeshInEditor: false,
     virtualMeshErrorThresholdPx: 2,
     virtualMeshMemoryBudgetMB: 256,
     // 0 asks the machine: the budget is otherwise derived from `navigator.deviceMemory`.

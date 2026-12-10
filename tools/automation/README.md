@@ -167,3 +167,10 @@ whose planes do not really enclose a volume imports as degenerate polygons and h
   inside its `data`; the layout's name belongs in `level.name`.
 - The licence dialog is fetched text: on a slow first load its Accept button stays disabled for a
   few seconds longer than usual, which is why that wait is 45 s and not 10.
+
+## Memory
+
+`node tools/automation/memory.mjs tools/automation/run.mjs <scenario>` runs a scenario and samples
+the PSS of every Electron process it spawns, per class (renderer, gpu, browser). The `peak.all` it
+prints is the number to quote: opening the real campaign's 3D view peaked at 5.3 GB before the
+virtual-mesh bake was taken out of the editor, and 3.1 GB after.

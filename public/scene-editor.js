@@ -61,6 +61,8 @@ function playerIconTexture() {
 const GIZMO_ARM_FRACTION = .15;
 
 export async function createSceneEditor(canvas, project, callbacks, pose) {
+  globalThis.__builds = globalThis.__builds || [];
+  globalThis.__builds.push(['editor', Date.now() % 100000]);
   const state = createRuntime(project);
   state.animations.clear();
   // The tweaks come in here: the models are decoded while this preview is created, which is long
@@ -68,8 +70,16 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
   // arrive with the call, not after it.
   // What the loader could not read is kept for the probe: the note is dropped rather than shown,
   // because a model short of a few pictures is still drawn and the view must not be interrupted.
-  const view = await createPreview(canvas, project, state, { editor: true, engineSettings: callbacks.engineSettings?.(),
-    onMediaError: message => { canvas.dataset.mediaError = message; } });
+  // Editing does not need the virtual mesh, and baking it for the view costs about a gigabyte of
+  // renderer memory: the Engine Setting `virtualMeshInEditor` turns the preview of it on, and the
+  // rest of the dials ride along so the bake respects them when it does run.
+  const tweaks = callbacks.engineSettings?.() || {};
+  // A model placed into a running scene lands in it; the editor is told so it can let go of the
+  // bytes it no longer needs.
+  const view = await createPreview(canvas, project, state, { editor: true, engineSettings: tweaks,
+    virtualMeshSettings: { ...tweaks, virtualMeshEnabled: tweaks.virtualMeshInEditor === true },
+    onMediaError: message => { canvas.dataset.mediaError = message; },
+    onModelLoaded: id => callbacks.modelLoaded?.(id) });
   const { scene, camera } = view;
   let sectors = sectorGeometry(project);
   let sectorById = new Map(sectors.map(sector => [sector.id, sector]));
@@ -1475,6 +1485,8 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
    * drag, a typed angle or an undo all have to show up immediately. Hidden while the map has no
    * player at all (a project in progress before its start is placed).
    */
+  /** One per `createSceneEditor`, so a test can tell an in-place edit from a rebuilt scene. */
+  canvas.dataset.rebuilds = String(Number(canvas.dataset.rebuilds || 0) + 1);
   function updatePlayerMarker(rect, frustum) {
     const player = entityById.size ? project.map.entities.find(entity => entity.type === 'player') : null;
     if (!player) { playerMarker.visible = false; playerIcon.visible = false; canvas.dataset.playerHeading = ''; return; }

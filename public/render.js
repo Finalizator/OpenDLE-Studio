@@ -242,9 +242,8 @@ function releaseSharedModels(used, token) {
   used.clear();
 }
 
-export async function createPreview(canvas, project, state, {
-  editor = false, onMediaError = () => {}, virtualMeshSettings = {}, engineSettings = null,
-} = {}) {
+export async function createPreview(canvas, project, state, options = {}) {
+  const { editor = false, onMediaError = () => {}, virtualMeshSettings = {}, engineSettings = null } = options;
   if (!editor) {
     rapierReady ||= RAPIER.init();
     await rapierReady;
@@ -1280,6 +1279,16 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       return total;
     }
 
+    /**
+     * Below this share of the model's own size, the pictures are decoded straight to size.
+     *
+     * A large picture decoded at full size and then redrawn is two copies alive at once: the village
+     * in this workspace declares 314 MP of pictures, which is 1.26 GB of RGBA at full size, and the
+     * renderer held both copies until the fitting pass replaced the first. A picture a little over
+     * the budget is cheaper to decode whole and redraw.
+     */
+    const DECODE_SCALE_FLOOR = .9;
+
     /** The size a PNG or a JPEG in the model's binary chunk declares, or null. */
     function imageSize(bytes) {
       if (!bytes || bytes.length < 24) return null;
@@ -1375,9 +1384,17 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
     const usedModels = new Set([...project.map.entities.map(entity => entity.modelAsset).filter(Boolean),
       ...foliageModelIds.filter(id => assetMap.has(id))]);
     const modelOrder = [...usedModels];
-    for (const [modelIndex, id] of modelOrder.entries()) {
-      const share = modelTextureBudget / Math.max(1, modelOrder.length);
-      const reserved = share * (modelOrder.length - modelIndex - 1);
+    /**
+     * Loads one model into this preview: decode, fit, share or own, and record what to release.
+     *
+     * Called for every model the level places when the scene is built, and again when an edit puts
+     * a model in the scene that was not there before — a new object must not cost the whole level
+     * being decoded again, which is what a full rebuild did.
+     *
+     * Answers false when the bytes have not arrived yet, which leaves the model undrawn until the
+     * next build rather than failing the scene.
+     */
+    async function loadModelAsset(id, { reserved = 0, total = 1, last = false } = {}) {
       const asset = assetMap.get(id), key = sharedModelKey(asset);
       let loaded = null, entry = sharedModels.get(key), sharedScene = null;
       if (entry) {
@@ -1391,7 +1408,7 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         // A saved model's bytes are fetched before a scene is built (`public/model-payloads.js`);
         // one that has not arrived is drawn as its marker until the next build.
         const bytes = modelPayload(asset);
-        if (!bytes) continue;
+        if (!bytes) return false;
         const { json, binary } = readModel(bytes, asset.format);
         validateModelDocument(json, binary?.length);
         // The budget, decided from the sizes the model declares rather than from what the loader
@@ -1399,16 +1416,17 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         const declared = declaredTexturePixels(json, binary);
         const earlyScale = fitScaleForShare(declared,
           { remaining: modelTextureBudget - modelTextureAccounting.pixels, reserved });
+        // The scale the fitting pass below would apply, so the pictures are decoded at the size
+        // they are going to be drawn instead of decoded whole and then redrawn smaller.
+        const decodeScale = earlyScale < DECODE_SCALE_FLOOR ? earlyScale : 1;
         const source = asset.format === 'glb' ? bytes.buffer : new TextDecoder().decode(bytes);
         /**
          * One parse of this model, with the pictures re-encoded smaller when the budget is far
          * over. A retry runs the whole thing again so the browser gets fresh URLs to work with.
          */
         const parseOnce = async () => {
-          // Only when the model is several times over the budget is re-encoding every picture
-          // worth it: a model a little over is better served by the cheaper fitting pass below.
-          if (earlyScale < 0.6) {
-            const shrunk = await shrinkModelImages(json, binary || new Uint8Array(), earlyScale);
+          if (decodeScale < 1) {
+            const shrunk = await shrinkModelImages(json, binary || new Uint8Array(), decodeScale);
             if (shrunk) {
               // The geometry still comes from the model's own binary; only the pictures changed.
               const binaryUrl = URL.createObjectURL(new Blob([binary]));
@@ -1462,11 +1480,11 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       fitModelTextures(loaded.scene, { scale });
       Object.assign(modelTextureAccounting, modelTexturePixels(loaded.scene, modelTextureAccounting));
       if (scale < 1) onMediaError(`Model ${asset.name}: its textures are drawn at ${Math.max(1, Math.round(scale * 100))}% `
-        + `so this level's ${modelOrder.length} models stay inside the ${megapixels(modelTextureBudget)} budgeted `
+        + `so this level's ${total} models stay inside the ${megapixels(modelTextureBudget)} budgeted `
         + `(${configuredMegapixels > 0 ? 'Model texture budget, Engine Settings' : `${reportedDeviceMemory} GB reported`}).`);
       // One note per level, not one per model: a level over its budget says so once, after the last
       // model is in, so a message meant for the status bar is not overwritten by the next model.
-      if (modelIndex === modelOrder.length - 1 && modelTextureAccounting.pixels > modelTextureBudget) {
+      if (last && modelTextureAccounting.pixels > modelTextureBudget) {
         const floor = Math.round(MODEL_TEXTURE_MIN_SCALE * 100);
         onMediaError(`This level's model textures come to ${megapixels(modelTextureAccounting.pixels)}, over the `
           + `${megapixels(modelTextureBudget)} budgeted for this machine. They are drawn at no less than ${floor}% of their `
@@ -1478,6 +1496,12 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       modelAssets.set(id, { scene: loaded.scene, animations: loaded.animations || [] });
       const local = new THREE.Box3().setFromObject(loaded.scene);
       if (!local.isEmpty()) modelBounds.set(id, local);
+      return true;
+    }
+    for (const [modelIndex, id] of modelOrder.entries()) {
+      const share = modelTextureBudget / Math.max(1, modelOrder.length);
+      const reserved = share * (modelOrder.length - modelIndex - 1);
+      await loadModelAsset(id, { reserved, total: modelOrder.length, last: modelIndex === modelOrder.length - 1 });
     }
     // The authored sun exists whether or not anything in the map is a model: a room of plain
     // surfaces is exactly what a mapper turns the sun on for. It is created once here and updated
@@ -4607,15 +4631,24 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       }
       required.add(next.environment?.skyAsset);
       for (const id of required) if (id && !textures.has(id)) return false; // new artwork needs a full reload
-      // Models are parsed before the first frame, so a newly assigned one needs the
-      // same full reload instead of silently staying a sprite forever.
+      // A model the scene has never loaded is decoded here and added as it arrives, so placing the
+      // first crate of a level does not re-decode every model already in it. Only one whose bytes
+      // have not arrived yet needs the full rebuild the caller falls back to.
+      const nextAssets = new Map((next.assets || []).map(asset => [asset.id, asset]));
+      const missing = [...new Set(next.map.entities.map(entity => entity.modelAsset)
+        .filter(id => id && !modelAssets.has(id)))];
+      const pending = new Set(missing.filter(id => {
+        const asset = nextAssets.get(id);
+        return asset && asset.kind === 'model' && Boolean(modelPayload(asset));
+      }));
+      const needsReload = missing.some(id => !pending.has(id));
+      if (needsReload) return false;
       const plan = liveProjectPlan(next.map.entities, {
-        hasModel: id => modelAssets.has(id),
+        hasModel: id => modelAssets.has(id) || pending.has(id),
         drawn: id => (worldNodes.has(id) ? 'media' : models.has(id) ? 'model' : panels.has(id) ? 'panel' : sprites.has(id) ? 'sprite' : null),
         drawnModel: id => models.get(id)?.assetId,
         drawnMedia: id => worldNodes.get(id)?.signature,
       });
-      if (plan.needsReload) return false;
       project = next;
       assetMap = new Map((project.assets || []).map(asset => [asset.id, asset]));
       // A different level can declare a different `lightmode`; every surface is rebuilt below, so
@@ -4649,8 +4682,34 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       // appear without a reload. Runtime spawns are handled by the frame loop.
       const byId = new Map(project.map.entities.map(entity => [entity.id, entity]));
       for (const id of plan.swap) forgetEntity(id);
-      for (const id of plan.add) addEntity(byId.get(id));
+      // An object whose model is still decoding is drawn the moment it lands, by `loadPlacedModel`.
+      for (const id of plan.add) {
+        if (pending.has(byId.get(id)?.modelAsset)) continue;
+        addEntity(byId.get(id));
+      }
+      for (const id of pending) void loadPlacedModel(id);
       return true;
+    }
+    /** The models this preview is decoding right now, so a burst of edits starts one load each. */
+    const loadingModels = new Set();
+    async function loadPlacedModel(id) {
+      if (loadingModels.has(id)) return;
+      loadingModels.add(id);
+      try {
+        const loaded = await loadModelAsset(id, { total: modelAssets.size + 1 });
+        if (!loaded) return;
+        // Everything that draws this model appears now, in the scene that is already running.
+        for (const entity of project.map.entities) {
+          if (entity.modelAsset !== id) continue;
+          forgetEntity(entity.id);
+          addEntity(entity);
+        }
+        options.onModelLoaded?.(id);
+      } catch (error) {
+        onMediaError(`The model of ${assetMap.get(id)?.name || id} could not be added to the scene: ${error.message}`);
+      } finally {
+        loadingModels.delete(id);
+      }
     }
     /**
      * Applies lighting settings to a view that is already built.

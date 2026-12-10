@@ -726,6 +726,13 @@ async function refreshScene() {
       },
       grid: () => Number($('grid').value),
       engineSettings: () => readEngineTweaks(),
+      modelLoaded: id => {
+        // A model added to the running scene has its own payload released like any other: the
+        // scene holds what it drew.
+        const asset = (project.assets || []).find(item => item.id === id);
+        if (asset) sceneModelKeys.add(modelPayloadKey(asset));
+        releaseIdleModels();
+      },
       cutGrid: () => $('map-snap')?.checked ? Number($('grid').value) : 0,
       tool: () => toolMode(),
       cut: { click: point => cutTool.click(point), hover: point => cutTool.hover(point),
@@ -3619,6 +3626,9 @@ function renderEngineTweaks() {
     ['materialNormalDistance', 'PBR detail distance — beyond this a material draws its base colour only'],
     ['materialDetailDistance', 'PBR full detail distance — inside this it also draws roughness and metalness'],
     ['virtualMeshEnabled', 'Use WebGPU virtual-mesh LOD for eligible static world geometry'],
+    // Baking the level for the virtual mesh costs about a gigabyte while it runs, and editing does
+    // not need it; playtests still bake whatever this is set to.
+    ['virtualMeshInEditor', 'Also bake the virtual mesh for the 3D view (costs memory while it bakes)'],
     ['virtualMeshErrorThresholdPx', 'Virtual-mesh screen-space error threshold (lower is finer detail)'],
     ['virtualMeshMemoryBudgetMB', 'Virtual-mesh GPU memory budget in MiB'],
     // 0 asks the machine: the budget is otherwise derived from `navigator.deviceMemory` at 64
