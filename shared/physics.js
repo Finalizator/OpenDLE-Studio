@@ -9,6 +9,7 @@ import { tiltQuaternion } from './source-motion.js';
 import { wedgeCorners } from './ramp.js';
 import { SV_STEPSIZE, categorizePosition, playerMove } from './try-player-move.js';
 import { modelAssetTriangles } from './model-geometry.js';
+import { modelColliderShapes } from './model-collider.js';
 import { brushPolygons, brushPolygonTriangles, isWaterBrush } from './brushes.js';
 import { buoyancyFraction, currentAt, swimLevel, swimTarget, waterAt, waterVolumes } from './water.js';
 import { wallFaceTriangles } from './wall-openings.js';
@@ -430,6 +431,8 @@ export function createPhysics(project, state, R, triangulate) {
   const world = new R.World({ x: 0, y: -GRAVITY_MS2, z: 0 }), events = new R.EventQueue(true);
   // Parsed model geometry, keyed by the asset source: a rebuild reads each mesh once.
   const modelCache = new Map();
+  /** Approximation notes, one per model that could not keep its exact trimesh. */
+  const collisionNotes = [];
   world.timestep = FIXED_STEP;
   // Sectors whose heights can change end up in the dynamic collider, because a
   // trimesh cannot be edited in place: the static one is rebuilt without them once,
@@ -441,6 +444,8 @@ export function createPhysics(project, state, R, triangulate) {
   const mesh = collisionMesh(project, triangulate, { sectors: state.sectors, moving });
   let worldCollider = createWorldCollider(mesh);
   const colliderIds = new Map(worldCollider ? [[worldCollider.handle, '$world']] : []), bodies = new Map(), colliders = new Map();
+  /** The colliders after the first, for a model built from several parts. */
+  const additionalColliders = new Map();
   const unbodiedHeights = new WeakMap();
   /** Heights of the imported actors that block the player; see `solidActor`. */
   const actorHeights = new Map();
@@ -501,6 +506,25 @@ export function createPhysics(project, state, R, triangulate) {
     forces.clear();
   }
   const active = new Set(), forces = new Map();
+  /**
+   * How many collider pairs currently hold each contact.
+   *
+   * One object can be several colliders now (a model built from convex parts or from chunks of its
+   * own surface), and Rapier reports a begin/end per collider pair. Counting them keeps "the player
+   * touched the car" from ending when the first of the car's parts lets go and the others still
+   * touch, which fired a `collisionEnded` the player never made.
+   */
+  const contactCounts = new Map();
+  function drainContacts() {
+    events.drainCollisionEvents((a, b, begin) => {
+      const left = colliderIds.get(a), right = colliderIds.get(b);
+      if (!left || !right || left === right) return;
+      const key = pairKey(left, right);
+      const count = (contactCounts.get(key) || 0) + (begin ? 1 : -1);
+      if (count > 0) { contactCounts.set(key, count); active.add(key); }
+      else { contactCounts.delete(key); active.delete(key); }
+    });
+  }
   // Colliders taken out of the world while their body lives on (a monster that died). A
   // disabled collider still stops the character controller, so "not blocking" means detached.
   const detachedColliders = new Set();
@@ -705,15 +729,26 @@ export function createPhysics(project, state, R, triangulate) {
     const asset = (project.assets || []).find(item => item.id === entity.modelAsset);
     const triangles = modelAssetTriangles(asset, modelCache);
     const scale = (Number(entity.modelScale) || 32) / PHYSICS_SCALE;
-    if (triangles?.positions.length) {
-      const points = new Float32Array(triangles.positions.length);
-      for (let index = 0; index < points.length; index++) points[index] = triangles.positions[index] * scale;
-      if (config.modelCollision === 'trimesh') {
-        return R.ColliderDesc.trimesh(points, triangles.indices,
-          R.TriMeshFlags.MERGE_DUPLICATE_VERTICES | R.TriMeshFlags.FIX_INTERNAL_EDGES);
-      }
-      const hull = R.ColliderDesc.convexHull(points);
-      if (hull) return hull;
+    // One model, several colliders: `modelColliderShapes` explains why a detailed mesh is not a
+    // single trimesh (a trimesh the player overlaps costs about 6 microseconds a triangle a move).
+    // A model written in map units (`modelScale: 1`) is level geometry — an exported terrain or a
+    // ramp — and keeps its exact surface whether or not it was saved with the flag.
+    const walkable = config.walkable === true || Number(entity.modelScale) === 1;
+    const built = modelColliderShapes(triangles, { scale, walkable,
+      mode: config.modelCollision === 'trimesh' ? 'trimesh' : 'convex' });
+    const shapes = [];
+    for (const shape of built.shapes) {
+      const desc = shape.kind === 'trimesh'
+        ? R.ColliderDesc.trimesh(shape.points, shape.indices,
+          R.TriMeshFlags.MERGE_DUPLICATE_VERTICES | R.TriMeshFlags.FIX_INTERNAL_EDGES)
+        : R.ColliderDesc.convexHull(shape.points);
+      if (desc) shapes.push(desc);
+    }
+    if (shapes.length) {
+      if (!built.exact) collisionNotes.push(`${entity.name || entity.id}: its ${Math.round((triangles.indices?.length || 0) / 3)}-face `
+        + `collision mesh is built as ${shapes.length} convex part${shapes.length === 1 ? '' : 's'}, because one trimesh `
+        + 'that the player stands inside costs more than a frame to resolve.');
+      return shapes;
     }
     if (config.modelCollision === 'trimesh') throw new Error(`Cannot build triangle mesh collision for "${entity.name || entity.id}": model has no readable triangles`);
     // No readable triangles: fall back to the box the numbers describe rather than to a shape
@@ -762,14 +797,23 @@ export function createPhysics(project, state, R, triangulate) {
               config.width / 2 / PHYSICS_SCALE, Math.max(height, 1) / 2 / PHYSICS_SCALE, config.depth / 2 / PHYSICS_SCALE))
               : config.shape === 'model' ? modelCollider(entity, config, height)
               : R.ColliderDesc.cuboid(config.width / 2 / PHYSICS_SCALE, height / 2 / PHYSICS_SCALE, config.depth / 2 / PHYSICS_SCALE);
-    shape.setActiveEvents(R.ActiveEvents.COLLISION_EVENTS).setActiveCollisionTypes(R.ActiveCollisionTypes.ALL);
-    if (actor) shape.setFriction(.6);
-    else if (!player) {
-      shape.setSensor(config.sensor).setFriction(config.friction).setRestitution(config.restitution);
-      if (bodyType === 'dynamic') shape.setMass(config.mass);
+    // A model can be several colliders; the rest of the engine talks about one per object.
+    let collider = null;
+    for (const one of Array.isArray(shape) ? shape : [shape]) {
+      one.setActiveEvents(R.ActiveEvents.COLLISION_EVENTS).setActiveCollisionTypes(R.ActiveCollisionTypes.ALL);
+      if (actor) one.setFriction(.6);
+      else if (!player) {
+        one.setSensor(config.sensor).setFriction(config.friction).setRestitution(config.restitution);
+        if (bodyType === 'dynamic') one.setMass(config.mass);
+      }
+      const created = world.createCollider(one, body);
+      colliderIds.set(created.handle, entity.id);
+      if (collider) {
+        const extra = additionalColliders.get(entity.id);
+        if (extra) extra.push(created); else additionalColliders.set(entity.id, [created]);
+      } else collider = created;
     }
-    const collider = world.createCollider(shape, body);
-    colliderIds.set(collider.handle, entity.id); bodies.set(entity.id, body); colliders.set(entity.id, collider);
+    bodies.set(entity.id, body); colliders.set(entity.id, collider);
     if (actor) actorHeights.set(entity.id, height);
     entity.z = bottom;
   }
@@ -899,8 +943,12 @@ export function createPhysics(project, state, R, triangulate) {
       const blocking = Boolean(solidActor(project, entity));
       const collider = colliders.get(entity.id);
       if (collider && !blocking && !detachedColliders.has(entity.id)) {
-        colliderIds.delete(collider.handle);
+        // A model can be several colliders; leaving one behind kept it solid.
+        for (const handle of [...colliderIds].filter(([, id]) => id === entity.id).map(([handle]) => handle)) {
+          colliderIds.delete(handle);
+        }
         world.removeCollider(collider, true);
+        for (const other of additionalColliders.get(entity.id) || []) world.removeCollider(other, true);
         detachedColliders.add(entity.id);
       }
       return;
@@ -1077,6 +1125,8 @@ export function createPhysics(project, state, R, triangulate) {
      */
     get playerVelocity() { return achievedVelocity ? { ...achievedVelocity } : null; },
     get up() { return [...upMap]; },
+    /** One line per model whose collision could not keep its exact trimesh; see `model-collider.js`. */
+    collisionNotes: () => [...collisionNotes],
     orientPlayer, probeSurfaces,
     saveState() {
       const vector = value => ({ x: value.x || 0, y: value.y || 0, z: value.z || 0 });
@@ -1113,7 +1163,8 @@ export function createPhysics(project, state, R, triangulate) {
         if (Number.isFinite(saved.gravityScale)) body.setGravityScale(saved.gravityScale, false);
         if (Number.isFinite(saved.damping)) { body.setLinearDamping(saved.damping); body.setAngularDamping(saved.damping); }
       }
-      active.clear(); for (const key of snapshot.active) active.add(key);
+      active.clear(); contactCounts.clear();
+      for (const key of snapshot.active) { active.add(key); contactCounts.set(key, 1); }
       contacts = new Set(snapshot.contacts); started = new Set(snapshot.started); ended = new Set(snapshot.ended);
       forces.clear(); for (const [id, force] of snapshot.forces) forces.set(id, { ...force });
       ({ accumulator, verticalSpeed, grounded } = snapshot);
@@ -1316,12 +1367,7 @@ export function createPhysics(project, state, R, triangulate) {
           }
         }
         if (!movement.tic) world.step(events);
-        events.drainCollisionEvents((a, b, begin) => {
-          const left = colliderIds.get(a), right = colliderIds.get(b);
-          if (!left || !right || left === right) return;
-          const key = pairKey(left, right);
-          if (begin) active.add(key); else active.delete(key);
-        });
+        drainContacts();
         const next = new Set([...active, ...playerContacts]);
         for (const key of next) if (!contacts.has(key)) started.add(key);
         for (const key of contacts) if (!next.has(key)) ended.add(key);
@@ -1383,12 +1429,7 @@ export function createPhysics(project, state, R, triangulate) {
         world.step(events);
         // The same contact bookkeeping `step` does, so `collisionStarted` and friends still answer
         // under Half-Life movement: `tryPlayerMove` never asks the world which colliders it met.
-        events.drainCollisionEvents((a, b, begin) => {
-          const left = colliderIds.get(a), right = colliderIds.get(b);
-          if (!left || !right || left === right) return;
-          const key = pairKey(left, right);
-          if (begin) active.add(key); else active.delete(key);
-        });
+        drainContacts();
         accumulator -= FIXED_STEP;
       }
       for (const key of active) if (!contacts.has(key)) started.add(key);
@@ -1485,10 +1526,14 @@ export function createPhysics(project, state, R, triangulate) {
     remove(id) {
       const body = bodies.get(id), collider = colliders.get(id);
       if (!body) return;
-      colliderIds.delete(collider.handle); world.removeRigidBody(body); bodies.delete(id); colliders.delete(id);
+      // Removing the body takes every collider with it, so every handle it had stops naming it.
+      for (const handle of [...colliderIds].filter(([, owner]) => owner === id).map(([handle]) => handle)) {
+        colliderIds.delete(handle);
+      }
+      world.removeRigidBody(body); bodies.delete(id); colliders.delete(id); additionalColliders.delete(id);
       detachedColliders.delete(id);
       forces.delete(id);
-      for (const key of active) if (JSON.parse(key).includes(id)) active.delete(key);
+      for (const key of active) if (JSON.parse(key).includes(id)) { active.delete(key); contactCounts.delete(key); }
       for (const set of [contacts, started, ended]) for (const key of set) if (JSON.parse(key).includes(id)) set.delete(key);
     },
     dispose() { world.removeCharacterController(controller); events.free(); world.free(); },

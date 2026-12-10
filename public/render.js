@@ -3132,7 +3132,13 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
     warmupScene.add(new THREE.Mesh(projectileGeometry, effectTemplates.mesh));
     const triangulate = (outer, holes) => THREE.ShapeUtils.triangulateShape(outer.map(point => new THREE.Vector2(point.x, point.y)),
       holes.map(ring => ring.map(point => new THREE.Vector2(point.x, point.y))));
-    if (!editor) { physics = createPhysics(project, state, RAPIER, triangulate); state.physics = physics; }
+    if (!editor) {
+      physics = createPhysics(project, state, RAPIER, triangulate);
+      state.physics = physics;
+      // A model too detailed to collide as one trimesh is built from convex parts; say so once, the
+      // way an over-budget texture says how small it is drawn.
+      for (const note of physics.collisionNotes?.() || []) onMediaError(note);
+    }
     let sectorIndex = createSectorIndex(geometry);
     // Thousands of objects ask for their sector every frame to pick up their floor and light
     // level. Most of them stand still, so the answer is cached per object and only re-tested

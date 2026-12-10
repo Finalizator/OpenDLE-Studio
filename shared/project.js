@@ -593,6 +593,12 @@ export function validateEntity(entity, { assetRef, clipRef, modelRef, assets = [
         assert(['convex', 'trimesh'].includes(config.modelCollision), 'Invalid model collision mode');
         assert(config.modelCollision !== 'trimesh' || config.body === 'fixed' && config.shape === 'model',
           'Triangle mesh collision requires a fixed model body');
+        // An exported terrain is walked *on*, so it keeps the exact triangles; see model-collider.js.
+        if (config.walkable !== undefined) {
+          assert(typeof config.walkable === 'boolean', 'Walkable must be a boolean');
+          assert(config.walkable !== true || config.modelCollision === 'trimesh',
+            'Only a triangle mesh surface can be walkable');
+        }
       }
       // A wedge's own numbers: how steep its face is and which edge is the ridge.
       if (config.shape === 'wedge') {

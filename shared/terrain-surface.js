@@ -171,8 +171,11 @@ export function terrainEntity({ id, name, assetId, x = 0, y = 0, angle = 0, boun
     // the ramp builder uses. Left unset, the collider defaulted to 32 map units per model unit and
     // a 200-unit hill collided as a 6 400-unit one.
     modelScale: 1,
-    physics: { body: 'fixed', shape: 'model', modelCollision: 'trimesh', width, height, depth, radius,
-      mass: 1, friction: .7, restitution: 0, sensor: false, lockRotation: true },
+    // `walkable` keeps the exact trimesh: the player stands *on* a terrain, and an approximation
+    // of the slope they are walking up is felt through their feet. A car they climb inside is the
+    // opposite case — see `shared/model-collider.js`.
+    physics: { body: 'fixed', shape: 'model', modelCollision: 'trimesh', walkable: true,
+      width, height, depth, radius, mass: 1, friction: .7, restitution: 0, sensor: false, lockRotation: true },
   };
 }
 
