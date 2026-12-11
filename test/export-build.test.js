@@ -6,10 +6,11 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Writable } from 'node:stream';
 import zlib from 'node:zlib';
 import yauzl from 'yauzl';
 import {
-  BUILD_MAX_BYTES, BUILD_MAX_FILES, assertSafeBuildPath, createPortableBuild, slugifyTitle, virtualMeshBuildFiles,
+  assertSafeBuildPath, createPortableBuild, slugifyTitle, virtualMeshBuildFiles, writeZipStream,
 } from '../server/export-build.js';
 import { chromiumCandidates, contentSecurityPolicy, openInAppWindow, resolveDataFile } from '../server/export-launcher.js';
 import { readPackageArchive } from '../server/packages.js';
@@ -123,7 +124,7 @@ async function extract(buffer, directory) {
 
 test('manifest records engine version, project title, export date and every bundled file', async () => {
   const result = await build();
-  const entries = await readZip(result.bytes);
+  const entries = await readZip(await result.toBuffer());
   assert.equal(result.filename, 'my-first-opendle-world-0.0.7-linux.zip');
   const manifest = JSON.parse(entries.get('my-first-opendle-world/build.json').data.toString('utf8'));
   assert.equal(manifest.format, 'opendle-portable-build/1');
@@ -190,11 +191,26 @@ test('HTTP build export packages current editor edits without changing the saved
   assert.equal(savedDocument.title, saved.project.title, 'GET remains an export of the saved server snapshot');
   assert.equal(savedDocument.map.entities.find(entity => entity.id === 'pickup').x,
     saved.project.map.entities.find(entity => entity.id === 'pickup').x);
+
+  // The editor's path: prepare, then a header-less one-time download the browser saves to disk.
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const prepared = await fetch(`${base}/api/export/build/prepare?platform=linux`, { method: 'POST', headers,
+    body: JSON.stringify({ project: edited }) });
+  assert.equal(prepared.status, 200);
+  const ticket = await prepared.json();
+  assert.match(ticket.url, /^\/api\/export\/download\/[\da-f]{64}$/);
+  assert.match(ticket.filename, /^current-editor-build-.+-linux\.zip$/);
+  const downloaded = await fetch(`${base}${ticket.url}`);
+  assert.equal(downloaded.status, 200);
+  const ticketFiles = await readZip(Buffer.from(await downloaded.arrayBuffer()));
+  assert.equal(JSON.parse(ticketFiles.get('current-editor-build/data/project.json').data.toString('utf8')).project.variables.score, 81);
+  assert.equal((await fetch(`${base}${ticket.url}`)).status, 404, 'a download link works once');
+  assert.equal((await fetch(`${base}/api/export/download/${'0'.repeat(64)}`)).status, 404);
 });
 
 test('a build is the game and its data, with no editor in it', async () => {
   const result = await build();
-  const entries = await readZip(result.bytes);
+  const entries = await readZip(await result.toBuffer());
   const slug = 'my-first-opendle-world';
   for (const required of ['launch.cmd', 'launch.sh', 'README.md', 'LICENSE', 'version.ini', 'build.json',
     'data/project.json', 'licenses/three-LICENSE.txt', 'licenses/sfmt.txt', 'licenses/THIRD-PARTY-NOTICES.txt',
@@ -296,7 +312,7 @@ test('playable builds ship media helpers and preserve imported video descriptors
   assert.match(app, /edit\(next => \{ next\.assets \|\|= \[\]; next\.assets\.push\(\.\.\.additions\); \}/);
 
   const result = await build({ project: restored.project });
-  const entries = await readZip(result.bytes);
+  const entries = await readZip(await result.toBuffer());
   const slug = 'my-first-opendle-world';
   for (const required of ['world-media.js', 'shared/media-nodes.js', 'shared/media-assets.js']) {
     assert.ok(entries.has(`${slug}/${required}`), `playable build contains ${required}`);
@@ -317,12 +333,12 @@ test('playable builds ship media helpers and preserve imported video descriptors
 
 test('zip round-trips through the studio package reader with matching contents', async () => {
   const result = await build();
-  const entries = await readZip(result.bytes);
+  const entries = await readZip(await result.toBuffer());
   for (const [name, entry] of entries) {
     assert.ok([0, 8].includes(entry.method), `${name} uses stored or deflate`);
     assert.equal(entry.crc32, zlib.crc32(entry.data) >>> 0, `${name} CRC matches`);
   }
-  const archive = await readPackageArchive(result.bytes);
+  const archive = await readPackageArchive(await result.toBuffer());
   assert.equal(archive.size, entries.size);
   // server/packages.js normalises archive names to lower case, as it does for PK3 files.
   const byLowerCase = new Map([...entries].map(([name, entry]) => [name.toLowerCase(), entry]));
@@ -353,7 +369,7 @@ test('path safety rejects absolute, traversal and malformed build paths', async 
   assert.equal(slugifyTitle('../../Escape Attempt'), 'escape-attempt');
   assert.equal(slugifyTitle('***'), 'opendle-game');
   assert.equal(result.filename, 'escape-attempt-0.0.7-linux.zip');
-  const entries = await readZip(result.bytes);
+  const entries = await readZip(await result.toBuffer());
   for (const name of entries.keys()) {
     assertSafeBuildPath(name);
     assert.equal(name.split('/').includes('..'), false);
@@ -361,14 +377,46 @@ test('path safety rejects absolute, traversal and malformed build paths', async 
   }
 });
 
-test('oversize projects and entry limits fail with explicit errors', async () => {
-  assert.equal(BUILD_MAX_BYTES, 128 * 1024 * 1024);
-  assert.equal(BUILD_MAX_FILES, 10000);
+test('builds have no size limit of their own, but a caller can still set one', async () => {
+  const unbounded = await build();
+  assert.ok(unbounded.manifest.totalBytes > 4096);
   await assert.rejects(build({ limits: { maxBytes: 4096 } }), /exceeds the 4096 byte limit/);
   await assert.rejects(build({ limits: { maxFiles: 5 } }), /exceeds the 5 file limit/);
   await assert.rejects(build({ projectJson: 'x'.repeat(2000), limits: { maxBytes: 1024 } }), /exceeds the 1024 byte limit/);
   await assert.rejects(build({ limits: { maxBytes: 0 } }), /limit maxBytes must be a positive integer/);
   await assert.rejects(build({ limits: { maxFiles: 1.5 } }), /limit maxFiles must be a positive integer/);
+});
+
+test('large payload files stream from disk, and huge archives switch to ZIP64', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'opendle-zip-stream-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  // Past the in-memory threshold, so it is read in chunks and closed with a data descriptor.
+  const large = join(directory, 'big.glb'), stored = join(directory, 'big.png');
+  const pattern = Buffer.alloc(20 * 1024 * 1024);
+  for (let index = 0; index < pattern.length; index++) pattern[index] = (index * 31) & 0xff;
+  writeFileSync(large, pattern);
+  writeFileSync(stored, pattern);
+  const project = createProject();
+  project.assets = [{ id: 'big-model', name: 'Big model', kind: 'model', format: 'glb', animations: [], file: 'assets/big.glb' }];
+  const result = await build({ project, assetSource: path => join(directory, path.split('/').pop()) });
+  const entries = await readZip(await result.toBuffer());
+  const model = entries.get('my-first-opendle-world/data/assets/big.glb');
+  assert.ok(model.data.equals(pattern), 'the streamed entry round-trips');
+  assert.equal(model.method, 8);
+  const listed = result.manifest.files.find(file => file.path.endsWith('assets/big.glb'));
+  assert.equal(listed.sha256, createHash('sha256').update(pattern).digest('hex'));
+
+  const many = Array.from({ length: 0x10005 }, (_, index) => ({ path: `f/${index}`, data: Buffer.from(String(index)), size: String(index).length }));
+  many.push({ path: 'g/big.png', file: stored, size: pattern.length });
+  const chunks = [];
+  const length = await writeZipStream(many, exportedAt, new Writable({ write(chunk, _encoding, done) { chunks.push(chunk); done(); } }));
+  const archive = Buffer.concat(chunks);
+  assert.equal(archive.length, length);
+  const read = await readZip(archive);
+  assert.equal(read.size, many.length, 'more than 65535 entries survive through the ZIP64 directory');
+  assert.equal(read.get('f/65540').data.toString(), '65540');
+  assert.equal(read.get('g/big.png').method, 0, 'compressed media is stored, not deflated again');
+  assert.ok(read.get('g/big.png').data.equals(pattern));
 });
 
 test('invalid versions, platforms and projects are rejected', async () => {
@@ -381,7 +429,7 @@ test('invalid versions, platforms and projects are rejected', async () => {
   await assert.rejects(build({ projectJson: '{"title":' }), /Exported project JSON is invalid/);
   const malformed = await build({ platform: 'windows' });
   assert.match(malformed.filename, /-windows\.zip$/);
-  assert.equal(JSON.parse((await readZip(malformed.bytes)).get('my-first-opendle-world/build.json').data.toString('utf8')).target, 'windows');
+  assert.equal(JSON.parse((await readZip(await malformed.toBuffer())).get('my-first-opendle-world/build.json').data.toString('utf8')).target, 'windows');
 });
 
 test('identical inputs produce identical archive bytes apart from timestamp fields', async () => {
@@ -391,12 +439,12 @@ test('identical inputs produce identical archive bytes apart from timestamp fiel
   const first = await build({ project }), second = await build({ project });
   assert.equal(first.filename, second.filename);
   assert.deepEqual(first.files, second.files);
-  assert.ok(first.bytes.equals(second.bytes), 'same input and timestamp yields identical bytes');
+  assert.ok((await first.toBuffer()).equals(await second.toBuffer()), 'same input and timestamp yields identical bytes');
 
   const later = await build({ project, now: new Date('2026-10-26T08:30:00.000Z') });
   assert.deepEqual(later.files, first.files);
-  assert.equal(later.bytes.equals(first.bytes), false);
-  const a = await readZip(first.bytes), b = await readZip(later.bytes);
+  assert.equal((await later.toBuffer()).equals(await first.toBuffer()), false);
+  const a = await readZip(await first.toBuffer()), b = await readZip(await later.toBuffer());
   assert.deepEqual([...a.keys()], [...b.keys()]);
   const stable = new Set(['my-first-opendle-world/build.json', 'my-first-opendle-world/README.md']);
   for (const [name, entry] of a) {
@@ -469,7 +517,7 @@ test('an extracted build serves the game with Node.js only', async t => {
   const result = await build({ project });
   const scratch = mkdtempSync(join(process.cwd(), '.export-build-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
-  await extract(result.bytes, scratch);
+  await extract((await result.toBuffer()), scratch);
   const gameRoot = join(scratch, 'my-first-opendle-world');
   assert.equal(existsSync(join(gameRoot, 'node_modules')), false);
   assert.equal(existsSync(join(gameRoot, 'app.js')), false, 'the editor is not in the build');
@@ -541,7 +589,7 @@ test('an extracted build serves the game with Node.js only', async t => {
 test('a bundled build carries its own runtime, so a clean machine installs nothing', async t => {
   const result = await bundledBuild(t);
   const slug = 'my-first-opendle-world';
-  const entries = await readZip(result.bytes);
+  const entries = await readZip(await result.toBuffer());
   assert.equal(result.filename, 'my-first-opendle-world-0.0.7-linux-app.zip');
   const manifest = JSON.parse(entries.get(`${slug}/build.json`).data.toString('utf8'));
   assert.equal(manifest.format, 'opendle-bundled-build/1');
@@ -611,7 +659,7 @@ test('the bundled runtime executable is named for the game and the folder stays 
   project.title = 'Doom: Escape/2 * "Final"';
   const result = await build({ project, runtime: 'bundled', platform: 'windows',
     electronDist: fakeElectronDist(t).directory, electronVersion: '45.2.1' });
-  const entries = await readZip(result.bytes);
+  const entries = await readZip(await result.toBuffer());
   const slug = slugifyTitle(project.title);
   assert.equal(result.filename, `${slug}-0.0.7-windows-app.zip`);
   const manifest = JSON.parse(entries.get(`${slug}/build.json`).data.toString('utf8'));
@@ -636,7 +684,7 @@ test('the generated entry point boots the game server and hands the window its a
   const result = await bundledBuild(t);
   const scratch = mkdtempSync(join(process.cwd(), '.export-app-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
-  await extract(result.bytes, scratch);
+  await extract((await result.toBuffer()), scratch);
   const appDirectory = join(scratch, 'my-first-opendle-world', 'resources', 'app');
   // The stub replaces the shell only: main.js under test is the generated file, unmodified.
   const driver = resolve(root, 'test/fixtures/electron-main/driver.mjs');

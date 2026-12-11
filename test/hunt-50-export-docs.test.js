@@ -41,7 +41,7 @@ test('hunt 50: the portable README names files the build actually has', async ()
   installDefaultHUD(project);
   installGameMenu(project);
   const build = await createPortableBuild({ project, version: '0.0.1', platform: 'linux' });
-  const files = await unzip(build.bytes);
+  const files = await unzip(await build.toBuffer());
   const root = [...files.keys()][0].split('/')[0];
   const names = new Set([...files.keys()].map(name => name.slice(root.length + 1)));
   const readme = files.get(`${root}/README.md`).toString('utf8');
@@ -66,7 +66,7 @@ test('hunt 50: the bundled README does not promise an editor, a token or a save 
   if (!dist?.directory) { t.skip('no unpacked Electron runtime on this machine'); return; }
   const build = await createPortableBuild({ project, version: '0.0.1', platform: 'linux',
     runtime: 'bundled', electronDist: dist.directory, electronVersion: dist.version });
-  const files = await unzip(build.bytes);
+  const files = await unzip(await build.toBuffer());
   const root = [...files.keys()][0].split('/')[0];
   const readme = files.get(`${root}/README.md`).toString('utf8');
   // Before: it said the window "is the same client the studio uses, so the project can also be

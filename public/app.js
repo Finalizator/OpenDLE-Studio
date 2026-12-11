@@ -8852,19 +8852,20 @@ async function exportBuild(runtime, platform = exportPlatform()) {
   status(runtime === 'bundled'
     ? 'Packaging the game with its own runtime (player, data and Electron — no editor). The first export for a platform downloads that runtime once.'
     : 'Packaging the game (player, engine modules it needs, and the project split into files)...');
-  const { response } = await requestWithSession(`/api/export/build?${query}`, {
+  // The service prepares the build and hands back a one-time URL; the browser's download manager
+  // then writes the archive to disk as it streams, so a game of several gigabytes never sits in
+  // this page's memory the way `response.blob()` would hold it.
+  const { response } = await requestWithSession(`/api/export/build/prepare?${query}`, {
     method: 'POST', body: JSON.stringify({ project }),
   }, token);
-  if (!response.ok) await readServiceResponse(response, '/api/export/build');
-  const blob = await response.blob();
-  const name = /filename="([^"]+)"/.exec(response.headers.get('content-disposition') || '')?.[1] || 'opendle-game.zip';
-  const url = URL.createObjectURL(blob);
-  const link = make('a'); link.href = url; link.download = name; link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
-  const size = `${(blob.size / 1048576).toFixed(1)} MiB`;
+  if (!response.ok) await readServiceResponse(response, '/api/export/build/prepare');
+  const prepared = await response.json();
+  const name = prepared.filename || 'opendle-game.zip';
+  const link = make('a'); link.href = prepared.url; link.download = name; link.click();
+  const size = `${(prepared.bytes / 1048576).toFixed(1)} MiB in ${prepared.files} files before compression`;
   status(runtime === 'bundled'
-    ? `Game downloaded: ${name} (${size}). Unzip it and run it fullscreen; nothing has to be installed.`
-    : `Game downloaded: ${name} (${size}). Unzip it and run the launch script; it opens on the main menu and needs Node.js 22+ and a browser.`);
+    ? `Saving ${name} (${size}). Unzip it and run it fullscreen; nothing has to be installed.`
+    : `Saving ${name} (${size}). Unzip it and run the launch script; it opens on the main menu and needs Node.js 22+ and a browser.`);
 }
 
 /**

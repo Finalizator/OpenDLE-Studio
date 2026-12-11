@@ -1964,12 +1964,16 @@ which is a document nothing can open, diff or repair; a zip of real files unzips
 person can look at, and `Open project` takes that zip back (`POST /api/project/unpack` unpacks it
 on the server, so there is one implementation of the format, not two).
 
-The editor uses `POST /api/export/project` and `POST /api/export/build` with `{ project }`,
-capturing the current editor state, including unsaved edits. Export does not change the stored
+The editor uses `POST /api/export/project` and `POST /api/export/build/prepare` with `{ project }`,
+capturing the current editor state, including unsaved edits. `prepare` answers a one-time
+`/api/export/download/<ticket>` URL (a 256-bit secret, valid ten minutes and for one download,
+so it needs no header); the page follows it with a download link so the browser's download
+manager writes the archive to disk as it streams. `POST /api/export/build` streams the same
+archive directly for API clients. Export does not change the stored
 project, its revision, or the editor's unsaved flag; automatic saves (or **Save**) persist edits for reopening.
 The corresponding `GET` routes still export the last server-saved snapshot for API clients.
 `X-Opendle-Assets` carries the project zip's file count, and `POST /api/project/unpack` takes raw
-zip bytes and returns the project with its assets inlined. All routes need the session token.
+zip bytes and returns the project with its assets inlined. All other routes need the session token.
 `server/project-archive.js` reads the archive: bounded by entry count and expanded
 size, normalised paths, and only `project.json` and the files it names are read. The packing side
 lives in `server/project-folder.js` and ships inside a portable build; the reading side needs
@@ -6669,6 +6673,20 @@ build does:
 | `data/game.json`, `data/actors.json` | the campaign and the actor table, in their own files |
 | `data/assets/` | one file per texture, flat, sprite, sound, model and video |
 | `build.json` | manifest: engine version, title, export date, every file and its SHA-256 |
+
+#### No size limit: the archive is streamed
+
+A build has no byte or file-count cap. Payloads that already live on disk — models, EXR/HDR/DDS
+skies, the virtual-mesh cache and the Electron runtime — enter the build as `{ file }` sources
+and are only read while the archive is written. `writeZipStream` compresses entries up to
+16 MiB in memory and streams larger ones from disk with a data descriptor (PNG, JPEG, Ogg, MP4
+and other already-compressed formats are stored, not deflated again). ZIP64 records appear only
+when a size, an offset or the entry count needs them, so a normal build is a plain ZIP and a
+build past 4 GiB or 65,535 files still opens in Info-ZIP, 7-Zip and Windows. The service writes
+straight into the HTTP response and the editor saves through the download manager, so neither
+holds the archive: exporting the 1.09 GB test campaign (2,462 files) added about 310 MiB to the
+service's memory, most of it the project document. A caller may still pass
+`limits: { maxBytes, maxFiles }` to `createPortableBuild` for its own quota.
 
 #### Data: split on disk, joined at load
 

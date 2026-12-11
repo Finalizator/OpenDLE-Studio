@@ -251,7 +251,7 @@ async function scenario(_context, steps, scriptletMode = false) {
   // The finished game a person actually runs: its own Electron, its own server, no Node.js needed.
   const dist = await resolveDist({ target: 'linux' });
   const build = await createPortableBuild({ project, version: '0.0.1', platform: 'linux', runtime: 'bundled', electronDist: dist.directory, electronVersion: dist.version });
-  const files = await unzip(build.bytes);
+  const files = await unzip(await build.toBuffer());
   const appRoot = `${slug}/resources/app`;
   check('the build has the game page', files.has(`${appRoot}/index.html`),
     [...files.keys()].filter(name => name.endsWith('index.html')));

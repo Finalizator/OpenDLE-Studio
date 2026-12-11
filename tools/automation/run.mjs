@@ -35,6 +35,7 @@ const scenarios = {
   'new-layout': () => import('./scenarios/new-layout.mjs'),
   'model-bytes': () => import('./scenarios/model-bytes.mjs'),
   'shared-renderer': () => import('./scenarios/shared-renderer.mjs'),
+  'export-download': () => import('./scenarios/export-download.mjs'),
   _leak: () => import('./scenarios/_leak.mjs'),
   _real3d: () => import('./scenarios/_real3d.mjs'),
   _addmodel: () => import('./scenarios/_addmodel.mjs'),

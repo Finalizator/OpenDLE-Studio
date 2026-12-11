@@ -87,7 +87,11 @@ export function assetFileName(asset, mime, digest) {
  * project folder and `/` separators. The caller writes them; nothing here touches the disk.
  */
 export function packProject(project, { revision = 0, immutableSections = false, read = null } = {}) {
-  const document = structuredClone(project);
+  // The sections are written to their own files straight from `project`: they are only read, and
+  // cloning a whole campaign first cost hundreds of megabytes for a copy that was thrown away.
+  const rest = { ...project };
+  for (const key of Object.keys(SECTION_FILES)) delete rest[key];
+  const document = structuredClone(rest);
   const files = new Map(), shared = new Map(), referenced = new Set();
   let inline = 0, split = 0;
   for (const asset of document.assets || []) {
@@ -129,12 +133,11 @@ export function packProject(project, { revision = 0, immutableSections = false, 
   // edit: paths, events, variables, HUD — not a megabyte of actor states.
   const sections = {};
   for (const [key, name] of Object.entries(SECTION_FILES)) {
-    if (document[key] === undefined) continue;
-    const bytes = documentBytes(document[key]);
+    if (project[key] === undefined) continue;
+    const bytes = documentBytes(project[key]);
     const path = immutableSections ? `${key}-${createHash('sha256').update(bytes).digest('hex')}.json` : name;
     sections[key] = path;
     files.set(path, bytes);
-    delete document[key];
   }
   return {
     document: { version: FOLDER_VERSION, format: 'project-folder', revision, sections, project: document },

@@ -1,7 +1,11 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { dirname, extname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { Transform, Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { validateProject, gameVersionOf } from '../shared/project.js';
 import { virtualMeshProjectKey } from '../shared/virtual-mesh.js';
@@ -11,17 +15,16 @@ import { gameVersionFile } from './version.js';
 import { buildVirtualMeshRuntime } from '../tools/build-virtual-mesh.mjs';
 
 const MiB = 1024 * 1024;
-export const BUILD_MAX_BYTES = 128 * MiB;
-export const BUILD_MAX_FILES = 10000;
-/** A bundled build also carries Electron - its own Node.js and Chromium - so it is far larger. */
-export const BUILD_BUNDLED_MAX_BYTES = 768 * MiB;
-export const BUILD_BUNDLED_MAX_FILES = 14000;
-/** The project itself is bounded the same way whichever runtime carries it. */
-const PROJECT_MAX_BYTES = BUILD_MAX_BYTES;
-const DEFAULT_LIMITS = {
-  portable: { maxBytes: BUILD_MAX_BYTES, maxFiles: BUILD_MAX_FILES },
-  bundled: { maxBytes: BUILD_BUNDLED_MAX_BYTES, maxFiles: BUILD_BUNDLED_MAX_FILES },
-};
+/**
+ * A file at most this large is compressed in memory, and kept stored when deflate does not pay;
+ * a larger one is streamed from disk, so an export never holds a game's assets in memory at once.
+ */
+const STREAM_ENTRY_BYTES = 16 * MiB;
+/** Already-compressed payloads a streamed entry stores rather than deflating for nothing. */
+const STORED_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'ktx2', 'basis', 'ogg', 'oga', 'opus',
+  'mp3', 'm4a', 'aac', 'flac', 'mp4', 'webm', 'mkv', 'zip', 'pk3', 'pk7', 'gz', 'br', 'zst', 'asar']);
+const ZIP32_MAX = 0xffffffff;
+const deflateRaw = promisify(zlib.deflateRaw);
 const engineRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 function check(value, message) {
@@ -93,10 +96,16 @@ function checkDate(now) {
   return now;
 }
 
-function checkLimits(limits, runtime = 'portable') {
-  const bounds = { ...DEFAULT_LIMITS[runtime], ...limits };
+/**
+ * A build has no size or file-count limit of its own: it is streamed, and ZIP64 carries archives
+ * past 4 GiB and 65535 entries. A caller can still bound one — a test, or a host with a quota.
+ */
+function checkLimits(limits = {}) {
+  const bounds = { maxBytes: Infinity, maxFiles: Infinity };
   for (const key of ['maxBytes', 'maxFiles']) {
-    check(Number.isSafeInteger(bounds[key]) && bounds[key] > 0, `Portable build limit ${key} must be a positive integer`);
+    if (limits[key] === undefined) continue;
+    check(Number.isSafeInteger(limits[key]) && limits[key] > 0, `Portable build limit ${key} must be a positive integer`);
+    bounds[key] = limits[key];
   }
   return bounds;
 }
@@ -142,7 +151,7 @@ export function virtualMeshBuildFiles(root, project) {
   for (const relative of listFiles(assetsDirectory)) {
     files.push({
       path: `virtual-mesh-cache/worlds/${selected.worldId}/static-assets/${relative}`,
-      data: readFileSync(join(assetsDirectory, ...relative.split('/'))),
+      data: { file: join(assetsDirectory, ...relative.split('/')) },
     });
   }
   return files;
@@ -160,6 +169,12 @@ function listFiles(directory, prefix = '', depth = 0) {
   return files;
 }
 
+/**
+ * The files of a build, by path.
+ *
+ * `contents` is bytes, text, or `{ file }` — a file on disk that is only read while the archive is
+ * written, so a game's models, sky images and the Electron runtime are never all in memory.
+ */
 function createCollector(limits) {
   const files = new Map();
   let total = 0;
@@ -167,15 +182,33 @@ function createCollector(limits) {
     add(path, contents, mode = 0o644) {
       assertSafeBuildPath(path);
       check(!files.has(path), `Duplicate portable build path: ${path}`);
-      const data = Buffer.isBuffer(contents) ? contents : Buffer.from(String(contents), 'utf8');
       check(files.size + 1 <= limits.maxFiles, `OpenDLE portable build exceeds the ${limits.maxFiles} file limit`);
-      total += data.length;
+      let entry;
+      if (contents && typeof contents === 'object' && typeof contents.file === 'string') {
+        const info = statSync(contents.file);
+        check(info.isFile(), `Portable build source is not a file: ${contents.file}`);
+        entry = { path, file: contents.file, size: info.size, mode };
+      } else {
+        const data = Buffer.isBuffer(contents) ? contents : Buffer.from(String(contents), 'utf8');
+        entry = { path, data, size: data.length, mode };
+      }
+      total += entry.size;
       check(total <= limits.maxBytes, `OpenDLE portable build exceeds the ${limits.maxBytes} byte limit`);
-      files.set(path, { path, data, mode });
+      files.set(path, entry);
     },
     get total() { return total; },
     entries() { return [...files.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)); },
   };
+}
+
+/** SHA-256 of an entry, streaming a file-backed one rather than reading it whole. */
+async function entryDigest(entry) {
+  if (entry.data) return sha256(entry.data);
+  const hash = createHash('sha256');
+  let size = 0;
+  for await (const chunk of createReadStream(entry.file)) { hash.update(chunk); size += chunk.length; }
+  check(size === entry.size, `${entry.path} changed while the build was being made`);
+  return hash.digest('hex');
 }
 
 function projectDocument(projectJson, project, maxBytes) {
@@ -184,7 +217,7 @@ function projectDocument(projectJson, project, maxBytes) {
     check(project && typeof project === 'object' && !Array.isArray(project), 'Portable builds need a project or projectJson');
     value = project;
   } else if (typeof projectJson === 'string') {
-    check(Buffer.byteLength(projectJson, 'utf8') <= maxBytes, `OpenDLE portable build exceeds the ${maxBytes} byte limit`);
+    check(maxBytes === Infinity || Buffer.byteLength(projectJson, 'utf8') <= maxBytes, `OpenDLE portable build exceeds the ${maxBytes} byte limit`);
     try { value = JSON.parse(projectJson); }
     catch (error) { throw new Error(`Exported project JSON is invalid: ${error.message}`); }
   } else {
@@ -613,19 +646,174 @@ export function createZipArchive(entries, when) {
   return Buffer.concat([...local, directory, end]);
 }
 
+function zip64Extra(values) {
+  const extra = Buffer.alloc(4 + values.length * 8);
+  extra.writeUInt16LE(0x0001, 0);
+  extra.writeUInt16LE(values.length * 8, 2);
+  values.forEach((value, index) => extra.writeBigUInt64LE(BigInt(value), 4 + index * 8));
+  return extra;
+}
+
+function localHeader({ name, flags, method, stamp, crc, compressed, size, zip64 }) {
+  const header = Buffer.alloc(30);
+  const extra = zip64 ? zip64Extra([size, compressed]) : Buffer.alloc(0);
+  header.writeUInt32LE(0x04034b50, 0);
+  header.writeUInt16LE(zip64 ? 45 : 20, 4);
+  header.writeUInt16LE(flags, 6);
+  header.writeUInt16LE(method, 8);
+  header.writeUInt16LE(stamp.time, 10);
+  header.writeUInt16LE(stamp.date, 12);
+  header.writeUInt32LE(crc, 14);
+  header.writeUInt32LE(zip64 ? ZIP32_MAX : compressed, 18);
+  header.writeUInt32LE(zip64 ? ZIP32_MAX : size, 22);
+  header.writeUInt16LE(name.length, 26);
+  header.writeUInt16LE(extra.length, 28);
+  return Buffer.concat([header, name, extra]);
+}
+
+function centralRecord({ name, flags, method, stamp, crc, compressed, size, offset, mode }) {
+  const wide = [];
+  if (size >= ZIP32_MAX) wide.push(size);
+  if (compressed >= ZIP32_MAX) wide.push(compressed);
+  if (offset >= ZIP32_MAX) wide.push(offset);
+  const extra = wide.length ? zip64Extra(wide) : Buffer.alloc(0);
+  const record = Buffer.alloc(46);
+  record.writeUInt32LE(0x02014b50, 0);
+  record.writeUInt16LE(wide.length ? 0x032d : 0x0314, 4);
+  record.writeUInt16LE(wide.length ? 45 : 20, 6);
+  record.writeUInt16LE(flags, 8);
+  record.writeUInt16LE(method, 10);
+  record.writeUInt16LE(stamp.time, 12);
+  record.writeUInt16LE(stamp.date, 14);
+  record.writeUInt32LE(crc, 16);
+  record.writeUInt32LE(Math.min(compressed, ZIP32_MAX), 20);
+  record.writeUInt32LE(Math.min(size, ZIP32_MAX), 24);
+  record.writeUInt16LE(name.length, 28);
+  record.writeUInt16LE(extra.length, 30);
+  record.writeUInt32LE(((0o100000 | mode) << 16) >>> 0, 38);
+  record.writeUInt32LE(Math.min(offset, ZIP32_MAX), 42);
+  return Buffer.concat([record, name, extra]);
+}
+
+function endRecords(count, directorySize, directoryOffset) {
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(Math.min(count, 0xffff), 8);
+  end.writeUInt16LE(Math.min(count, 0xffff), 10);
+  end.writeUInt32LE(Math.min(directorySize, ZIP32_MAX), 12);
+  end.writeUInt32LE(Math.min(directoryOffset, ZIP32_MAX), 16);
+  if (count < 0xffff && directorySize < ZIP32_MAX && directoryOffset < ZIP32_MAX) return end;
+  const record = Buffer.alloc(56), locator = Buffer.alloc(20);
+  record.writeUInt32LE(0x06064b50, 0);
+  record.writeBigUInt64LE(44n, 4);
+  record.writeUInt16LE(0x032d, 12);
+  record.writeUInt16LE(45, 14);
+  record.writeBigUInt64LE(BigInt(count), 24);
+  record.writeBigUInt64LE(BigInt(count), 32);
+  record.writeBigUInt64LE(BigInt(directorySize), 40);
+  record.writeBigUInt64LE(BigInt(directoryOffset), 48);
+  locator.writeUInt32LE(0x07064b50, 0);
+  locator.writeBigUInt64LE(BigInt(directoryOffset + directorySize), 8);
+  locator.writeUInt32LE(1, 16);
+  return Buffer.concat([record, locator, end]);
+}
+
+function closedEarly() {
+  return new Error('The build download was closed before it finished');
+}
+
+function drained(stream) {
+  return new Promise((resolveDrain, reject) => {
+    const cleanup = () => { stream.off('drain', onDrain); stream.off('close', onClose); stream.off('error', onError); };
+    const onDrain = () => { cleanup(); resolveDrain(); };
+    const onClose = () => { cleanup(); reject(closedEarly()); };
+    const onError = error => { cleanup(); reject(error); };
+    stream.on('drain', onDrain);
+    stream.on('close', onClose);
+    stream.on('error', onError);
+  });
+}
+
+/**
+ * Writes a ZIP to a stream one entry at a time, honouring back-pressure.
+ *
+ * Small entries are compressed in memory, like `createZipArchive`; a large file is read from disk
+ * in chunks and described by a data descriptor once its CRC and size are known. ZIP64 records are
+ * written only where a size, an offset or the entry count needs them, so a normal build stays a
+ * plain ZIP. Resolves with the archive's byte length; the caller ends the stream.
+ */
+export async function writeZipStream(entries, when, output) {
+  check(typeof zlib.crc32 === 'function', 'Portable builds need Node.js 22.2 or newer for CRC-32 support');
+  const stamp = dosTimestamp(when), central = [];
+  let offset = 0;
+  const put = async chunk => {
+    if (output.destroyed) throw closedEarly();
+    offset += chunk.length;
+    if (!output.write(chunk)) await drained(output);
+  };
+  for (const entry of entries) {
+    const name = Buffer.from(entry.path, 'utf8');
+    check(name.length <= 0xffff, `ZIP entry name is too long: ${entry.path}`);
+    const start = offset, mode = entry.mode ?? 0o644;
+    if (entry.data || entry.size <= STREAM_ENTRY_BYTES) {
+      const data = entry.data || await readFile(entry.file);
+      check(data.length === entry.size, `${entry.path} changed while the build was being made`);
+      const crc = zlib.crc32(data) >>> 0;
+      const packed = await deflateRaw(data, { level: 9 });
+      const method = packed.length < data.length ? 8 : 0;
+      const body = method === 8 ? packed : data;
+      const fields = { name, flags: 0x0800, method, stamp, crc, compressed: body.length, size: data.length };
+      await put(localHeader({ ...fields, zip64: data.length >= ZIP32_MAX || body.length >= ZIP32_MAX }));
+      await put(body);
+      central.push(centralRecord({ ...fields, offset: start, mode }));
+      continue;
+    }
+    const method = STORED_EXTENSIONS.has(extname(entry.path).slice(1).toLowerCase()) ? 0 : 8;
+    // Deflate can grow incompressible data a little, so the wide form is chosen with room to spare.
+    const zip64 = entry.size >= ZIP32_MAX - Math.ceil(entry.size / 1024) - MiB;
+    const flags = 0x0808;
+    await put(localHeader({ name, flags, method, stamp, crc: 0, compressed: 0, size: 0, zip64 }));
+    let crc = 0, size = 0, compressed = 0;
+    const measure = new Transform({
+      transform(chunk, _encoding, done) { crc = zlib.crc32(chunk, crc); size += chunk.length; done(null, chunk); },
+    });
+    const forward = new Writable({
+      write(chunk, _encoding, done) { compressed += chunk.length; put(chunk).then(() => done(), done); },
+    });
+    const stages = [createReadStream(entry.file, { highWaterMark: MiB }), measure];
+    if (method === 8) stages.push(zlib.createDeflateRaw({ level: 6 }));
+    await pipeline(...stages, forward);
+    check(size === entry.size, `${entry.path} changed while the build was being made`);
+    check(zip64 || compressed < ZIP32_MAX, `ZIP entry is too large: ${entry.path}`);
+    crc >>>= 0;
+    const descriptor = Buffer.alloc(zip64 ? 24 : 16);
+    descriptor.writeUInt32LE(0x08074b50, 0);
+    descriptor.writeUInt32LE(crc, 4);
+    if (zip64) { descriptor.writeBigUInt64LE(BigInt(compressed), 8); descriptor.writeBigUInt64LE(BigInt(size), 16); }
+    else { descriptor.writeUInt32LE(compressed, 8); descriptor.writeUInt32LE(size, 12); }
+    await put(descriptor);
+    central.push(centralRecord({ name, flags, method, stamp, crc, compressed, size, offset: start, mode }));
+  }
+  const directoryOffset = offset;
+  let directorySize = 0;
+  for (const record of central) { directorySize += record.length; await put(record); }
+  await put(endRecords(central.length, directorySize, directoryOffset));
+  return offset;
+}
+
 export async function createPortableBuild({
   project, projectJson, version, gameVersion = null, platform = 'portable', runtime = 'portable',
   now = new Date(), root = engineRoot, limits = {}, electronDist = null, electronVersion = null, readAsset = null,
+  assetSource = null,
 } = {}) {
   const kind = checkRuntime(runtime);
-  const bounds = checkLimits(limits, kind);
+  const bounds = checkLimits(limits);
   const target = checkPlatform(platform);
   if (kind === 'bundled') checkBundledTarget(target);
   const engineVersion = checkVersion(version);
   const exportedAt = checkDate(now);
   check(typeof zlib.crc32 === 'function', 'Portable builds need Node.js 22.2 or newer for CRC-32 support');
-  // The project is bounded by its own cap, and by a caller's smaller one when it sets one.
-  const document = projectDocument(projectJson, project, Math.min(PROJECT_MAX_BYTES, bounds.maxBytes));
+  const document = projectDocument(projectJson, project, bounds.maxBytes);
   // The game's own release number travels with the game: the engine version says which studio build
   // produced the folder, the game version says which release of *this* game it is. A project that
   // has never set one exports as the version a game starts life at.
@@ -656,7 +844,10 @@ export async function createPortableBuild({
   const virtualMeshCache = virtualMeshBuildFiles(root, document.project);
   for (const file of modules) add(file.path, file.data, 0o644);
   for (const file of gameVendorFiles(root, { packagesDir: nodeModules, virtualMesh })) add(file.path, file.data, 0o644);
-  const data = gameDataFiles(document.project, { revision: document.revision, read: readAsset });
+  // `assetSource` names the file a payload lives in, so it is streamed into the archive instead of
+  // read here; `readAsset` hands the bytes over and suits a caller that already holds them.
+  const read = assetSource ? path => { const file = assetSource(path); return file ? { file } : null; } : readAsset;
+  const data = gameDataFiles(document.project, { revision: document.revision, read });
   add('data/project.json', documentBytes(data.document), 0o644);
   for (const file of data.files) add(file.path, file.bytes, 0o644);
   for (const file of virtualMeshCache) add(file.path, file.data, 0o644);
@@ -677,7 +868,9 @@ export async function createPortableBuild({
       if (name === 'resources/default_app.asar' || name.startsWith('.complete')) continue;
       const renamed = name === 'electron' || name === 'electron.exe' ? executable : name;
       // The runtime sits beside `resources/`, not inside it, so these bypass the app prefix.
-      collector.add(`${slug}/${renamed}`, readSource(join(electronDist, name)), fileMode(join(electronDist, name)));
+      const source = join(electronDist, name);
+      check(existsSync(source), `Missing portable build source: ${source}. Install dependencies and run the export from a full OpenDLE checkout.`);
+      collector.add(`${slug}/${renamed}`, { file: source }, fileMode(source));
     }
     add('main.js', electronMainScript({ title, slug }));
     add('package.json', electronAppManifest({ title, slug, gameVersion: gameRelease }));
@@ -725,17 +918,25 @@ export async function createPortableBuild({
       ? { install: 'nothing: the game carries its own runtime', os: target === 'windows' ? 'Windows 10 or newer' : 'Linux (x64)' }
       : { node: '>=22.2', browser: 'Chromium-based browser for app mode; other browsers open in a tab' },
     fileCount: listed.length,
-    totalBytes: listed.reduce((sum, entry) => sum + entry.data.length, 0),
-    files: listed.map(entry => ({ path: entry.path, size: entry.data.length, sha256: sha256(entry.data) })),
+    totalBytes: listed.reduce((sum, entry) => sum + entry.size, 0),
+    files: [],
   };
+  for (const entry of listed) manifest.files.push({ path: entry.path, size: entry.size, sha256: await entryDigest(entry) });
   collector.add(`${slug}/build.json`, `${JSON.stringify(manifest, null, 2)}\n`);
 
   const entries = collector.entries();
   for (const entry of entries) assertSafeBuildPath(entry.path);
   return {
     filename: `${slug}-${engineVersion}-${target}${kind === 'bundled' ? '-app' : ''}.zip`,
-    bytes: createZipArchive(entries, exportedAt),
-    files: entries.map(entry => ({ path: entry.path, size: entry.data.length })),
+    files: entries.map(entry => ({ path: entry.path, size: entry.size })),
     manifest,
+    /** Streams the archive into `output` (an HTTP response or a file) and resolves with its length. */
+    write: output => writeZipStream(entries, exportedAt, output),
+    /** The whole archive in memory, for tests and small builds only. */
+    async toBuffer() {
+      const chunks = [];
+      await writeZipStream(entries, exportedAt, new Writable({ write(chunk, _encoding, done) { chunks.push(chunk); done(); } }));
+      return Buffer.concat(chunks);
+    },
   };
 }

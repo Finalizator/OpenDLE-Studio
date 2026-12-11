@@ -150,6 +150,7 @@ export function createApp({
     // 127.0.0.1 only, exactly like `/public`. Everything else needs the token. `req.path` is
     // relative to the mount, so it starts at `/addons/`.
     if (req.method === 'GET' && /^\/addons\/[^/]+\/.+/.test(req.path)) return next();
+    if (req.method === 'GET' && /^\/export\/download\/[\da-f]{64}$/.test(req.path)) return next();
     if (!equal(req.headers.authorization || '', `Bearer ${token}`)) return res.status(401).json({ error: 'A valid local bearer token is required' });
     next();
   });
@@ -412,23 +413,56 @@ export function createApp({
     cache?.clear();
     res.json({ cleared: Boolean(cache) });
   });
-  const exportBuild = async (req, res) => {
-    const project = req.method === 'POST' ? validateProject(req.body?.project) : store.snapshot().project;
+  const exportBuildFor = async (project, query) => {
     // `bundled` puts a copy of Electron in the zip, so the game runs on a machine with no
     // Node.js and no browser. Resolving that runtime is the only slow part of an export, and
     // it is cached on disk after the first time a platform is built.
-    const runtime = req.query.runtime === 'bundled' ? 'bundled' : 'portable';
-    const target = req.query.platform || process.platform;
+    const runtime = query.runtime === 'bundled' ? 'bundled' : 'portable';
+    const target = query.platform || process.platform;
     const electron = runtime === 'bundled' ? await resolveDist({ target, root }) : null;
-    const built = await createPortableBuild({ project, projectJson: JSON.stringify(project),
-      readAsset: path => store.readAssetFile(path),
+    // Payload files are named, not read: the archive streams them from disk as it is written.
+    return createPortableBuild({ project, assetSource: path => store.referencedSource(path),
       version: readEngineVersion(versionFile), platform: target, runtime,
       ...(electron ? { electronDist: electron.directory, electronVersion: electron.version } : {}) });
-    res.set({ 'Content-Type': 'application/zip',
-      'Content-Disposition': `attachment; filename="${built.filename}"`,
-      'Content-Length': String(built.bytes.length) }).send(built.bytes);
+  };
+  // The archive is written straight into the response, so neither the service nor the page ever
+  // holds a whole game: a build is as large as its assets and the runtime it carries.
+  const sendBuild = async (built, res) => {
+    res.set({ 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${built.filename}"` });
+    try {
+      await built.write(res);
+      res.end();
+    } catch (error) {
+      if (!res.headersSent) throw error;
+      console.error(`Export of ${built.filename} stopped: ${error.message}`);
+      res.destroy(error);
+    }
+  };
+  const exportBuild = async (req, res) => {
+    const project = req.method === 'POST' ? validateProject(req.body?.project) : store.snapshot().project;
+    await sendBuild(await exportBuildFor(project, req.query), res);
   };
   app.route('/api/export/build').get(exportBuild).post(exportBuild);
+  // The editor prepares a build, then lets the browser download it from a one-time URL: the
+  // download manager writes it to disk as it arrives, where `fetch().blob()` would hold the whole
+  // archive in the page. The ticket is a 256-bit secret, which is why that URL needs no header.
+  const exportTickets = new Map();
+  app.post('/api/export/build/prepare', async (req, res) => {
+    const built = await exportBuildFor(validateProject(req.body?.project), req.query);
+    const now = Date.now();
+    for (const [key, ticket] of exportTickets) if (ticket.expires < now) exportTickets.delete(key);
+    while (exportTickets.size >= 2) exportTickets.delete(exportTickets.keys().next().value);
+    const ticket = randomBytes(32).toString('hex');
+    exportTickets.set(ticket, { built, expires: now + 10 * 60 * 1000 });
+    res.json({ url: `/api/export/download/${ticket}`, filename: built.filename,
+      files: built.manifest.fileCount, bytes: built.manifest.totalBytes });
+  });
+  app.get('/api/export/download/:ticket', async (req, res) => {
+    const ticket = exportTickets.get(req.params.ticket);
+    exportTickets.delete(req.params.ticket);
+    if (!ticket || ticket.expires < Date.now()) return res.status(404).json({ error: 'This export link has expired. Export the game again.' });
+    await sendBuild(ticket.built, res);
+  });
   // Playtest logs: the browser posts batches of failures during play and the
   // service appends them to a file, so nothing is lost when the tab closes.
   let logBudget = { minute: Math.floor(Date.now() / 60000), used: 0 };

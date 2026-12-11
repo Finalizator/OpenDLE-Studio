@@ -104,7 +104,7 @@ test('the exported game ships both versions, and its manifest names the game\'s'
   const project = { ...createProject(), gameVersion: '2.1.0' };
   validateProject(project);
   const built = await createPortableBuild({ project, version: '0.4.87', platform: 'linux' });
-  const files = await unzip(built.bytes);
+  const files = await unzip(await built.toBuffer());
   const root = [...files.keys()][0].split('/')[0];
   assert.equal(files.get(`${root}/version.ini`).toString('utf8'), '[engine]\ne_version=0.4.87\n[game]\ng_version=2.1.0\n');
   assert.equal(built.manifest.engine.version, '0.4.87');
