@@ -28,8 +28,8 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | System: save slots / JSON save | partial | save files (`saveGame`/`loadGame` slots, `saveGameState`, `saveVariables`) exist; `SaveStateJSON` / `Load from JSON` are not exposed to rules |
 | System: display, fullscreen, canvas snapshot | partial | `requestFullscreen` and render-resolution settings exist; no canvas snapshot or scaling-mode actions |
 | Picking: `pickAll`, by property/variable, nearest, random, count | done | plus `pickNearest`, `pickByProperty`, `pickByVariable`, `pickRandom`, `pickedCount` |
-| Picking: ordered `For each` | not done | per-instance rules iterate in creation order; no ordering expression |
-| Picking: `Pick by highest/lowest`, `Pick Nth instance`, `Pick overlapping point`, `Pick last created` | not done | each is a small addition to `matchCondition` |
+| Picking: ordered `For each` | done | `forEachOrder` fixes the visit order of a per-instance rule by an instance property |
+| Picking: `Pick by highest/lowest`, `Pick Nth instance`, `Pick overlapping point`, `Pick last created` | done | `pickExtreme` (with the manual's Pick all tied), `pickNth` (from either end), `pickOverlappingPoint` (2D, honouring a turned box), `pickLastCreated` |
 | Common plugin conditions/actions (destroy, spawn, position, angle, size, opacity, visibility) | done | the entity and instance-property commands cover them |
 | Sprite / Text / Sprite font expressions | partial | expression reads exist through `property(id, name)`; the per-plugin expression lists are not mirrored one-to-one |
 | Array / Dictionary / JSON | partial | project arrays with `array()`, `arrayrows`, `arraycolumns`, `setArrayCell`, `addToArrayCell`; no dictionary or JSON parsing commands |

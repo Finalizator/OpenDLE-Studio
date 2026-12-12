@@ -117,7 +117,8 @@ import {
 } from './camera-runtime.js';
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, Number(value) || 0));
-const PICK_CONDITIONS = new Set(['pickAll', 'pickByProperty', 'pickByVariable', 'pickNearest', 'pickRandom']);
+const PICK_CONDITIONS = new Set(['pickAll', 'pickByProperty', 'pickByVariable', 'pickNearest', 'pickRandom',
+  'pickNth', 'pickExtreme', 'pickLastCreated', 'pickOverlappingPoint']);
 const PICK_ACTIONS = new Set(['setPickedVariable', 'addPickedVariable', 'setPickedPosition', 'movePicked',
   'setPickedAngle', 'scalePicked', 'setPickedSpriteState', 'removePicked']);
 // Commands that *replace* the pick with what they just made. `Docs/visual-scripting.md` promises
@@ -249,6 +250,12 @@ function archetypeMatches(state, picks, source) {
   // A pick has already narrowed the type; intersect with it rather than walking everything.
   const chosen = picks?.get(source.forEachType);
   return chosen ? only.filter(entity => chosen.has(entity.id)) : only;
+}
+
+/** The order a per-instance rule asked to visit its instances in, if it asked for one. */
+function forEachOrder(source) {
+  const condition = [source.condition, ...(source.conditions || [])].find(item => item?.type === 'forEachOrder');
+  return condition ? { property: condition.property, order: condition.order || 'ascending' } : null;
 }
 
 /** The archetype a rule requires of `$self`, when its conditions make that a certainty. */
@@ -1648,8 +1655,14 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
       }
       // A for-each rule iterates what the event picked, not every instance of the type: that is
       // what makes "pick the enemies below 5 health, then for each one" mean what it reads as.
-      const matching = archetypeMatches(state, picks, source);
+      let matching = archetypeMatches(state, picks, source);
       if (!matching?.length) return false;
+      const order = forEachOrder(source);
+      if (order) matching = [...matching].sort((a, b) => {
+        const difference = (Number(readInstanceProperty(project, state, a, order.property)) || 0)
+          - (Number(readInstanceProperty(project, state, b, order.property)) || 0);
+        return order.order === 'descending' ? -difference : difference;
+      });
       let ran = false, previous = null;
       for (const entity of matching) {
         const event = instanceFor(source, entity.id);
@@ -2006,6 +2019,62 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
         picks = withPick(picks, condition.objectType, new Set(chosen.map(entity => entity.id)));
         return chosen.length > 0;
       }
+      if (condition.type === 'pickNth') {
+        // Zero-based, and countably from either end: "the first one" and "the last one" are the
+        // two a creator actually asks for.
+        const candidates = [...pickedInstances(state, picks, condition.objectType)];
+        const fromEnd = condition.from === 'end';
+        const index = Math.max(0, Math.trunc(Number(condition.index) || 0));
+        const at = fromEnd ? candidates.length - 1 - index : index;
+        const chosen = candidates[at];
+        picks = withPick(picks, condition.objectType, new Set(chosen ? [chosen.id] : []));
+        return Boolean(chosen);
+      }
+      if (condition.type === 'pickExtreme') {
+        // `keepTies` is the manual's "Pick all tied": off, one instance wins even when several
+        // share the best value — which one is whichever came first in the level.
+        const candidates = pickedInstances(state, picks, condition.objectType)
+          .map(entity => ({ entity, value: readInstanceProperty(project, state, entity, condition.property) }))
+          .filter(entry => typeof entry.value === 'number' && Number.isFinite(entry.value));
+        if (!candidates.length) {
+          picks = withPick(picks, condition.objectType, new Set());
+          return false;
+        }
+        const highest = condition.order !== 'lowest';
+        const best = candidates.reduce((winner, entry) => highest
+          ? (entry.value > winner.value ? entry : winner) : (entry.value < winner.value ? entry : winner));
+        const chosen = condition.keepTies === 'no' ? [best.entity]
+          : candidates.filter(entry => entry.value === best.value).map(entry => entry.entity);
+        picks = withPick(picks, condition.objectType, new Set(chosen.map(entity => entity.id)));
+        return chosen.length > 0;
+      }
+      if (condition.type === 'pickLastCreated') {
+        // The level's own order is creation order: an entity a rule spawns is appended, and a
+        // save keeps the order it was written in.
+        const chosen = [...pickedInstances(state, picks, condition.objectType)].at(-1);
+        picks = withPick(picks, condition.objectType, new Set(chosen ? [chosen.id] : []));
+        return Boolean(chosen);
+      }
+      if (condition.type === 'pickOverlappingPoint') {
+        // A 2D test on purpose: the manual's engine is 2D, and a creator asking "what is at this
+        // spot" means the spot on the map, not a point in the air above it.
+        const x = Number(condition.x) || 0, y = Number(condition.y) || 0;
+        const chosen = pickedInstances(state, picks, condition.objectType).filter(entity => {
+          const volume = areaVolume(entity, sectorAt(state.sectors, entity.x, entity.y)?.floorHeight ?? 0);
+          // An object with no interaction area is picked by its own footprint: a point a within a
+          // third of a sprite's width counts as on it, which is what a 2D engine's mask test does.
+          if (!volume) return Math.hypot((entity.x ?? 0) - x, (entity.y ?? 0) - y) <= 16;
+          const dx = x - volume.center.x, dy = y - volume.center.y;
+          if (volume.shape === 'sphere' || volume.shape === 'capsule') return Math.hypot(dx, dy) <= volume.half.width;
+          // A box can be turned, so the point is rotated into the box's own frame before testing.
+          const turned = -volume.angle * Math.PI / 180;
+          const localX = dx * Math.cos(turned) - dy * Math.sin(turned);
+          const localY = dx * Math.sin(turned) + dy * Math.cos(turned);
+          return Math.abs(localX) <= volume.half.width && Math.abs(localY) <= volume.half.depth;
+        });
+        picks = withPick(picks, condition.objectType, new Set(chosen.map(entity => entity.id)));
+        return chosen.length > 0;
+      }
       if (condition.type === 'pickedCount') {
         return compareValues(pickedInstances(state, picks, condition.objectType).length, condition.operator, condition.value);
       }
@@ -2262,6 +2331,8 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
       }
       if (condition.type === 'onStart') return phase === 'interface' ? !state.interfaceStarted : !state.started;
       if (condition.type === 'always') return true;
+      // A modifier, not a test: it only decides the order a per-instance rule visits its instances.
+      if (condition.type === 'forEachOrder') return true;
       if (condition.type === 'keyPressed') return (phase === 'interface' || condition.key === 'Tab' || !hud.cursor) && frame.pressed.has(condition.key);
       if (condition.type === 'keyHeld') return !hud.cursor && frame.keys.has(condition.key);
       if (condition.type === 'mouseMoved') return !hud.cursor && (state.input.mouseX !== 0 || state.input.mouseY !== 0);

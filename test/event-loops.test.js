@@ -153,3 +153,74 @@ test('else in a sub-event position follows its sibling, and the first sibling ne
   const variables = run(project);
   assert.equal(variables.elseRan, 0, 'there is no rule above it to be the else of');
 });
+
+// ---- The rest of the manual's picking set --------------------------------------------------------
+
+test('the Nth pick counts from either end, and a higher pick can keep the ties', () => {
+  const project = fixture();
+  for (const [id, x, health] of [['e1', 0, 30], ['e2', 100, 10], ['e3', 200, 20]])
+    project.map.entities.push({ id, name: id, type: 'enemy', x, y: 0, angle: 0, health });
+  project.variables.picked = 0;
+  const read = () => [{ type: 'setVariable', variable: 'picked', value: { expr: 'property("enemy", "health")' } }];
+  rule(project, 'ev_nth', { type: 'pickNth', objectType: 'enemy', index: { expr: '1' }, from: 'start' }, read());
+  assert.equal(run(project).picked, 10, 'zero-based from the start');
+
+  project.variables.picked = 0;
+  project.events = [];
+  rule(project, 'ev_nth_end', { type: 'pickNth', objectType: 'enemy', index: 1, from: 'end' }, read());
+  assert.equal(run(project).picked, 10, 'one from the end is the middle one');
+
+  project.variables.picked = 0;
+  project.events = [];
+  rule(project, 'ev_high', { type: 'pickExtreme', objectType: 'enemy', property: 'health', order: 'highest', keepTies: 'no' }, read());
+  assert.equal(run(project).picked, 30);
+
+  project.variables.picked = 0;
+  project.events = [];
+  rule(project, 'ev_low', { type: 'pickExtreme', objectType: 'enemy', property: 'health', order: 'lowest', keepTies: 'no' }, read());
+  assert.equal(run(project).picked, 10);
+});
+
+test('the last created instance is the last one in the level', () => {
+  const project = fixture();
+  for (const [id, health] of [['e1', 30], ['e2', 10], ['e3', 20]])
+    project.map.entities.push({ id, name: id, type: 'enemy', x: 0, y: 0, angle: 0, health });
+  project.variables.picked = 0;
+  rule(project, 'ev_last', { type: 'pickLastCreated', objectType: 'enemy' }, []);
+  project.events[0].actions = [{ type: 'setVariable', variable: 'picked', value: { expr: 'property("enemy", "health")' } }];
+  assert.equal(run(project).picked, 20, 'the entity added last is the one picked');
+});
+
+test('a point picks the instances whose area contains it, and misses the rest', () => {
+  const project = fixture();
+  project.map.entities.push({ id: 'box', name: 'Box', type: 'decoration', x: 100, y: 0, angle: 0,
+    area: { shape: 'box', width: 64, height: 64, depth: 64, radius: 32 } });
+  project.map.entities.push({ id: 'far', name: 'Far', type: 'decoration', x: 300, y: 0, angle: 0 });
+  project.variables.hits = 0;
+  project.variables.misses = 0;
+  rule(project, 'ev_hit', { type: 'pickOverlappingPoint', objectType: 'decoration', x: { expr: '110' }, y: { expr: '5' } },
+    [{ type: 'addVariable', variable: 'hits', value: 1 }]);
+  rule(project, 'ev_miss', { type: 'pickOverlappingPoint', objectType: 'decoration', x: 250, y: 5 },
+    [{ type: 'addVariable', variable: 'misses', value: 1 }]);
+  const variables = run(project);
+  assert.equal(variables.hits, 1, 'the box at 100 ± 32 contains (110, 5)');
+  assert.equal(variables.misses, 0, 'nothing is at 250');
+});
+
+test('a per-instance rule can ask to be visited in an order', () => {
+  const project = fixture();
+  for (const [id, health] of [['e1', 30], ['e2', 10], ['e3', 20]])
+    project.map.entities.push({ id, name: id, type: 'enemy', x: 0, y: 0, angle: 0, health });
+  project.variables.trace = '';
+  rule(project, 'ev_order', { type: 'forEachOrder', property: 'health', order: 'ascending' },
+    [{ type: 'setVariable', variable: 'trace', value: { expr: 'global("trace") & str(property("$self", "health")) & ","' } }],
+    { forEachType: 'enemy' });
+  assert.equal(run(project).trace, '10,20,30,');
+
+  project.variables.trace = '';
+  project.events = [];
+  rule(project, 'ev_order_down', { type: 'forEachOrder', property: 'health', order: 'descending' },
+    [{ type: 'setVariable', variable: 'trace', value: { expr: 'global("trace") & str(property("$self", "health")) & ","' } }],
+    { forEachType: 'enemy' });
+  assert.equal(run(project).trace, '30,20,10,');
+});

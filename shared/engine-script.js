@@ -250,6 +250,21 @@ export const ENGINE_CONDITIONS = [
     objectType(), { name: 'to', kind: 'objectReference', value: '$player', optional: true },
     choice('order', 'nearest', ['nearest', 'furthest']), numeric('count', 1, 1, 1024)] },
   { type: 'pickRandom', label: 'Object: pick a random instance', fields: [objectType(), numeric('count', 1, 1, 1024)] },
+  // The rest of the manual's picking set: by place in the list, by an extreme of a property, the
+  // most recently created one, and what a point lands on.
+  { type: 'pickNth', label: 'Object: pick the Nth picked instance', fields: [
+    objectType(), { name: 'index', kind: 'value', value: 0 },
+    choice('from', 'start', ['start', 'end'])] },
+  { type: 'pickExtreme', label: 'Object: pick the instance with the highest / lowest property', fields: [
+    objectType(), instanceProperty(), choice('order', 'highest', ['highest', 'lowest']),
+    choice('keepTies', 'yes', ['yes', 'no'])] },
+  { type: 'pickLastCreated', label: 'Object: pick the most recently created instance', fields: [objectType()] },
+  { type: 'pickOverlappingPoint', label: 'Object: pick instances overlapping a point', fields: [
+    objectType(), { name: 'x', kind: 'value', value: 0 }, { name: 'y', kind: 'value', value: 0 }] },
+  // An iteration modifier rather than a test: inside a per-instance rule it fixes the order the
+  // instances are visited in, the way the manual's ordered "For each" does.
+  { type: 'forEachOrder', label: 'Object: visit instances in an order (per-instance rules)', fields: [
+    instanceProperty(), choice('order', 'ascending', ['ascending', 'descending'])] },
   { type: 'pickedCount', label: 'Object: compare how many instances are picked', fields: [
     objectType(), comparison(), numeric('value', 1, 0, 100000)] },
   // Skybox conditions: a rule can ask which sky is showing and what its clock is doing, so a

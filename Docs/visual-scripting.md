@@ -925,6 +925,11 @@ activate in the shot's original frame.
 | pick instances where a local variable matches | `pickByVariable` | — | objectType, variable, operator, value |
 | pick the nearest / furthest instances | `pickNearest` | — | objectType, to, order, count |
 | pick a random instance | `pickRandom` | — | objectType, count |
+| pick the Nth picked instance | `pickNth` | — | objectType, index, from (start/end) |
+| pick the highest / lowest of a property | `pickExtreme` | — | objectType, property, order, keepTies |
+| pick the most recently created instance | `pickLastCreated` | — | objectType |
+| pick instances overlapping a point | `pickOverlappingPoint` | — | objectType, x, y |
+| visit instances in an order (per-instance rules) | `forEachOrder` | — | property, order (ascending/descending) |
 | compare how many instances are picked | `pickedCount` | — | objectType, operator, value |
 | this object is the active view | `cameraActive` | yes | — |
 | compare the view field of view | `cameraFovCompare` | — | operator, value |
