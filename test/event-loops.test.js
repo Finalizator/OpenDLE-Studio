@@ -522,3 +522,26 @@ test('a disabled include row includes nothing, and a Once row includes the sheet
   for (let frame = 0; frame < 3; frame++) stepRuntime(project, onceState, 1 / 60, new Set());
   assert.equal(onceState.variables.total, 1, 'and Once means the sheet runs there once');
 });
+
+test('stop loop outside a loop stops nothing, and never reaches the loop after it', () => {
+  // The flag the action sets has no frame of its own: nothing outside a loop clears it, so one
+  // stray `stop loop` used to end every loop that came after it — in this frame and in each later
+  // one — while the rule that asked for the stop silently did nothing.
+  const project = fixture();
+  project.variables.total = 0;
+  rule(project, 'ev_stray', { type: 'always' }, [{ type: 'stopLoop', name: '' }]);
+  rule(project, 'ev_loop', { type: 'repeat', count: 5 }, [add(1)]);
+  validateProject(project);
+  const state = createRuntime(project);
+  for (let frame = 0; frame < 3; frame++) stepRuntime(project, state, 1 / 60, new Set());
+  assert.equal(state.variables.total, 15, 'five iterations, three frames');
+  assert.equal(state.frame.loopStop, undefined, 'and nothing left set for the next frame');
+});
+
+test('a stop that names a loop which is not running leaves the innermost alone', () => {
+  const project = fixture();
+  project.variables.total = 0;
+  rule(project, 'ev_stray', { type: 'always' }, [{ type: 'stopLoop', name: 'outer' }]);
+  rule(project, 'ev_inner', { type: 'forLoop', name: 'i', from: 1, to: 4, step: 1 }, [add(1)]);
+  assert.equal(run(project, 2).total, 8, 'the for loop still walks its four values in each frame');
+});

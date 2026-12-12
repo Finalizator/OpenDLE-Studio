@@ -1172,6 +1172,13 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
   frame.pressed = pressed;
   frame.player = player;
   frame.currentSignal = null;
+  // A loop stop belongs to the frame that asked for it: nothing else clears it, so a rule that
+  // stops a loop it is not inside used to leave the flag set for the rest of the run, and every
+  // loop after it in that frame — and in every frame that followed — ran once and stopped.
+  frame.loopStop = undefined;
+  // A plan is published by the first pass of a loop and consumed by the same step; one left behind
+  // by a rule that threw would make the next step's first iteration skip its own counter.
+  frame.loopPlans = undefined;
   // The trigger sets are replaced part-way through the step, so they are read when a rule asks.
   frame.shotTriggers = state.worldTriggers.shoot;
   // A rule's machinery is built once and kept for as long as this state lives.
@@ -2715,12 +2722,13 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
               break;
             case 'stopLoop': {
               // A named stop only ends that loop; an unnamed one ends the innermost, which is the
-              // loop the rule is written inside.
+              // loop the rule is written inside. With no loop running there is nothing to stop,
+              // and saying so by leaving the flag unset is what keeps the rule harmless.
               const stack = state.loopStack || [];
               if (action.name) {
                 for (let index = stack.length - 1; index >= 0; index--)
                   if (stack[index].name === action.name) { frame.loopStop = action.name; break; }
-              } else frame.loopStop = stack.at(-1)?.name ?? true;
+              } else if (stack.length) frame.loopStop = stack.at(-1).name ?? true;
               break;
             }
             case 'saveGame':

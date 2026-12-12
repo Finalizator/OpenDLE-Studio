@@ -489,7 +489,8 @@ its sub-events — once per iteration:
 | `repeatWhile` | until one of the rule's other conditions fails, `stopLoop`, or 1000 iterations | 0 … |
 
 `stopLoop` (no name) ends the innermost loop; with a name it ends that loop and leaves the ones
-around it running. `LoopIndex()` reads the innermost counter and `LoopIndex("i")` a named one, so
+around it running. In a rule that is not inside any loop there is nothing to end, so it does
+nothing — and it ends nothing in the rules after it either. `LoopIndex()` reads the innermost counter and `LoopIndex("i")` a named one, so
 nested loops can address both. A `once` rule still runs its whole loop: `once` is one execution,
 not one iteration.
 
