@@ -393,6 +393,14 @@ without a variable to hold it. The name and the argument count are checked when 
 validated; at run time the call is the same one `callFunction` makes, so `parameter()` and the
 scope stack behave identically.
 
+**Asynchronous functions** are the manual's: a function marked asynchronous continues after a
+`wait` or a `waitForSignal` instead of finishing in the frame it was called, which is what a
+cutscene step or a scripted sequence wants. The caller carries on immediately, so an asynchronous
+function returns nothing — `storeIn` on the call and `Functions.Name(...)` in an expression are both
+refused while the rule is being written, and a declared return type has to be "nothing". The
+parameters travel with the parked list, so a body resumed after its wait still reads
+`parameter("amount")` as the caller passed it.
+
 ### Waiting
 
 `wait` holds the rest of the action list for the number of seconds it names and then continues it,

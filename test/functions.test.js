@@ -151,3 +151,34 @@ test('an expression call validates the name and the number of arguments', () => 
   caller(project, { type: 'setVariable', variable: 'result', value: { expr: 'Other.Double(1)' } });
   assert.throws(() => validateProject(project), /Unknown expression namespace: Other/);
 });
+
+test('an asynchronous function continues after a wait, with its parameters still in scope', () => {
+  const project = fixture();
+  project.functions = [{ id: 'fn_later', name: 'Later', returnType: 'none', asynchronous: true,
+    parameters: [{ name: 'amount', type: 'number', initial: 1 }] }];
+  body(project, [{ type: 'setVariable', variable: 'side', value: 1 }, { type: 'wait', seconds: .2 },
+    { type: 'setVariable', variable: 'side', value: { expr: 'parameter("amount") * 10' } }]);
+  caller(project, { type: 'callFunction', function: 'Later', storeIn: '', arg1: { expr: '4' } });
+  validateProject(project);
+  const state = createRuntime(project);
+  const trace = [];
+  for (let frame = 0; frame < 12; frame++) { stepRuntime(project, state, .05, new Set()); trace.push(state.variables.side); }
+  assert.equal(trace[0], 1, 'the caller did not wait for it');
+  assert.equal(trace.slice(0, 4).every(value => value === 1), true, 'the body was parked');
+  assert.equal(trace.at(-1), 40, 'and continued with its own parameter after the wait');
+});
+
+test('an asynchronous function has no result, and the sheet says so', () => {
+  const project = fixture();
+  project.functions = [{ id: 'fn_later', name: 'Later', returnType: 'none', asynchronous: true, parameters: [] }];
+  caller(project, { type: 'callFunction', function: 'Later', storeIn: 'result' });
+  assert.throws(() => validateProject(project), /asynchronous and has no result to store/);
+
+  project.events = [];
+  caller(project, { type: 'setVariable', variable: 'result', value: { expr: 'Functions.Later()' } });
+  assert.throws(() => validateProject(project), /asynchronous and has no value to read/);
+
+  project.functions[0] = { id: 'fn_later', name: 'Later', returnType: 'number', asynchronous: true, parameters: [] };
+  project.events = [];
+  assert.throws(() => validateProject(project), /asynchronous function returns nothing/);
+});

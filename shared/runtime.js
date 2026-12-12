@@ -1876,7 +1876,13 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
       if (due.length) {
         state.waits = state.waits.filter(wait => !due.includes(wait));
         for (const wait of due) {
-          visit({ id: `wait_${wait.key}`, enabled: true, once: false, actions: wait.actions }, wait.ownerId, wait.picks, null);
+          // The scope travels with the list: without this, a waiting function body resumed with no
+          // parameters and every `parameter()` in it read the wrong answer.
+          const stack = wait.functionScope ? (state.functionStack ||= []) : null;
+          if (stack) stack.push(wait.functionScope);
+          try {
+            visit({ id: `wait_${wait.key}`, enabled: true, once: false, actions: wait.actions }, wait.ownerId, wait.picks, null);
+          } finally { if (stack) stack.pop(); }
           if (phase !== 'interface' && state.gameScreen !== 'playing') break;
         }
       }
@@ -2619,6 +2625,10 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
               if (rest.length) (state.waits ||= []).push({
                 actions: rest.map(item => structuredClone(item)),
                 ownerId: event.ownerId, picks: picks ? new Map(picks) : null,
+                // A function that waits is the manual's asynchronous function: the rest of its body
+                // must still see its parameters, so the scope it was running in travels with the
+                // parked list rather than being popped when the caller continues.
+                functionScope: state.functionStack?.at(-1) ?? null,
                 resumeAt: state.time + seconds, phase, key: event.id,
               });
               paused = true;
@@ -2633,6 +2643,7 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
               if (rest.length) (state.waits ||= []).push({
                 actions: rest.map(item => structuredClone(item)),
                 ownerId: event.ownerId, picks: picks ? new Map(picks) : null,
+                functionScope: state.functionStack?.at(-1) ?? null,
                 signal, since: state.time, phase, key: event.id,
               });
               paused = true;

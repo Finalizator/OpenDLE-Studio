@@ -132,6 +132,5 @@ opacity multiplies its own, so fading a background does not fade the characters 
    a design answer for sectors, which several brushes bound and so do not belong to one layer. Note
    that this is an extension, not parity: in Construct a layer only ever carries objects, and the
    object half of the layer stack is done.
-2. **Asynchronous functions**, which need the scheduler to know a rule is suspended rather than a
-   list being parked.
-3. **More than one sheet view** — the editor side of the sheet, not the semantics.
+2. **More than one sheet view** — the editor side of the sheet, not the semantics.
+

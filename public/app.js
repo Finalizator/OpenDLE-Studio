@@ -4733,12 +4733,17 @@ function openFunctionDialog(existing = null) {
   dialog.append(make('h2', existing ? 'Edit function' : 'Add function'));
   let name = existing?.name || 'My function';
   let returnType = existing?.returnType || 'none';
+  let asynchronous = Boolean(existing?.asynchronous);
   let parameters = (existing?.parameters || [{ name: 'amount', type: 'number', initial: 0 }]).map(parameter => ({ ...parameter }));
   const error = make('p', '', 'error'); error.setAttribute('role', 'alert');
   field(dialog, 'Name', input(name, 'text', value => { name = value; }));
   field(dialog, 'Description', input(existing?.description || '', 'text', value => { existing ? existing.description = value : null; }));
   field(dialog, 'Returns', select([['none', 'Nothing'], ['number', 'Number'], ['text', 'Text'], ['any', 'Any value']], returnType,
     value => { returnType = value; }));
+  // An asynchronous function continues after a `wait` instead of finishing in the same frame, which
+  // is what a cutscene step wants; it therefore returns nothing to its caller.
+  field(dialog, 'Asynchronous', select([['no', 'No — finishes in the frame it is called'], ['yes', 'Yes — continues after a wait']],
+    asynchronous ? 'yes' : 'no', value => { asynchronous = value === 'yes'; }));
   const rows = make('div', undefined, 'function-parameters');
   const renderRows = () => {
     rows.replaceChildren();
@@ -4763,7 +4768,9 @@ function openFunctionDialog(existing = null) {
     try {
       edit(next => {
         next.functions ||= [];
-        const copy = { id: existing?.id || newId('function'), name, returnType,
+        const copy = { id: existing?.id || newId('function'), name,
+          returnType: asynchronous ? 'none' : returnType,
+          ...(asynchronous ? { asynchronous: true } : {}),
           parameters: parameters.map(parameter => ({ ...parameter })),
           ...(existing?.description ? { description: existing.description } : {}) };
         if (existing) next.functions[next.functions.findIndex(item => item.id === existing.id)] = copy;
@@ -4848,7 +4855,8 @@ function renderFunctions() {
     const row = make('div', undefined, 'script-function');
     const parameters = (fn.parameters || []).map(parameter => `${parameter.name}: ${parameter.type}`).join(', ');
     row.append(make('span', '↦  Function', 'event-include-label'),
-      make('span', `${fn.name}(${parameters})${fn.returnType && fn.returnType !== 'none' ? ` → ${fn.returnType}` : ''}`, 'event-include-name'),
+      make('span', `${fn.name}(${parameters})${fn.asynchronous ? ' — asynchronous'
+        : fn.returnType && fn.returnType !== 'none' ? ` → ${fn.returnType}` : ''}`, 'event-include-name'),
       button('+ Rule', () => addFunctionRule(fn)), button('Edit', () => openFunctionDialog(fn)));
     list.append(row);
   }

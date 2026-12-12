@@ -1780,6 +1780,10 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
     assert(!functionNames.has(fn.name.toLowerCase()), `Duplicate function name: ${fn.name}`);
     functionNames.add(fn.name.toLowerCase());
     assert(['none', 'number', 'text', 'any'].includes(fn.returnType || 'none'), 'Unknown function return type');
+    if (fn.asynchronous !== undefined) assert(typeof fn.asynchronous === 'boolean', 'Function asynchronous flag must be boolean');
+    // An asynchronous function continues after a `wait`, so it has finished long after its caller
+    // moved on: there is nothing to hand back.
+    assert(!(fn.asynchronous && (fn.returnType || 'none') !== 'none'), 'An asynchronous function returns nothing');
     if (fn.description !== undefined) text(fn.description, 'Function description', 500);
     array(fn.parameters || [], 'Function parameters', 8);
     const names = new Set();
@@ -2246,6 +2250,8 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
         const wanted = String(action.function || '').trim().toLowerCase();
         const fn = (project.functions || []).find(item => item.name.toLowerCase() === wanted);
         assert(fn, `Action calls an unknown function: ${action.function}`);
+        if (fn?.asynchronous) assert(!String(action.storeIn || '').trim(),
+          `${fn.name} is asynchronous and has no result to store`);
         if (action.storeIn) assert(variableExists(action.storeIn), 'A function result must be stored in an existing variable');
       }
       if (action.type === 'setReturnValue') assert(!isExpression(action.value) || true, '');

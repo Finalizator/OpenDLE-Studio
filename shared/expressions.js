@@ -437,6 +437,8 @@ export function expressionContext(project, event, state, dt = 0, { selection } =
     const declared = (fn.parameters || []).length;
     if (args.length > declared)
       throw new Error(`${fn.name} takes ${declared} parameter${declared === 1 ? '' : 's'}, not ${args.length}`);
+    // An asynchronous function finishes after its caller has moved on, so it has no value to read.
+    if (fn.asynchronous) throw new Error(`${fn.name} is asynchronous and has no value to read`);
     if (validate) return 0;
     if (!state?.expressionFunctions) throw new Error(`${fn.name} cannot be called before the game runs`);
     return state.expressionFunctions(fn, args);
