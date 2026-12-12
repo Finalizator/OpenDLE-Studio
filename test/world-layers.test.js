@@ -18,19 +18,19 @@ test('a layer at its defaults changes nothing', () => {
 
 test('parallax 0 keeps a member still while the camera moves, 1 carries it', () => {
   const still = layerTransform({ parallaxX: 0, parallaxY: 0 }, { x: 500, y: -200 });
-  assert.equal(still.dx, -500, 'the member is offset by exactly the camera travel');
-  assert.equal(still.dy, 200);
+  assert.equal(still.dx, 500, 'the member carries the whole of the camera travel, so it stays in view');
+  assert.equal(still.dy, -200);
   const carried = layerTransform({ parallaxX: 1, parallaxY: 1 }, { x: 500, y: -200 });
   assert.equal(carried.dx, 0);
   const half = layerTransform({ parallaxX: 0.5, parallaxY: 0.5 }, { x: 500, y: -200 });
-  assert.equal(half.dx, -250, 'halfway is half the travel, which is the depth cue');
-  assert.equal(half.dy, 100);
+  assert.equal(half.dx, 250, 'halfway is half the travel: it appears to move half as fast');
+  assert.equal(half.dy, -100);
 });
 
 test('elevation lifts a member without touching its parallax', () => {
   const lifted = layerTransform({ parallaxX: 0.25, elevation: 64 }, { x: 400, y: 0 });
   assert.equal(lifted.dz, 64);
-  assert.equal(lifted.dx, -300);
+  assert.equal(lifted.dx, 300);
 });
 
 test('a UI layer sits with the camera, in front of the world', () => {
@@ -43,8 +43,8 @@ test('a UI layer sits with the camera, in front of the world', () => {
 
 test('values are clamped rather than trusted', () => {
   const wild = layerTransform({ parallaxX: 9, parallaxY: -3, elevation: 1e9, opacity: 4 }, { x: 100, y: 100 });
-  assert.equal(wild.dx, -(1 - 4) * 100, 'a parallax above 1 is clamped to the 0-4 range');
-  assert.equal(wild.dy, -(1 - 0) * 100, 'and below 0 to 0');
+  assert.equal(wild.dx, (1 - 4) * 100, 'a parallax above 1 is clamped to the 0-4 range');
+  assert.equal(wild.dy, (1 - 0) * 100, 'and below 0 to 0');
   assert.equal(wild.dz, 32768);
   assert.equal(wild.opacity, 1);
 });
@@ -58,7 +58,7 @@ test('a project transform answers only for layers that asked for one', () => {
   setWorldLayer(project, layer.id, { parallaxX: 0.25, parallaxY: 0.25, elevation: -16, opacity: 0.6 });
   project.map.entities[0].worldLayerId = layer.id;
   const transform = transformFor(project, project.map.entities[0], { x: 200, y: 100 });
-  assert.deepEqual(transform, { dx: -150, dy: -75, dz: -16, opacity: 0.6, onTop: false, scale: 1, blend: 'normal' });
+  assert.deepEqual(transform, { dx: 150, dy: 75, dz: -16, opacity: 0.6, onTop: false, scale: 1, blend: 'normal' });
 });
 
 test('layer settings are stored clamped and validated', () => {

@@ -6454,7 +6454,12 @@ sprites, planes and models.
 **Layers** carry how they are drawn — `parallaxX`/`parallaxY` (0-4), `elevation`, `opacity` and
 `ui` — edited in the World layers panel and validated in `shared/project.js`. `layerTransform` in
 `shared/world-tools.js` is the single piece of arithmetic: parallax 1 carries a member with the
-world, 0 pins it while the camera moves, and the offset is `-(1 - parallax) × camera position`.
+world, 0 pins it while the camera moves, and the drawn position is the authored position plus
+`(1 - parallax) × camera position` — a member of a parallax-0 layer carries the camera's whole
+travel, because an object appears at `world - camera` and only its `world` can hold the rest of the
+motion. The sign is not cosmetic: with `-(1 - parallax)` a half-parallax backdrop appears to move
+half again *faster* than the world and rushes past the foreground. `npm run automation:layers`
+measures it from the drawn positions of two objects as the camera is moved twice.
 `public/render.js` applies it to sprites and models, caching only the decision per layer and
 working the offset out each frame; a project whose layers are all at their defaults skips the work
 entirely. A layer marked **As interface** places its members relative to the camera instead, so a

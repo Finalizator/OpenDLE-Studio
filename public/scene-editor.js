@@ -3088,6 +3088,12 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     fit,
     /** Objects this view had to draw without artwork, for the editor's placeholder log. */
     placeholderReport: () => view.placeholderReport?.() || [],
+    /**
+     * Where each sprite was actually drawn, after every world-layer offset. A layer's parallax
+     * moves objects without touching the map, so the map coordinates cannot answer whether it
+     * worked and a screenshot only says "something moved".
+     */
+    spritePositions: () => view.spritePositions?.() || [],
     dispose() {
       marqueeOverlay.hidden = true;
       endExternalDrag();

@@ -18,6 +18,7 @@ const runTimeout = timeoutIndex >= 0 ? Number(rest[timeoutIndex + 1]) : undefine
 
 const scenarios = {
   brushes: () => import('./scenarios/brushes.mjs'),
+  'world-layers': () => import('./scenarios/world-layers.mjs'),
   'brush-components': () => import('./scenarios/brush-components.mjs'),
   'brush-edges': () => import('./scenarios/brush-edges.mjs'),
   'brush-knife': () => import('./scenarios/brush-knife.mjs'),

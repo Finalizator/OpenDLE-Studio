@@ -164,8 +164,17 @@ export function worldLayers(project) {
  * What a layer does to its members when it is drawn.
  *
  * `parallax` is the manual's: 1 moves with the world, 0 stays put while the camera moves, and
- * anything between is a depth cue. The offset is therefore `-(1 - parallax) × camera position`,
- * which is zero at the level's own origin and grows exactly as far as the camera has travelled.
+ * anything between is a depth cue.
+ *
+ * The offset is what keeps a member of the layer in place *in view*, and a member is drawn at its
+ * authored position plus this offset. A thing drawn at world `W` appears at `W - camera`, so for
+ * the appearance to change by only `parallax` of the camera's travel the world position has to
+ * carry the rest: `W = authored + (1 - parallax) × camera`. A parallax of 0 therefore follows the
+ * camera exactly, which is what a HUD does, and 1 adds nothing, which is the world.
+ *
+ * The sign matters more than it looks: with `-(1 - parallax)` a 0.5 background would appear to
+ * move half again *faster* than the world instead of half as fast, and the layer would rush past
+ * the foreground.
  *
  * A **UI layer** (`ui: true`) is the same idea taken to the end: its members sit in front of the
  * camera at a fixed screen position, so a 2D scene can be laid over the 3D view as an interface —
@@ -193,7 +202,7 @@ export function layerTransform(layer, camera = { x: 0, y: 0, z: 0 }, item = null
   }
   // `+ 0` turns -0 into 0: a still layer and a moving one must compare equal when the camera has
   // not moved, and -0 makes that comparison a surprise for anyone reading the numbers.
-  return { dx: -(1 - parallaxX) * camX + scrollX + zoomX + 0, dy: -(1 - parallaxY) * camY + scrollY + zoomY + 0,
+  return { dx: (1 - parallaxX) * camX + scrollX + zoomX + 0, dy: (1 - parallaxY) * camY + scrollY + zoomY + 0,
     dz: elevation, opacity, onTop: false, scale, blend };
 }
 

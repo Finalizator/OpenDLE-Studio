@@ -32,6 +32,7 @@
     "automation:brush-light": "node tools/automation/run.mjs brush-light",
     "automation:spot-shadow": "node tools/automation/run.mjs spot-shadow",
     "automation:invisible": "node tools/automation/run.mjs invisible",
+    "automation:layers": "node tools/automation/run.mjs world-layers",
     "automation:skybox": "node tools/automation/run.mjs skybox",
     "automation:water": "node tools/automation/run.mjs water",
     "automation:shaders": "node tools/automation/run.mjs shaders",

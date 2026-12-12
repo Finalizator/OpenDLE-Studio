@@ -11620,7 +11620,9 @@ function installAutomation() {
           surfaceTotal: play.surfaces.size } };
     },
     playProbe: (x = .5, y = .5) => (previewRenderer ? previewRenderer.probePixel(x, y) : null),
+    spritePositions: () => sceneEditor?.spritePositions?.() || previewRenderer?.spritePositions?.() || null,
     playStats: () => (previewRenderer?.spriteReport ? { sprites: previewRenderer.spriteReport() } : null),
+    playSpritePositions: () => previewRenderer?.spritePositions?.() || null,
     getView: () => sceneMode,
     setView: mode => setSceneMode(mode),
     focus: (point, options) => sceneEditor?.focus?.(point, options) || false,

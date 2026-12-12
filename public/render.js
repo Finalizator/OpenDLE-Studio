@@ -5024,6 +5024,15 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       /** Every object drawn without artwork, one record each, for the placeholder log. */
       placeholderReport: () => [...placeholders.values()].map(({ entity, ...record }) => ({
         ...record, sector: sectorIndex.at(record.x, record.y)?.id ?? null })),
+      /**
+       * Where each sprite was actually drawn, after every layer offset. A screenshot shows that
+       * something moved; these numbers say which way, and the layer transform is easy to get
+       * backwards without noticing.
+       */
+      spritePositions: () => [...sprites].map(([id, sprite]) => ({ id,
+        x: Math.round(sprite.position.x * 100) / 100, y: Math.round(sprite.position.y * 100) / 100,
+        z: Math.round(sprite.position.z * 100) / 100, opacity: Math.round((sprite.material.opacity ?? 1) * 100) / 100,
+        visible: sprite.visible })).slice(0, 400),
       spriteReport: () => ({ player: { x: Math.round(state.player.x), y: Math.round(state.player.y),
         z: Math.round((state.player.z ?? 0) * 10) / 10, pitch: Math.round((state.player.pitch || 0) * 1000) / 1000 },
       sprites: report.slice(), withoutArtwork: withoutArtwork.slice(), hiddenWithoutArtwork: unrenderable.size,
