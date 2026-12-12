@@ -1057,6 +1057,7 @@ keep their existing global-variable output.
 | start a new game | `startGame` | — | — |
 | select new game episode | `selectGameEpisode` | — | levelId |
 | load a level | `loadGameLevel` | — | levelId |
+| restart this level from its document | `restartLevel` | — | — |
 | finish level / follow exit | `finishLevel` | — | exit |
 | continue after level intermission | `continueIntermission` | — | — |
 | return to editor | `quitGame` | — | — |

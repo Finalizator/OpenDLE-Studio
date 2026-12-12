@@ -334,6 +334,7 @@ export const ENGINE_ACTIONS = [
   { type: 'startGame', label: 'Game: start a new game', fields: [] },
   { type: 'selectGameEpisode', label: 'Game: select new game episode', fields: [{ name: 'levelId', kind: 'text', value: 'MAP01' }] },
   { type: 'loadGameLevel', label: 'Game: load a level', fields: [{ name: 'levelId', kind: 'text', value: 'MAP01' }] },
+  { type: 'restartLevel', label: 'Game: restart this level', fields: [] },
   { type: 'finishLevel', label: 'Game: finish level / follow exit', fields: [choice('exit', 'normal', ['normal', 'secret'])] },
   { type: 'continueIntermission', label: 'Game: continue after level intermission', fields: [] },
   { type: 'quitGame', label: 'Game: return to editor', fields: [] },

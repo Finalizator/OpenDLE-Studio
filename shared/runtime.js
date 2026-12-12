@@ -2718,6 +2718,12 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
             case 'loadGameLevel':
               if (!project.game?.levels.some(level => level.id === action.levelId)) throw new Error(`Unknown game level ${action.levelId}`);
               state.menuRequests.push({ type: 'level', levelId: action.levelId, carryProgress: false }); break;
+            case 'restartLevel':
+              // The manual's Restart layout: the level is loaded again from its document, so every
+              // object is back where it started and nothing the player did to it survives.
+              if (!project.game?.active) throw new Error('This project has no active game level to restart');
+              state.menuRequests.push({ type: 'level', levelId: project.game.active, carryProgress: false });
+              break;
             case 'finishLevel': beginIntermission(project, state, action.exit === 'secret'); break;
             case 'continueIntermission': continueIntermission(state); break;
             case 'quitGame': state.menuRequests.push('quit'); break;

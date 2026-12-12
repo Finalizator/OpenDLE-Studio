@@ -195,6 +195,16 @@ test('finish/load level actions request an actual campaign transition and valida
   event.actions[0].levelId = 'MISSING'; assert.throws(() => validateProject(p), /unknown game level/);
 });
 
+test('restart this level reloads the active one from its document', () => {
+  const p = game(), event = { id: 'restart_test', name: 'Restart', sheetId: p.eventSheets[0].id,
+    enabled: true, once: true, condition: { type: 'always' }, actions: [{ type: 'restartLevel' }] };
+  p.events.push(event);
+  validateProject(p);
+  const state = createRuntime(p);
+  stepRuntime(p, state, 0, new Set());
+  assert.deepEqual(state.menuRequests, [{ type: 'level', levelId: p.game.active, carryProgress: false }]);
+});
+
 test('malformed inactive maps, missing routes/assets, duplicate IDs and recursive data fail validation', () => {
   for (const mutate of [
     p => { p.game.levels[1].data.map.walls[0].a = 'unknown'; },
