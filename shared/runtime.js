@@ -953,10 +953,15 @@ export function ruleTree(project) {
   }
   // A sheet that some include row names runs there, not also in the normal order.
   const includedSheets = new Set(events.filter(event => event.includes).map(event => event.includes));
-  // Rules that belong to a function run only when a `callFunction` action calls it.
+  // Rules that belong to a function run only when a `callFunction` action calls it — and only the
+  // ones a `visit` would not reach from another body rule: a sub-event of a body rule ran as part
+  // of its parent *and* again as a body rule of its own, so a function with a sub-event did its
+  // work twice per call.
   const functionRules = new Map();
+  const bodies = new Set();
+  for (const event of events) if (event.functionId) bodies.add(event.id);
   for (const event of events) {
-    if (!event.functionId) continue;
+    if (!event.functionId || (event.parentId && bodies.has(event.parentId))) continue;
     const list = functionRules.get(event.functionId);
     if (list) list.push(event); else functionRules.set(event.functionId, [event]);
   }
@@ -1671,6 +1676,24 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
      * The runner cannot do this itself — it is built per rule and cannot visit another one — so the
      * phase lends it this, the same way it lends `runNestedRule`.
      */
+    /**
+     * Recursion has no ceiling of its own: a function that calls itself — directly, or round a
+     * cycle of two — walks until the host's stack gives out and reports nothing but "Maximum call
+     * stack size exceeded", which reads like a fault in the editor. A budget names the function,
+     * and the last-resort translation below covers a host whose stack runs out first.
+     */
+    const pushFunctionScope = (scope, name) => {
+      if ((state.functionStack ||= []).length >= LIMITS.functionDepth)
+        throw new Error(`Function "${name}" is nested more than ${LIMITS.functionDepth} calls deep; a function that calls itself needs a loop instead`);
+      state.functionStack.push(scope);
+    };
+    const outOfStack = (error, name) => {
+      // Matched without a regular expression: compiling one while the stack is already exhausted
+      // throws a `SyntaxError` in place of the error it was meant to recognise.
+      if (error instanceof RangeError && String(error.message).includes('call stack'))
+        return new Error(`Function "${name}" is nested too deeply for this interpreter; a function that calls itself needs a loop instead`);
+      return error;
+    };
     state.callFunction = (action, event, selection) => {
       const wanted = String(action.function || '').trim().toLowerCase();
       const fn = [...tree.functions.values()].find(item => item.name.toLowerCase() === wanted);
@@ -1683,15 +1706,15 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
           ? (parameter.initial ?? (parameter.type === 'text' ? '' : 0)) : supplied;
       });
       // A function may call another, so the scopes stack and `parameter()` reads the innermost.
-      const stack = state.functionStack ||= [];
-      stack.push(scope);
+      pushFunctionScope(scope, fn.name);
       try {
         for (const ruleEvent of tree.functionRules.get(fn.id) || []) {
           if (ruleEvent.timesheetId) continue;
           visit(ruleEvent, undefined, selection, null);
           if (phase !== 'interface' && state.gameScreen !== 'playing') break;
         }
-      } finally { stack.pop(); }
+      } catch (error) { throw outOfStack(error, fn.name); }
+      finally { state.functionStack.pop(); }
       if (action.storeIn) {
         if (!Object.hasOwn(state.variables, action.storeIn))
           throw new Error(`Event "${event.name || event.id}": ${fn.name} stores its result in ${action.storeIn}, which is not a variable`);
@@ -1710,15 +1733,15 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
         scope.variables[parameter.name] = args[index] === undefined
           ? (parameter.initial ?? (parameter.type === 'text' ? '' : 0)) : args[index];
       });
-      const stack = state.functionStack ||= [];
-      stack.push(scope);
+      pushFunctionScope(scope, fn.name);
       try {
         for (const ruleEvent of tree.functionRules.get(fn.id) || []) {
           if (ruleEvent.timesheetId) continue;
           visit(ruleEvent, undefined, null, null);
           if (phase !== 'interface' && state.gameScreen !== 'playing') break;
         }
-      } finally { stack.pop(); }
+      } catch (error) { throw outOfStack(error, fn.name); }
+      finally { state.functionStack.pop(); }
       return scope.returned ?? 0;
     };
     const byActor = trigger && actorFrameRoots?.get(phase);

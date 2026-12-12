@@ -382,7 +382,8 @@ the function are written in its block and run **only when a `callFunction` actio
 result in a variable (`storeIn`).
 
 Inside the block, `parameter("name")` reads an argument — a parameter the caller leaves out takes
-its initial value — and `setReturnValue` sets what the caller receives. A function may call
+its initial value — and `setReturnValue` sets what the caller receives. Sub-events in the block run
+as part of the rule they hang from, once per call, exactly as they do anywhere else. A function may call
 another: the parameter scopes stack, so the innermost `parameter()` wins and the outer call keeps
 its own values. Both are validated against the declaration, so an unknown function, a parameter
 that does not exist or a `storeIn` variable that does not exist are refused while the rule is
@@ -394,6 +395,10 @@ returning function can be used in a condition, in a comparison or in the middle 
 without a variable to hold it. The name and the argument count are checked when the rule is
 validated; at run time the call is the same one `callFunction` makes, so `parameter()` and the
 scope stack behave identically.
+
+A function may call itself, but only with something that ends the recursion: the interpreter gives
+out after a few hundred nested calls, so the hundredth nested call is refused with the function's
+name rather than being left to fail as a stack overflow. Anything deeper belongs in a loop.
 
 **Asynchronous functions** are the manual's: a function marked asynchronous continues after a
 `wait` or a `waitForSignal` instead of finishing in the frame it was called, which is what a

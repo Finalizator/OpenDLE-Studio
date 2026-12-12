@@ -54,6 +54,11 @@ export const LIMITS = Object.freeze({
   loopIterations: 1000,
   // How many action lists may be waiting at once (see `wait` in the runtime).
   pendingWaits: 1024,
+  // How deep functions may call each other. The interpreter gives out after about 205 nested calls
+  // — fewer when the call sits inside a loop or a sub-event — and says only "Maximum call stack size
+  // exceeded", which reads like a fault in the editor. This budget sits below that so a function
+  // that calls itself is told which function it is, at a depth the host can always reach.
+  functionDepth: 100,
 });
 
 export const MiB_BYTES = MiB;

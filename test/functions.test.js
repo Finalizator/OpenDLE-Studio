@@ -226,3 +226,41 @@ test('a call with no function named, and a return value outside a function, are 
   body(inside, [{ type: 'setReturnValue', value: 1 }]);
   validateProject(inside);
 });
+
+test('a sub-event of a function body runs once per call, not once as a child and again on its own', () => {
+  // Every rule carrying a functionId was visited as a body rule, so a sub-event ran as part of its
+  // parent *and* again from the top: a function whose body held a sub-event did its work twice.
+  const project = fixture();
+  project.functions = [{ id: 'fn_job', name: 'Job', returnType: 'number', parameters: [] }];
+  body(project, [{ type: 'addVariable', variable: 'side', value: 1 }]);
+  project.events.push({ id: 'ev_sub', name: 'sub', functionId: 'fn_job', parentId: 'ev_body',
+    enabled: true, once: false, condition: { type: 'always' }, conditions: [],
+    actions: [{ type: 'addVariable', variable: 'side', value: 10 }] });
+  caller(project, { type: 'callFunction', function: 'Job' });
+  const state = run(project);
+  assert.equal(state.variables.side, 11, 'the body adds 1 and its sub-event adds 10, once each');
+
+  stepRuntime(project, state, 1 / 60, new Set());
+  assert.equal(state.variables.side, 22, 'and the same on the next frame');
+});
+
+test('a function that calls itself is stopped by name rather than by the host running out of stack', () => {
+  const project = fixture();
+  project.functions = [{ id: 'fn_loop', name: 'Loop', returnType: 'number', parameters: [] }];
+  body(project, [{ type: 'callFunction', function: 'Loop' }]);
+  caller(project, { type: 'callFunction', function: 'Loop' });
+  validateProject(project);
+  const state = createRuntime(project);
+  assert.throws(() => stepRuntime(project, state, 1 / 60, new Set()),
+    /Function "Loop" is nested more than 100 calls deep/, 'the message names the function, not the interpreter');
+});
+
+test('a recursion that ends today still ends: 98 nested calls are allowed', () => {
+  const project = fixture();
+  project.functions = [{ id: 'fn_down', name: 'Down', returnType: 'number', parameters: [] }];
+  project.variables.depth = 98;
+  body(project, [{ type: 'subtractVariable', variable: 'depth', value: 1 }, { type: 'callFunction', function: 'Down' }]);
+  project.events.at(-1).conditions = [{ type: 'expressionCompare', left: { expr: 'global("depth")' }, operator: '>', right: 0 }];
+  caller(project, { type: 'callFunction', function: 'Down' });
+  assert.equal(run(project).variables.depth, 0, 'it walked all ninety-eight');
+});
