@@ -410,6 +410,10 @@ rule with no conditions and the same owner and picks, so `$self` and a narrowed 
 mean what they meant when the rule started. Sub-events are **not** deferred — they run with the
 parent as usual — so a delayed step belongs in the action list, not in a child rule.
 
+A `wait` inside a loop parks one list per iteration and the loop finishes its other iterations
+first, so "open, wait, close" repeats as every open, then every close. Do the delayed part in a
+triggered rule (a timer, or a signal the loop emits) when the order between iterations matters.
+
 `waitForSignal` is the same parking with a different release: the rest of the list continues when
 the signal it names arrives, so a rule about an object can wait for *that object's* signal without
 a flag variable and a second rule. A signal that is not the one it names does not wake it.

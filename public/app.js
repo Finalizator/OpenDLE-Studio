@@ -5429,6 +5429,11 @@ function renderSecondSheetView() {
   rules.forEach((rule, index) => {
     const row = make('div', undefined, 'second-sheet-row');
     const jump = button(`${String(index + 1).padStart(2, '0')}  ${rule.name || rule.id}`, () => {
+      // Opening the rule's sheet in the main view would leave this pane showing a *different*
+      // sheet than the one being watched, which defeats the point of watching it. The two views
+      // swap instead: the pane now holds the sheet the author was editing a moment ago.
+      const previous = scriptScope;
+      if (previous && previous !== '$all') localStorage.setItem(SECOND_SHEET_KEY, previous);
       openScript(chosen);
       // The main list is rebuilt by `openScript`, so the rule is found after that render rather
       // than before it: the card has to exist to be selected.
