@@ -12,6 +12,11 @@ import { spriteAssetNames } from './sprite-animation.js';
 // the author looked at another map. Its artwork already went into the shared asset list.
 const sharedKeys = new Set(['version', 'title', 'gameId', 'gameVersion', 'assets', 'game', 'actors', 'strings', 'soundAliases',
   'addons',
+  // Functions are declarations, like the sheets that call them: a game-wide sheet may call one, and
+  // a declaration that vanished on the next map made a project that validated on MAP01 fail on
+  // MAP02 ("Action calls an unknown function"). Their *bodies* are rules, and rules follow their
+  // sheet's scope as they always have.
+  'functions',
   // The player's flashlight is the game's, like its sounds and its monsters: a feature installed for
   // one map that vanished on the next was the bug that moved it out of the level's lamps.
   'flashlight']);
@@ -359,7 +364,7 @@ function assetSignature(asset, byId) {
 export function assembleGameLevels(entries, entryId, title, routes = new Map()) {
   const assets = [], byId = new Map(), byContent = new Map(), levels = [], warnings = new Set(), ids = new Set();
   let version, sharedActors = null, sharedStrings = null, sharedAddons = null, sharedSounds = null,
-    sharedFlashlight = null, sharedGameSheets = null;
+    sharedFlashlight = null, sharedGameSheets = null, sharedFunctions = null;
   const repeatedWarnings = new Set();
   for (const entry of entries) {
     if (levels.length >= LIMITS.levels) throw new Error(`A game must contain 1–${LIMITS.levels} levels`);
@@ -380,6 +385,9 @@ export function assembleGameLevels(entries, entryId, title, routes = new Map()) 
     // The game-wide sheets come from whichever level was open when the game was exported; every
     // level carries a copy of them otherwise, and the first one that has any is the same set.
     if (!sharedGameSheets) sharedGameSheets = gameScopedSheets(project);
+    // Functions are declarations a game-wide sheet can call, so they travel beside the sheets
+    // rather than inside one map (`sharedKeys`): taken from the first level that declares any.
+    if (!sharedFunctions && project.functions?.length) sharedFunctions = structuredClone(project.functions);
     for (const asset of project.assets) {
       const originalId = asset.id;
       const signature = assetSignature(asset, sourceAssets), existing = byContent.get(signature);
@@ -436,6 +444,7 @@ export function assembleGameLevels(entries, entryId, title, routes = new Map()) 
     ...(sharedAddons ? { addons: sharedAddons } : {}),
     ...(sharedSounds ? { soundAliases: sharedSounds } : {}),
     ...(sharedFlashlight ? { flashlight: sharedFlashlight } : {}),
+    ...(sharedFunctions ? { functions: sharedFunctions } : {}),
     ...structuredClone(active.data), game: { version: 1, entry: entryId, active: entryId, levels } };
   // A game-wide sheet is not part of the level it was written on, so it is written once beside the
   // monster table; each level gets it back when it is selected. Merged after the level's own data,

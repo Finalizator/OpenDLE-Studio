@@ -389,3 +389,69 @@ test('a map with vertices still needs its walls', () => {
   project.map.walls = project.map.walls.slice(0, 1);
   assert.throws(() => validateProject(project), /needs at least three vertices and walls/);
 });
+
+// ---- A game-wide rule may only name what every level has ---------------------------------------
+
+test('a function survives a level switch, because a declaration is the game\'s', () => {
+  const project = game();
+  const active = project.game.active;
+  project.functions = [{ id: 'fn_boost', name: 'Boost', returnType: 'none', parameters: [] }];
+  const other = project.game.levels.find(level => level.id !== active).id;
+  const switched = selectGameLevel(structuredClone(project), other);
+  assert.deepEqual((switched.functions || []).map(fn => fn.name), ['Boost'],
+    'the declaration travels with the game, not with the map it was written on');
+});
+
+test('a game-wide rule cannot call a function whose body lives in a level sheet', () => {
+  const project = game();
+  project.functions = [{ id: 'fn_boost', name: 'Boost', returnType: 'none', parameters: [] }];
+  const levelSheet = project.eventSheets.find(sheet => sheet.section === 'game' && sheet.scope !== 'game');
+  project.events.push({ id: 'fn_body', name: 'body', functionId: 'fn_boost', sheetId: levelSheet.id,
+    enabled: true, once: false, condition: { type: 'always' }, actions: [] });
+  project.eventSheets.push({ id: 'sheet_shared', name: 'Shared', section: 'game', phase: 'beforePhysics',
+    scope: 'game', enabled: true });
+  project.events.push({ id: 'fn_call', name: 'call', sheetId: 'sheet_shared', enabled: true, once: false,
+    condition: { type: 'always' }, actions: [{ type: 'callFunction', function: 'Boost', storeIn: '' }] });
+  assert.throws(() => validateProject(project), /runs on every level and calls Boost, which is written in a level's sheet/);
+
+  // The same call from a game-wide *expression* is refused for the same reason.
+  project.events.at(-1).actions = [{ type: 'setVariable', variable: 'score',
+    value: { expr: 'Functions.Boost()' } }];
+  project.variables.score = 0;
+  assert.throws(() => validateProject(project), /runs on every level and calls Boost, which is written in a level's sheet/);
+});
+
+test('a game-wide rule must find its arrays and dictionaries on every level', () => {
+  const project = game();
+  project.eventSheets.push({ id: 'sheet_shared', name: 'Shared', section: 'game', phase: 'beforePhysics',
+    scope: 'game', enabled: true });
+  project.variables.total = 0;
+  for (const level of project.game.levels) if (level.id !== project.game.active && !level.data.variables) level.data.variables = {};
+  project.events.push({ id: 'ev_array', name: 'array', sheetId: 'sheet_shared', enabled: true, once: false,
+    condition: { type: 'always' }, actions: [{ type: 'setVariable', variable: 'total',
+      value: { expr: 'array("grid", 0, 0)' } }] });
+  project.arrays = { grid: { type: 'number', cells: [[1]] } };
+  assert.throws(() => validateProject(project), /the array "grid" has to exist on all of them/);
+
+  const project2 = game();
+  project2.eventSheets.push({ id: 'sheet_shared', name: 'Shared', section: 'game', phase: 'beforePhysics',
+    scope: 'game', enabled: true });
+  project2.events.push({ id: 'ev_dict', name: 'dict', sheetId: 'sheet_shared', enabled: true, once: false,
+    condition: { type: 'always' }, actions: [{ type: 'clearDictionary', dictionary: 'story' }] });
+  project2.dictionaries = { story: { entries: {} } };
+  assert.throws(() => validateProject(project2), /the dictionary "story" has to exist on all of them/);
+});
+
+test('a game-wide rule cannot change a name another level declares constant', () => {
+  const project = game();
+  project.variables.score = 0;
+  const other = project.game.levels.find(level => level.id !== project.game.active);
+  other.data.variables ||= {};
+  other.data.variables.score = 0;
+  other.data.constants = ['score'];
+  project.eventSheets.push({ id: 'sheet_shared', name: 'Shared', section: 'game', phase: 'beforePhysics',
+    scope: 'game', enabled: true });
+  project.events.push({ id: 'ev_score', name: 'score', sheetId: 'sheet_shared', enabled: true, once: false,
+    condition: { type: 'always' }, actions: [{ type: 'setVariable', variable: 'score', value: 1 }] });
+  assert.throws(() => validateProject(project), /score is a constant on one of the game's levels/);
+});

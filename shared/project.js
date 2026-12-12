@@ -1882,6 +1882,66 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
         assert(!named.length,
           `Event "${event.name || event.id}" runs on every level, so it cannot name ${named[0]?.id}; use an engine handle like $player`);
       }
+      // Arrays, dictionaries and constants are level data, like variables: a game-wide rule that
+      // names one this map has and the next does not reads `""`, throws, or quietly loses the
+      // constant's protection the moment the player takes an exit. The same rule as variables.
+      const onEveryLevel = pick => name => (project.game?.levels || []).every(level =>
+        level.id === project.game.active ? Object.hasOwn(pick(project) || {}, name)
+          : Object.hasOwn(pick(level.data) || {}, name));
+      const dictionaryOnEveryLevel = onEveryLevel(holder => holder.dictionaries);
+      const arrayOnEveryLevel = onEveryLevel(holder => holder.arrays);
+      const constantOnEveryLevel = name => (project.game?.levels || []).some(level => {
+        const list = level.id === project.game.active ? project.constants : level.data?.constants;
+        return (list || []).includes(name);
+      });
+      for (const command of [event.condition, ...(event.conditions || []), ...(event.actions || [])]) {
+        if (!command) continue;
+        if (command.dictionary) assert(dictionaryOnEveryLevel(command.dictionary),
+          `Event "${event.name || event.id}" runs on every level, so the dictionary "${command.dictionary}" has to exist on all of them`);
+        if (command.array) assert(arrayOnEveryLevel(command.array),
+          `Event "${event.name || event.id}" runs on every level, so the array "${command.array}" has to exist on all of them`);
+        if (['setVariable', 'addVariable', 'subtractVariable'].includes(command.type))
+          assert(!constantOnEveryLevel(command.variable),
+            `${command.variable} is a constant on one of the game's levels and cannot be changed by a rule that runs on every level`);
+      }
+      // The same reads written as expressions name their table with a literal first argument.
+      const named = (value, pattern) => typeof value === 'string'
+        ? [...value.matchAll(pattern)].map(match => match[1]) : [];
+      for (const command of [event.condition, ...(event.conditions || []), ...(event.actions || [])]) {
+        for (const value of Object.values(command || {})) {
+          if (!value || typeof value !== 'object' || typeof value.expr !== 'string') continue;
+          for (const name of named(value.expr, /\b(?:dictionary|dictionaryhaskey|dictionarykeycount|dictionarykeyat)\s*\(\s*"([^"]+)"/g))
+            assert(dictionaryOnEveryLevel(name),
+              `Event "${event.name || event.id}" runs on every level, so the dictionary "${name}" has to exist on all of them`);
+          for (const name of named(value.expr, /\b(?:array|arrayrows|arraycolumns)\s*\(\s*"([^"]+)"/g))
+            assert(arrayOnEveryLevel(name),
+              `Event "${event.name || event.id}" runs on every level, so the array "${name}" has to exist on all of them`);
+        }
+      }
+      // A function's declaration is the game's, but its body is a set of rules and those follow
+      // their sheet's scope. A game-wide rule calling a function implemented only in a level's
+      // sheet would run that call as a no-op on every other map, which is worse than saying so.
+      const bodyIsGameWide = fn => (project.events || []).some(rule => rule.functionId === fn.id &&
+        sheets.find(sheet => sheet.id === rule.sheetId)?.scope === 'game');
+      const checkFunction = name => {
+        const wanted = String(name || '').trim().toLowerCase();
+        if (!wanted) return;
+        const fn = (project.functions || []).find(item => item.name.toLowerCase() === wanted);
+        if (!fn) return; // the command's own check reports an unknown function
+        assert(bodyIsGameWide(fn),
+          `Event "${event.name || event.id}" runs on every level and calls ${fn.name}, which is written in a level's sheet`);
+      };
+      for (const action of event.actions || []) if (action?.type === 'callFunction') checkFunction(action.function);
+      // The same call from inside an expression: `Functions.Name(...)`, found by the call's own
+      // spelling rather than by evaluating anything.
+      const calls = value => typeof value === 'string'
+        ? [...value.matchAll(/\bFunctions\.([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)].map(match => match[1]) : [];
+      for (const command of [event.condition, ...(event.conditions || []), ...(event.actions || [])]) {
+        for (const value of Object.values(command || {})) {
+          if (!value || typeof value !== 'object') continue;
+          for (const name of calls(value.expr)) checkFunction(name);
+        }
+      }
     }
     if (event.conditions !== undefined) array(event.conditions, 'Additional conditions', 15);
     const targetId = id => {
