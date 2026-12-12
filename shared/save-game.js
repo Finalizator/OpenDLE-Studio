@@ -103,6 +103,9 @@ const omitted = new Set(['physics', 'scripts', 'saveSlots', 'saveStatus', 'pendi
   'entityClocks',
   // When each signal last arrived: a fact about this tick, read by a parked `waitForSignal`.
   'signalTimes',
+  // Which `triggerOnce` rules are currently latched: a save resumes with the conditions as they
+  // are when it loads, not with the history of when they changed.
+  'onceLatch',
   // A function call is a stack of scopes that exists while the call runs, and the phase's own
   // visitor and caller are functions the loader could not encode: all three are rebuilt.
   'functionStack', 'runNestedRule', 'callFunction']);

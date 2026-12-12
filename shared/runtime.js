@@ -2544,8 +2544,14 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
         // Index 0 is the first condition only when the rule has one.
         const first = event.condition ? 1 : 0;
         const conditions = event.conditions || [];
+        // Construct's "Trigger once while true" is a row like any other, but it is not a test of
+        // the world: it asks whether the *other* conditions have just become true, so it is
+        // answered after them, not among them.
+        const triggerOnce = event.condition?.type === 'triggerOnce'
+          || conditions.some(condition => condition?.type === 'triggerOnce');
         for (let index = 0; index < first + conditions.length; index++) {
           const condition = index < first ? event.condition : conditions[index - first];
+          if (condition.type === 'triggerOnce') continue;
           // Edge samplers must observe the frame even when another predicate decides the result.
           if (!or && !matches && !EDGE_CONDITIONS.has(condition.type)) continue;
           if (or) { picks.clear(); for (const [type, ids] of incoming) picks.set(type, ids); }
@@ -2562,7 +2568,18 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
             picks.set(type, ids);
           }
         }
-        if (!matches) return;
+        if (!matches) {
+          // The conditions have stopped being true, so the next frame they become true is a
+          // trigger again.
+          if (triggerOnce) state.onceLatch?.delete(keyOf());
+          return;
+        }
+        if (triggerOnce) {
+          state.onceLatch ||= new Set();
+          // Still true from the last frame: the rule has already had its turn.
+          if (state.onceLatch.has(keyOf())) return;
+          state.onceLatch.add(keyOf());
+        }
         if (event.once) state.fired.add(keyOf());
         // A rule that performs one of a decompiled script's own builtins uses the interpreter's
         // host function, so the level changes exactly as it did when the script ran as bytecode.

@@ -370,3 +370,40 @@ test('a wait for a signal only resumes on a signal; an unrelated one does not wa
   for (let frame = 0; frame < 30; frame++) stepRuntime(project, state, .02, new Set());
   assert.equal(state.variables.step, 1, 'and the one it names released it');
 });
+
+// ---- Trigger once while true -------------------------------------------------------------------
+
+test('trigger once runs the rule on the frame its other conditions become true, and not again', () => {
+  const project = fixture();
+  project.variables.count = 0;
+  project.variables.lit = 0;
+  rule(project, 'ev_once', { type: 'variableCompare', variable: 'count', operator: '>', value: 2 },
+    [{ type: 'addVariable', variable: 'lit', value: 1 }], { conditions: [{ type: 'triggerOnce' }] });
+  rule(project, 'ev_tick', { type: 'always' }, [{ type: 'addVariable', variable: 'count', value: 1 }]);
+  validateProject(project);
+  const state = createRuntime(project);
+  const trace = [];
+  for (let frame = 0; frame < 12; frame++) { stepRuntime(project, state, .02, new Set()); trace.push(state.variables.lit); }
+  assert.equal(trace.at(-1), 1, 'one firing while the condition held');
+  assert.equal(trace.indexOf(1), 3, 'and it fired on the frame the condition first held');
+});
+
+test('trigger once fires again when the conditions stop being true and start again', () => {
+  const project = fixture();
+  project.variables.open = 0;
+  project.variables.lit = 0;
+  rule(project, 'ev_once', { type: 'variableCompare', variable: 'open', operator: '>', value: 0 },
+    [{ type: 'addVariable', variable: 'lit', value: 1 }], { conditions: [{ type: 'triggerOnce' }] });
+  validateProject(project);
+  const state = createRuntime(project);
+  const frames = (count, open) => {
+    state.variables.open = open;
+    for (let frame = 0; frame < count; frame++) stepRuntime(project, state, .02, new Set());
+  };
+  frames(2, 1);
+  frames(3, 1);
+  assert.equal(state.variables.lit, 1, 'held true, fired once');
+  frames(1, 0);
+  frames(2, 1);
+  assert.equal(state.variables.lit, 2, 'closed and opened again, so it fired again');
+});

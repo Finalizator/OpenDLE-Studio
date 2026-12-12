@@ -403,6 +403,14 @@ marked rule of the sheet on screen — click one to jump to it, `×` to drop the
 editor state in `localStorage` keyed by rule id, so they survive a reload and are never written into
 a project.
 
+### Trigger once, anywhere in a rule
+
+The rule's **Once** option fires a rule one time for the whole level. `triggerOnce` is the manual's
+row instead: it belongs to a rule and asks about the *other* conditions, so the rule runs on the
+frame they become true, stays quiet while they hold, and runs again the next time they become true.
+It has no fields and can sit anywhere in the list — it is answered after the rest of them, because
+"became true" is a question about them.
+
 ### Loops and Else
 
 A rule whose **first condition** is a loop repeats itself — its other conditions, its actions and
@@ -994,6 +1002,7 @@ activate in the shot's original frame.
 | pick instances overlapping a point | `pickOverlappingPoint` | — | objectType, x, y |
 | visit instances in an order (per-instance rules) | `forEachOrder` | — | property, order (ascending/descending) |
 | compare how many instances are picked | `pickedCount` | — | objectType, operator, value |
+| run once on the frame the other conditions become true | `triggerOnce` | — | — |
 | this object is the active view | `cameraActive` | yes | — |
 | compare the view field of view | `cameraFovCompare` | — | operator, value |
 | compare variable | `variableCompare` | — | operator, value |

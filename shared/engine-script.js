@@ -228,6 +228,7 @@ export const ENGINE_CONDITIONS = [
   { type: 'playerStat', label: 'Player: compare stat', fields: [stat(), comparison(), numeric('value', 0, -1e6, 1e6)] },
   { type: 'entityHealth', label: 'Object: compare health', fields: [comparison(), numeric('value', 0, -1e6, 1e6)], target: true },
   { type: 'entityHasHealth', label: 'Object: has explicit health', fields: [], target: true },
+  { type: 'triggerOnce', label: 'System: trigger once while true (runs the frame the other conditions become true)', fields: [] },
   { type: 'timerReady', label: 'System: timer ready', fields: [timer()] },
   { type: 'timerExists', label: 'System: timer exists', fields: [timer()] },
   // Save files: what a rule can ask about the player's own save documents. The conditions read
