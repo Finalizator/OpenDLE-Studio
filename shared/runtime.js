@@ -934,6 +934,13 @@ export function ruleTree(project) {
   }
   // A sheet that some include row names runs there, not also in the normal order.
   const includedSheets = new Set(events.filter(event => event.includes).map(event => event.includes));
+  // Rules that belong to a function run only when a `callFunction` action calls it.
+  const functionRules = new Map();
+  for (const event of events) {
+    if (!event.functionId) continue;
+    const list = functionRules.get(event.functionId);
+    if (list) list.push(event); else functionRules.set(event.functionId, [event]);
+  }
   const timelineEvents = new Map();
   for (const event of cueEvents) {
     if (!timelineEvents.has(event.timesheetId)) timelineEvents.set(event.timesheetId, new Map());
@@ -941,7 +948,7 @@ export function ruleTree(project) {
   }
   const tree = { count: events.length, last: authored[authored.length - 1], authoredCount: authored.length,
     project, signature, timesheets, sheets, sheetCount: sheets.length, sheetState, children, phases, timelineEvents,
-    includedSheets };
+    includedSheets, functionRules, functions: new Map((project.functions || []).map(fn => [fn.id, fn])) };
   ruleTreeCache.set(authored, tree);
   return tree;
 }
@@ -1603,6 +1610,45 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
   }
   function runRules(phase, signalDispatch = false, trigger = null) {
     const tree = ruleTree(project);
+    // A `callFunction` action runs another rule mid-way, and only this scope knows how to visit
+    // one: the runner is built per rule and has no way back into the sheet. The hook is restored
+    // after the phase so a nested call cannot leave the outer pass pointing at its own frame.
+    const outerNested = { runNestedRule: state.runNestedRule, callFunction: state.callFunction };
+    state.runNestedRule = (ruleEvent, selection) => visit(ruleEvent, undefined, selection, null);
+    /**
+     * A function call: a block of rules run on demand, with the arguments in scope and whatever
+     * `setReturnValue` wrote handed back to the caller.
+     *
+     * The runner cannot do this itself — it is built per rule and cannot visit another one — so the
+     * phase lends it this, the same way it lends `runNestedRule`.
+     */
+    state.callFunction = (action, event, selection) => {
+      const wanted = String(action.function || '').trim().toLowerCase();
+      const fn = [...tree.functions.values()].find(item => item.name.toLowerCase() === wanted);
+      if (!fn) throw new Error(`Event "${event.name || event.id}" calls an unknown function: ${action.function}`);
+      const scope = { functionId: fn.id, variables: {}, returned: undefined };
+      (fn.parameters || []).forEach((parameter, index) => {
+        const supplied = action[`arg${index + 1}`];
+        scope.variables[parameter.name] = supplied === undefined
+          ? (parameter.initial ?? (parameter.type === 'text' ? '' : 0)) : supplied;
+      });
+      // A function may call another, so the scopes stack and `parameter()` reads the innermost.
+      const stack = state.functionStack ||= [];
+      stack.push(scope);
+      try {
+        for (const ruleEvent of tree.functionRules.get(fn.id) || []) {
+          if (ruleEvent.timesheetId) continue;
+          visit(ruleEvent, undefined, selection, null);
+          if (phase !== 'interface' && state.gameScreen !== 'playing') break;
+        }
+      } finally { stack.pop(); }
+      if (action.storeIn) {
+        if (!Object.hasOwn(state.variables, action.storeIn))
+          throw new Error(`Event "${event.name || event.id}": ${fn.name} stores its result in ${action.storeIn}, which is not a variable`);
+        const fallback = typeof state.variables[action.storeIn] === 'string' ? '' : 0;
+        state.variables[action.storeIn] = scope.returned ?? fallback;
+      }
+    };
     const byActor = trigger && actorFrameRoots?.get(phase);
     const roots = trigger?.projectile ? tree.phases.get(phase)?.filter(source =>
       !source.projectileActor || source.projectileActor.toLowerCase() === trigger.entity.actorName?.toLowerCase()) : trigger ? [...(byActor?.get('') || []),
@@ -1747,6 +1793,7 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
     for (const source of roots) {
       if (source.timesheetId) continue;
       if (source.sheetId && tree.includedSheets.has(source.sheetId)) continue;
+      if (source.functionId) continue;
       if (hasSignalCondition(source) !== signalDispatch) continue;
       const actorFrameRule = [source.condition, ...(source.conditions || [])]
         .some(condition => condition?.type === 'actorAIFrame');
@@ -1779,6 +1826,8 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
       } else previousRoot = visit(source, undefined, undefined, previousRoot);
       if (phase !== 'interface' && state.gameScreen !== 'playing') break;
     }
+    state.runNestedRule = outerNested.runNestedRule;
+    state.callFunction = outerNested.callFunction;
     if (!signalDispatch && phase === 'afterPhysics' && state.gameScreen === 'playing') {
       for (const [id, events] of tree.timelineEvents) {
         const due = state.timesheets?.get(id)?.due;
@@ -2473,6 +2522,18 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
           const action = PICK_ACTIONS.has(sourceAction.type) ? sourceAction : resolveCommand(sourceAction);
           switch (action.type) {
             case 'emitSignal': emitSignal(state, resolveEntityId(event, action.entityId), action.signal, action.value); break;
+            case 'callFunction': {
+              if (!state.callFunction)
+                throw new Error(`Event "${event.name || event.id}": a function can only be called from a rule that is running`);
+              state.callFunction(action, event, picks);
+              break;
+            }
+            case 'setReturnValue': {
+              const scope = (state.functionStack || []).at(-1);
+              if (!scope) throw new Error(`Event "${event.name || event.id}": setReturnValue runs outside a function`);
+              scope.returned = action.value;
+              break;
+            }
             case 'setTimeScale':
               state.timeScale = Math.max(0, Math.min(10, Number(action.value) || 0));
               break;

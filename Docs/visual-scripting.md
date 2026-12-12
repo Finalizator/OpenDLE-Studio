@@ -341,6 +341,21 @@ actions:   saveGame(slot 1)        // overwrite asks for confirmation first
 
 ---
 
+### Functions
+
+**+ Function** in the sheet toolbar declares a reusable block: a name, up to eight parameters
+(name, type, initial value) and a return type of none, number, text or any. Rules that belong to
+the function are written in its block and run **only when a `callFunction` action calls it**:
+`callFunction` names the function, passes up to four arguments positionally, and may store the
+result in a variable (`storeIn`).
+
+Inside the block, `parameter("name")` reads an argument — a parameter the caller leaves out takes
+its initial value — and `setReturnValue` sets what the caller receives. A function may call
+another: the parameter scopes stack, so the innermost `parameter()` wins and the outer call keeps
+its own values. Both are validated against the declaration, so an unknown function, a parameter
+that does not exist or a `storeIn` variable that does not exist are refused while the rule is
+being written.
+
 ### Including another sheet
 
 **Include sheet** in the sheet toolbar adds an *include row*: this sheet runs the named sheet's
@@ -1122,6 +1137,8 @@ keep their existing global-variable output.
 | subtractVariable | `subtractVariable` | — | — |
 | stop the loop | `stopLoop` | — | name |
 | set the time scale (1 normal, 0 freezes) | `setTimeScale` | — | value |
+| call a function | `callFunction` | — | function, storeIn, arg1-arg4 |
+| set the return value (inside a function) | `setReturnValue` | — | value |
 | teleport | `teleport` | — | — |
 | removeEntity | `removeEntity` | yes | — |
 | setEntityPosition | `setEntityPosition` | yes | — |

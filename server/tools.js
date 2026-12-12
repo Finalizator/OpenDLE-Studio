@@ -212,6 +212,8 @@ export const toolDefinitions = [
     shape: { name: z.string().min(1).max(100).optional(), sheetId: z.string().optional(), groupId: z.string().optional(), parentId: z.string().optional(),
       comment: z.string().max(2000).optional(), conditionMode: z.enum(['and', 'or']).optional(), forEachType: z.enum(INSTANCE_PICKABLE_TYPES).optional(),
       ownerId: z.string().optional(), condition: z.record(z.unknown()), conditions: z.array(z.record(z.unknown())).max(15).optional(),
+      // A rule that belongs to a function: it runs only when a callFunction action calls it.
+      functionId: z.string().max(80).optional(),
       actions: z.array(z.record(z.unknown())).max(32), once: z.boolean().default(false) } },
   { name: 'events_update_rule', description: 'Edit existing visual rules, including Engine defaults. All references/commands are validated. Use project_replace to remove optional metadata such as an owner or sheet association.',
     shape: { id: z.string(), name: z.string().min(1).max(100).optional(), enabled: z.boolean().optional(), once: z.boolean().optional(),
@@ -223,6 +225,8 @@ export const toolDefinitions = [
   { name: 'addons_list', description: 'List the addons installed in this project and the event actions and conditions each one adds. '
     + 'An addon command is used in events_add_rule exactly like an engine command, with its declared fields. '
     + 'A switched-off addon keeps its commands in the catalogue of the project but its actions do nothing at runtime.', shape: {} },
+  { name: 'functions_set', description: 'Replace the project\'s function declarations: [{id?,name,description?,returnType:none|number|text|any,parameters:[{name,type:number|text|any,initial?}]}]. A function is a block of rules tagged with its id (rules carrying functionId); it runs only when a callFunction action calls it by name. Read the project first, then send the complete list. Rules inside a function read their arguments with parameter("name") and set a result with setReturnValue.',
+    shape: { functions: z.array(z.record(z.unknown())).max(100) } },
   // Patterns are the authoring counterpart of the paged readers: one call with the numbers that
   // vary, instead of a model writing several hundred tokens of rule JSON for a shape the engine
   // already knows. Read the list first; anything not covered is still authored with events_add_rule.
@@ -750,6 +754,16 @@ export function applyTool(project, name, args, context = {}) {
       Object.assign(next.environment, input);
       if (Object.hasOwn(input, 'skyAsset')) delete next.environment.skybox;
       break;
+    case 'functions_set': {
+      next.functions = (input.functions || []).map(fn => ({
+        id: fn.id || newId('function'), name: fn.name, ...(fn.description ? { description: fn.description } : {}),
+        returnType: fn.returnType || 'none',
+        parameters: (fn.parameters || []).map(parameter => ({ name: parameter.name, type: parameter.type || 'any',
+          ...(parameter.initial === undefined ? {} : { initial: parameter.initial }) })),
+      }));
+      report = { functions: next.functions.map(fn => `${fn.name}/${(fn.parameters || []).length} parameter(s)`) };
+      break;
+    }
     case 'events_pattern_apply': {
       const created = applyScriptPattern(next, input.pattern, input.params || {});
       report = { pattern: input.pattern, created: created.map(event => event.id), rules: created.map(event => event.name) };

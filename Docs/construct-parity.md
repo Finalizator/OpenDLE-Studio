@@ -74,7 +74,7 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | Comment colours | done — a colour field on each rule |
 | BBCode in comments and group descriptions | done — `[b]`/`[i]`/`[u]`/`[s]`/`[code]`/`[h1]`-`[h4]`/`[small]`/`[mark]`/`[sub]`/`[sup]`/`[item]`, rendered as DOM so a pasted tag stays text |
 | Event sheet **includes** | done — an include row runs another sheet's rules at its own position; cycles are refused, a diamond runs the shared sheet twice |
-| **Functions** (parameters, return values, `Set return value`, Copy picked) | not done |
+| **Functions** (parameters, return values, `Set return value`) | done — `project.functions`, a call action, `parameter("name")` and `setReturnValue`; calls pass up to four arguments positionally and store the result in a named variable, which is this engine's shape rather than Construct's dotted expression call. **Copy picked** and **Asynchronous** are not implemented |
 | Breakpoints / debugger | n/a — no debugger in this editor |
 | Multiple sheet views, bookmarks list | not done |
 
@@ -84,7 +84,7 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
    they finish the picking model.
 2. `Ctrl`+drag duplication, then **event sheet includes** — includes change the project structure
    and the tool catalogue, so the sheet has to be able to talk about another sheet first.
-3. **Functions** (parameters, return values, `Set return value`, Copy picked), the largest
-   remaining feature.
+3. Function **Copy picked** and **Asynchronous**, and calling a returning function from inside an
+   expression (Construct's `Functions.MyFunction(...)`), which needs a dotted call syntax.
 4. Group and comment colours, then BBCode in comments.
 5. `Wait` and a time scale, if the scheduler and the clock are wanted for anything else.

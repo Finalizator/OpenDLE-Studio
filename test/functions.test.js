@@ -1,0 +1,128 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createProject, validateProject } from '../shared/project.js';
+import { installEngineScripts } from '../shared/engine-script.js';
+import { createRuntime, stepRuntime } from '../shared/runtime.js';
+
+/**
+ * Functions are the manual's "On function" blocks: a set of rules that runs only when a
+ * `callFunction` action calls it, with the arguments readable through `parameter("name")` and
+ * whatever `setReturnValue` wrote handed back to a variable the caller names.
+ */
+function fixture() {
+  const project = installEngineScripts(createProject(), { includeHUD: false });
+  project.events = [];
+  project.variables.side = 0;
+  project.variables.result = 0;
+  return project;
+}
+const body = (project, actions) => project.events.push({
+  id: 'ev_body', name: 'body', functionId: project.functions[0].id, enabled: true, once: false,
+  condition: { type: 'always' }, conditions: [], actions,
+});
+const caller = (project, action) => project.events.push({
+  id: 'ev_call', name: 'call', sheetId: project.eventSheets[0].id, enabled: true, once: false,
+  condition: { type: 'always' }, conditions: [], actions: [action],
+});
+const run = project => {
+  validateProject(project);
+  const state = createRuntime(project);
+  stepRuntime(project, state, 1 / 60, new Set());
+  return state;
+};
+
+test('a function runs with its arguments in scope and returns a value', () => {
+  const project = fixture();
+  project.functions = [{ id: 'fn_score', name: 'Score by', returnType: 'number',
+    parameters: [{ name: 'amount', type: 'number', initial: 1 }] }];
+  body(project, [{ type: 'addVariable', variable: 'side', value: { expr: 'parameter("amount")' } },
+    { type: 'setReturnValue', value: { expr: 'parameter("amount") * 2' } }]);
+  caller(project, { type: 'callFunction', function: 'Score by', storeIn: 'result', arg1: { expr: '5' } });
+  const state = run(project);
+  assert.equal(state.variables.side, 5, 'the body ran with the argument');
+  assert.equal(state.variables.result, 10, 'and its result landed in the caller\'s variable');
+});
+
+test('a function is not run until it is called', () => {
+  const project = fixture();
+  project.functions = [{ id: 'fn_idle', name: 'Idle', returnType: 'none', parameters: [] }];
+  body(project, [{ type: 'addVariable', variable: 'side', value: 1 }]);
+  // No caller: the body must not run in the ordinary order, even though its sheet is enabled.
+  const state = run(project);
+  assert.equal(state.variables.side, 0);
+});
+
+test('a parameter the caller leaves out takes its initial value', () => {
+  const project = fixture();
+  project.functions = [{ id: 'fn_default', name: 'With default', returnType: 'number',
+    parameters: [{ name: 'amount', type: 'number', initial: 7 }, { name: 'label', type: 'text', initial: 'hi' }] }];
+  body(project, [{ type: 'setReturnValue', value: { expr: 'parameter("amount")' } },
+    { type: 'setVariable', variable: 'side', value: { expr: 'len(parameter("label"))' } }]);
+  caller(project, { type: 'callFunction', function: 'With default', storeIn: 'result' });
+  const state = run(project);
+  assert.equal(state.variables.result, 7);
+  assert.equal(state.variables.side, 2, 'text defaults travel too');
+});
+
+test('a function may call another, and each keeps its own parameters', () => {
+  const project = fixture();
+  project.functions = [
+    { id: 'fn_outer', name: 'Outer', returnType: 'number', parameters: [{ name: 'amount', type: 'number', initial: 2 }] },
+    { id: 'fn_inner', name: 'Inner', returnType: 'number', parameters: [{ name: 'amount', type: 'number', initial: 1 }] },
+  ];
+  project.events.push({ id: 'ev_inner_body', name: 'inner body', functionId: 'fn_inner', enabled: true, once: false,
+    condition: { type: 'always' }, conditions: [],
+    actions: [{ type: 'setReturnValue', value: { expr: 'parameter("amount") * 10' } }] });
+  project.events.push({ id: 'ev_outer_body', name: 'outer body', functionId: 'fn_outer', enabled: true, once: false,
+    condition: { type: 'always' }, conditions: [],
+    actions: [{ type: 'callFunction', function: 'Inner', storeIn: 'result', arg1: { expr: '3' } },
+      { type: 'setVariable', variable: 'side', value: { expr: 'parameter("amount")' } },
+      { type: 'setReturnValue', value: { expr: 'global("result")' } }] });
+  caller(project, { type: 'callFunction', function: 'Outer', storeIn: 'result', arg1: { expr: '4' } });
+  const state = run(project);
+  assert.equal(state.variables.side, 4, 'the outer parameter survived the inner call');
+  assert.equal(state.variables.result, 30, 'and the inner result came back');
+});
+
+test('a call to a function that does not exist is refused while the rule is written', () => {
+  const project = fixture();
+  project.functions = [{ id: 'fn_known', name: 'Known', returnType: 'none', parameters: [] }];
+  caller(project, { type: 'callFunction', function: 'Unknown', storeIn: '' });
+  assert.throws(() => validateProject(project), /unknown function/i);
+  project.events.at(-1).actions[0].function = 'Known';
+  project.events.at(-1).actions[0].storeIn = 'missing';
+  assert.throws(() => validateProject(project), /existing variable/i);
+});
+
+test('a function declaration is checked: names, types and parameters', () => {
+  const project = fixture();
+  project.functions = [{ id: 'fn_bad', name: '1nope', returnType: 'none', parameters: [] }];
+  assert.throws(() => validateProject(project), /Function names start/);
+  project.functions[0].name = 'Fine';
+  project.functions[0].returnType = 'bananas';
+  assert.throws(() => validateProject(project), /return type/i);
+  project.functions[0].returnType = 'number';
+  project.functions[0].parameters = [{ name: 'a', type: 'number' }, { name: 'a', type: 'text' }];
+  assert.throws(() => validateProject(project), /Duplicate parameter/);
+});
+
+test('a rule inside a function is validated against that function\'s parameters', () => {
+  const project = fixture();
+  project.functions = [{ id: 'fn_one', name: 'One', returnType: 'number', parameters: [{ name: 'amount', type: 'number', initial: 0 }] }];
+  body(project, [{ type: 'setReturnValue', value: { expr: 'parameter("amount")' } }]);
+  validateProject(project);
+  project.events[0].actions[0].value = { expr: 'parameter("missing")' };
+  assert.throws(() => validateProject(project), /has no parameter/);
+});
+
+test('the tool can declare a function, and a rule can belong to it', async () => {
+  const { applyTool } = await import('../server/tools.js');
+  const project = createProject();
+  const declared = applyTool(project, 'functions_set', { functions: [{ name: 'Award', returnType: 'number',
+    parameters: [{ name: 'amount', type: 'number', initial: 3 }] }] });
+  assert.equal(declared.changed, true);
+  assert.deepEqual(declared.report.functions, ['Award/1 parameter(s)']);
+  const withBody = applyTool(declared.project, 'events_add_rule', { name: 'body', functionId: declared.project.functions[0].id,
+    condition: { type: 'always' }, actions: [{ type: 'setReturnValue', value: 1 }] });
+  assert.equal(withBody.project.events.at(-1).functionId, declared.project.functions[0].id);
+});

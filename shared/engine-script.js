@@ -662,6 +662,14 @@ export const ENGINE_ACTIONS = [
     fields: [numeric('row', 0, 0, 255), numeric('column', 0, 0, 255), { name: 'value', value: 0, kind: 'value', expression: true }] },
   { type: 'addToArrayCell', label: 'Array: add to a cell (numeric arrays)', array: true,
     fields: [numeric('row', 0, 0, 255), numeric('column', 0, 0, 255), { name: 'value', value: 1, kind: 'value', expression: true }] },
+  // Functions. A rule carrying a function id is the body; these two are the call and its result.
+  { type: 'callFunction', label: 'Functions: call a function', fields: [
+    { name: 'function', kind: 'text', value: 'My function' },
+    { name: 'storeIn', kind: 'text', value: '', allowEmpty: true },
+    { name: 'arg1', kind: 'value', value: 0, optional: true }, { name: 'arg2', kind: 'value', value: 0, optional: true },
+    { name: 'arg3', kind: 'value', value: 0, optional: true }, { name: 'arg4', kind: 'value', value: 0, optional: true }] },
+  { type: 'setReturnValue', label: 'Functions: set the return value', fields: [
+    { name: 'value', kind: 'value', value: 0 }] },
   { type: 'setTimeScale', label: 'System: set the time scale (1 is normal, 0 freezes)', fields: [
     { name: 'value', kind: 'value', value: 1 }] },
   { type: 'stopLoop', label: 'System: stop the loop', fields: [ { name: 'name', kind: 'text', value: '', allowEmpty: true } ] },

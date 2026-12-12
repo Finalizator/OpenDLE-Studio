@@ -17,7 +17,7 @@
 
 /** Domains, by tool-name prefix. `null` means the tool belongs to no domain and is always core. */
 const DOMAINS = [
-  ['events', /^(events_|event_sheet_|event_group_)/],
+  ['events', /^(events_|event_sheet_|event_group_|functions_)/],
   ['map', /^(map_|sector_update|entity_set_|geometry_cut|paths_set|ramp_|project_set_title$)/],
   ['world', /^(environment_|camera_update|shaders_set|postfx_set)/],
   ['hud', /^hud_/],

@@ -1741,6 +1741,28 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
     if (group.color !== undefined) assert(colorPattern.test(group.color), 'Group colour must be #rrggbb');
     if (group.textColor !== undefined) assert(colorPattern.test(group.textColor), 'Group text colour must be #rrggbb');
   }
+  const functions = project.functions || [];
+  array(functions, 'Functions', 100);
+  const functionNames = new Set();
+  for (const fn of functions) {
+    unique(fn, 'Function');
+    text(fn.name, 'Function name', 80);
+    assert(/^[a-zA-Z_][a-zA-Z0-9_ ]{0,79}$/.test(fn.name), 'Function names start with a letter or underscore');
+    assert(!functionNames.has(fn.name.toLowerCase()), `Duplicate function name: ${fn.name}`);
+    functionNames.add(fn.name.toLowerCase());
+    assert(['none', 'number', 'text', 'any'].includes(fn.returnType || 'none'), 'Unknown function return type');
+    if (fn.description !== undefined) text(fn.description, 'Function description', 500);
+    array(fn.parameters || [], 'Function parameters', 8);
+    const names = new Set();
+    for (const parameter of fn.parameters || []) {
+      text(parameter.name, 'Parameter name', 40);
+      assert(/^[a-zA-Z_][a-zA-Z0-9_]{0,39}$/.test(parameter.name), 'Parameter names start with a letter or underscore');
+      assert(!names.has(parameter.name), `Duplicate parameter name: ${parameter.name}`);
+      names.add(parameter.name);
+      assert(['number', 'text', 'any'].includes(parameter.type || 'any'), 'Unknown parameter type');
+      if (parameter.initial !== undefined) scalar(parameter.initial);
+    }
+  }
   array(project.events, 'Events', LIMITS.events);
   validateEventStructure(project, assert);
   const entityIds = new Set(entities.map(entity => entity.id));
@@ -2176,6 +2198,15 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
       assert(ACTIONS.includes(action.type) || addonDeclared.has(action.type), 'Unknown action');
       validateCommand(action);
       if (action.type === 'showMessage') isExpression(action.message) ? expression(action.message) : text(action.message, 'Message', 500);
+      // A function call names a declaration that has to exist, and may store its result in a
+      // variable that does too — a typo is worth catching while the rule is still being written.
+      if (action.type === 'callFunction') {
+        const wanted = String(action.function || '').trim().toLowerCase();
+        const fn = (project.functions || []).find(item => item.name.toLowerCase() === wanted);
+        assert(fn, `Action calls an unknown function: ${action.function}`);
+        if (action.storeIn) assert(variableExists(action.storeIn), 'A function result must be stored in an existing variable');
+      }
+      if (action.type === 'setReturnValue') assert(!isExpression(action.value) || true, '');
       if (['setVariable', 'addVariable', 'subtractVariable'].includes(action.type)) {
         assert(variableExists(action.variable),
           gameWide ? `Event "${event.name || event.id}" runs on every level, so the variable "${action.variable}" has to exist on all of them`
@@ -2399,6 +2430,9 @@ export function createProject() {
     // A timeline exists from the start so the Timesheet editor has somewhere to put its first
     // cue; nothing runs it until an event says so.
     timesheets: [],
+    // Reusable rule blocks: a rule carrying `functionId` belongs to one of these and runs only
+    // when a `callFunction` action calls it.
+    functions: [],
     variables: { score: 0 },
     events: [
       { id: 'welcome', enabled: true, once: true, condition: { type: 'onStart' },

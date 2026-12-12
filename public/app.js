@@ -4373,6 +4373,8 @@ function eventsSignature() {
   // second. Everything else is small enough to compare directly.
   return [scriptScope, project.playerControl, JSON.stringify(project.events),
     JSON.stringify(project.eventSheets || []), JSON.stringify(project.eventGroups || []),
+    // The function strip is part of the sheet, so a declaration change has to redraw it.
+    JSON.stringify(project.functions || []),
     Object.keys(project.variables).length, assetListSignature(),
     JSON.stringify(project.map.entities.map(entity => [entity.id, entity.name, entity.type])),
     project.map.walls.length, (project.map.sectors || []).length,
@@ -4512,6 +4514,7 @@ function renderEvents() {
     scriptScope === '$scene' ? event.ownerId === undefined && !event.forEachType && !event.sheetId : event.ownerId === scriptScope);
   const count = project.events.filter(matchesScope).length;
   $('script-count').textContent = `${count} events`;
+  renderFunctions();
   if (!count) appendEmptySheetHint(parent, owner, currentSheet);
   project.events.forEach((event, index) => {
     if (!matchesScope(event)) return;
@@ -4533,6 +4536,11 @@ function renderEvents() {
       return;
     }
     const card = make('div', undefined, 'event-card');
+    if (event.functionId) {
+      const fn = project.functions?.find(item => item.id === event.functionId);
+      card.classList.add('event-function-rule');
+      card.title = `Runs only when ${fn?.name || 'its function'} is called`;
+    }
     card.dataset.eventId = event.id;
     // Dragging a rule moves it (with its sub-events) in execution order.
     card.dataset.dragRow = 'event'; card.dataset.dragId = event.id; card.dataset.dragKind = 'event';
@@ -4710,6 +4718,94 @@ function renderEvents() {
   // Bookmarks and the selection are editor state, applied once the rows they belong to exist.
   eventSheetKeys?.decorateBookmarks();
 }
+/**
+ * The manual's "Add function": a named block of rules that runs only when a `callFunction` action
+ * calls it, with parameters the body reads through `parameter("name")`.
+ */
+function openFunctionDialog(existing = null) {
+  const dialog = make('dialog'); dialog.className = 'command-dialog';
+  dialog.setAttribute('aria-label', existing ? 'Edit function' : 'Add function');
+  dialog.append(make('h2', existing ? 'Edit function' : 'Add function'));
+  let name = existing?.name || 'My function';
+  let returnType = existing?.returnType || 'none';
+  let parameters = (existing?.parameters || [{ name: 'amount', type: 'number', initial: 0 }]).map(parameter => ({ ...parameter }));
+  const error = make('p', '', 'error'); error.setAttribute('role', 'alert');
+  field(dialog, 'Name', input(name, 'text', value => { name = value; }));
+  field(dialog, 'Description', input(existing?.description || '', 'text', value => { existing ? existing.description = value : null; }));
+  field(dialog, 'Returns', select([['none', 'Nothing'], ['number', 'Number'], ['text', 'Text'], ['any', 'Any value']], returnType,
+    value => { returnType = value; }));
+  const rows = make('div', undefined, 'function-parameters');
+  const renderRows = () => {
+    rows.replaceChildren();
+    parameters.forEach((parameter, index) => {
+      const row = make('div', undefined, 'function-parameter');
+      row.append(input(parameter.name, 'text', value => { parameter.name = value; }),
+        select([['number', 'Number'], ['text', 'Text'], ['any', 'Any']], parameter.type || 'any',
+          value => { parameter.type = value; }),
+        input(String(parameter.initial ?? ''), 'text', value => { parameter.initial = parameter.type === 'number' ? Number(value) || 0 : value; }),
+        button('Remove', () => { parameters.splice(index, 1); renderRows(); }));
+      rows.append(row);
+    });
+    rows.append(button('+ Parameter', () => {
+      if (parameters.length >= 8) { error.textContent = 'A function takes at most eight parameters'; return; }
+      parameters.push({ name: `param${parameters.length + 1}`, type: 'number', initial: 0 });
+      renderRows();
+    }));
+  };
+  renderRows();
+  dialog.append(make('p', 'Parameters: name, type, initial value.', 'muted'), rows, error);
+  const actions = [button('Save', () => {
+    try {
+      edit(next => {
+        next.functions ||= [];
+        const copy = { id: existing?.id || newId('function'), name, returnType,
+          parameters: parameters.map(parameter => ({ ...parameter })),
+          ...(existing?.description ? { description: existing.description } : {}) };
+        if (existing) next.functions[next.functions.findIndex(item => item.id === existing.id)] = copy;
+        else next.functions.push(copy);
+      }, existing ? 'Function updated' : 'Function added');
+      dialog.close();
+    } catch (failure) { error.textContent = failure.message; }
+  }), button('Cancel', () => dialog.close())];
+  if (existing) actions.push(button('Delete function and its rules', () => {
+    try {
+      edit(next => {
+        next.functions = next.functions.filter(item => item.id !== existing.id);
+        next.events = next.events.filter(event => event.functionId !== existing.id);
+      }, 'Function deleted');
+      dialog.close();
+    } catch (failure) { error.textContent = failure.message; }
+  }, 'danger'));
+  dialog.append(...actions);
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog); dialog.showModal();
+}
+
+/** The strip above the sheet: one row per declared function, with a way into its rules. */
+function renderFunctions() {
+  const list = $('function-list'); if (!list) return;
+  list.replaceChildren();
+  for (const fn of project.functions || []) {
+    const row = make('div', undefined, 'script-function');
+    const parameters = (fn.parameters || []).map(parameter => `${parameter.name}: ${parameter.type}`).join(', ');
+    row.append(make('span', '↦  Function', 'event-include-label'),
+      make('span', `${fn.name}(${parameters})${fn.returnType && fn.returnType !== 'none' ? ` → ${fn.returnType}` : ''}`, 'event-include-name'),
+      button('+ Rule', () => addFunctionRule(fn)), button('Edit', () => openFunctionDialog(fn)));
+    list.append(row);
+  }
+}
+
+/** A rule inside a function block: ordinary rule storage, tagged with the function it belongs to. */
+function addFunctionRule(fn) {
+  const template = { id: newId('event'), name: `${fn.name} body`, functionId: fn.id, enabled: true, once: false };
+  if (scriptScope.startsWith('$sheet:')) template.sheetId = scriptScope.slice(7);
+  openCommandDialog({
+    kind: 'condition', labels: conditionLabelsFor(), defaults: type => defaultCondition(type, scriptContext(template)),
+    ...commandLists(scriptContext(template)), clips: () => [],
+    submit: condition => edit(next => { next.events.push({ ...template, condition, conditions: [], actions: [] }); }, 'Function rule added'),
+  });
+}
+
 /** The manual's "Include event sheet": run another sheet's rules at this point in this one. */
 function openIncludeSheet() {
   const current = scriptScope.startsWith('$sheet:') ? scriptScope.slice(7) : project.eventSheets?.[0]?.id;
@@ -10077,6 +10173,7 @@ const eventSheetKeys = installEventSheetKeys({
   panel: $('events-panel'), edit, render: renderEvents, addElseEvent, invertConditionAt,
 });
 $('add-include').addEventListener('click', guard(() => openIncludeSheet()));
+$('add-function').addEventListener('click', guard(() => openFunctionDialog()));
 $('add-group').addEventListener('click', guard(() => {
   const group = { id: newId('group'), name: 'New group', enabled: true };
   if (scriptScope.startsWith('$sheet:')) group.sheetId = scriptScope.slice(7);

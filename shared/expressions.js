@@ -13,7 +13,7 @@ const forbidden = new Set(['__proto__', 'prototype', 'constructor',
 /** The actor values `acsactor(tid, "…")` can read: the ones the ACS opcodes read. */
 export const ACTOR_VALUE_KINDS = ['x', 'y', 'z', 'floorZ', 'ceilingZ', 'angle', 'pitch', 'light'];
 
-export const EXPRESSION_HELP = 'Use = before an expression in event fields. References: global("score"), local("speed"), object("id","name"), property("$self","x"), property("enemy","health"), count("enemy"), player("health"), acsvar("map", 2), acsarray("script", 1, 0), array("grid", 2, 1), arrayrows("grid"), arraycolumns("grid"), acsflat("map", 3), acsactor(3, "z"), acsactorproperty(3, 0), acssectorz(7, 0, 0, "floor"), time, dt, pi, timescale, wallclocktime, wallclockdt, tickcount, fps. Math: abs, min, max, clamp, lerp, floor, ceil, round, sqrt, pow, sin, cos, tan, atan2, distance, random, LoopIndex, LoopIndex(name). Angles in degrees: angle, anglediff, anglelerp, anglerotate. Curves: unlerp, qarp, cosp, cubic. Bits and rounding: getbit, setbit, togglebit, roundtodp, ln, log10, distance3d, choose, chooseindex. Text: str, number, concat, upper, lower, trim, len, left, right, mid, replace, contains, find, findci, findcase, tokencount, tokenat, zeropad, stringsub, urlencode, urldecode, float, int, regexmatchcount, regexmatchat, regexsearch, regexreplace, newline. Operators: + - * / % ^ & == != < <= > >= && || ! and condition ? yes : no. Trigonometry uses radians; text indexes start at zero.';
+export const EXPRESSION_HELP = 'Use = before an expression in event fields. References: global("score"), local("speed"), object("id","name"), property("$self","x"), property("enemy","health"), count("enemy"), player("health"), parameter("amount"), acsvar("map", 2), acsarray("script", 1, 0), array("grid", 2, 1), arrayrows("grid"), arraycolumns("grid"), acsflat("map", 3), acsactor(3, "z"), acsactorproperty(3, 0), acssectorz(7, 0, 0, "floor"), time, dt, pi, timescale, wallclocktime, wallclockdt, tickcount, fps. Math: abs, min, max, clamp, lerp, floor, ceil, round, sqrt, pow, sin, cos, tan, atan2, distance, random, LoopIndex, LoopIndex(name). Angles in degrees: angle, anglediff, anglelerp, anglerotate. Curves: unlerp, qarp, cosp, cubic. Bits and rounding: getbit, setbit, togglebit, roundtodp, ln, log10, distance3d, choose, chooseindex. Text: str, number, concat, upper, lower, trim, len, left, right, mid, replace, contains, find, findci, findcase, tokencount, tokenat, zeropad, stringsub, urlencode, urldecode, float, int, regexmatchcount, regexmatchat, regexsearch, regexreplace, newline. Operators: + - * / % ^ & == != < <= > >= && || ! and condition ? yes : no. Trigonometry uses radians; text indexes start at zero.';
 /** Does `text` match a regular expression? Shared with the "text matches a regular expression"
  *  condition, so a rule and an expression compile their patterns the same way. */
 export function matchesRegex(text, pattern, flags = '') {
@@ -246,7 +246,7 @@ const textFunctions = {
   }],
 };
 // `acsvar("map", 2)` reads a compiled script's variable: the level's own store, not a copy.
-const references = { global: 1, local: 1, object: 2, property: 2, player: 1, setting: 1, count: 1, acsvar: 2, acsflat: 2, acsarray: 3,
+const references = { global: 1, local: 1, object: 2, property: 2, player: 1, setting: 1, count: 1, parameter: 1, acsvar: 2, acsflat: 2, acsarray: 3,
   // A project array: named like a variable, indexed by row and column. `arrayrows`/`arraycolumns`
   // give its size, so a loop over a grid can ask instead of hard-coding the numbers.
   array: 3, arrayrows: 1, arraycolumns: 1 };
@@ -296,6 +296,23 @@ export function expressionContext(project, event, state, dt = 0, { selection } =
     }
     throw new Error(`Expression references unknown object/context: ${id}`);
   }
+  /**
+   * A function parameter: read from the innermost call while one is running, and checked against
+   * the function the rule belongs to while the rule is being validated.
+   */
+  function parameter(name) {
+    const scope = state?.functionStack?.at(-1);
+    if (scope) {
+      if (!Object.hasOwn(scope.variables, name))
+        throw new Error(`Unknown function parameter: ${name}`);
+      return scope.variables[name];
+    }
+    const fn = event?.functionId ? (project.functions || []).find(item => item.id === event.functionId) : null;
+    if (!fn) return 0;
+    const declared = (fn.parameters || []).find(item => item.name === name);
+    if (!declared) throw new Error(`Function ${fn.name} has no parameter called ${name}`);
+    return declared.initial ?? (declared.type === 'text' ? '' : 0);
+  }
   function variable(record, name) {
     if (forbidden.has(name) || !Object.hasOwn(record, name)) throw new Error(`Expression references unknown variable: ${name}`);
     return record[name];
@@ -322,6 +339,7 @@ export function expressionContext(project, event, state, dt = 0, { selection } =
       return state.randomSeed / 4294967296;
     },
     reference(kind, args) {
+      if (kind === 'parameter') return parameter(String(args[0]));
       if (kind === 'setting') {
         if (!Object.hasOwn(GAME_SETTINGS, args[0])) throw new Error(`Unknown setting expression: ${args[0]}`);
         return state ? state.settings[args[0]] : GAME_SETTINGS[args[0]].value;

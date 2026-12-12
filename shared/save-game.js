@@ -92,7 +92,10 @@ const omitted = new Set(['physics', 'scripts', 'saveSlots', 'saveStatus', 'pendi
   // The frame's own measurements: how long this step took and how many steps have run are facts
   // about the session, not the game, and restoring them would make a save claim a history it
   // did not have.
-  'wallDt', 'ticks']);
+  'wallDt', 'ticks',
+  // A function call is a stack of scopes that exists while the call runs, and the phase's own
+  // visitor and caller are functions the loader could not encode: all three are rebuilt.
+  'functionStack', 'runNestedRule', 'callFunction']);
 const legacyDiscarded = new Set(['rendererStatus']);
 // Imported actors run their own tic clocks and weapon machine, so these fields only
 // exist once a game with an actor table has been played.
