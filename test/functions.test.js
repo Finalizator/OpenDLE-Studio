@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createProject, validateProject } from '../shared/project.js';
 import { installEngineScripts } from '../shared/engine-script.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
+import { applyTool } from '../server/tools.js';
 
 /**
  * Functions are the manual's "On function" blocks: a set of rules that runs only when a
@@ -195,4 +196,17 @@ test('an asynchronous function cannot set a return value, and its name is an ide
   assert.throws(() => validateProject(named), /Function names start with a letter or underscore and use letters, digits and underscores/);
   named.functions[0].name = 'MyFunction';
   validateProject(named);
+});
+
+test('a function read through project_overview can be written back unchanged', () => {
+  const project = fixture();
+  project.functions = [{ id: 'fn_later', name: 'Later', returnType: 'none', asynchronous: true,
+    parameters: [{ name: 'amount', type: 'number', initial: 2 }, { name: 'label', type: 'text', initial: 'hi' }] }];
+  const read = applyTool(project, 'project_overview', {}).report.functions;
+  assert.deepEqual(read, [{ id: 'fn_later', name: 'Later', returnType: 'none', asynchronous: true,
+    parameters: [{ name: 'amount', type: 'number', initial: 2 }, { name: 'label', type: 'text', initial: 'hi' }] }],
+  'the reader answers the writer\'s own shape, asynchronous flag included');
+  // Reading and writing it back keeps everything, which is what "read the project first" asks of an agent.
+  const written = applyTool(project, 'functions_set', { functions: read }).project;
+  assert.deepEqual(written.functions, project.functions);
 });

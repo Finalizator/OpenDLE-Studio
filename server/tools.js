@@ -225,7 +225,7 @@ export const toolDefinitions = [
   { name: 'addons_list', description: 'List the addons installed in this project and the event actions and conditions each one adds. '
     + 'An addon command is used in events_add_rule exactly like an engine command, with its declared fields. '
     + 'A switched-off addon keeps its commands in the catalogue of the project but its actions do nothing at runtime.', shape: {} },
-  { name: 'functions_set', description: 'Replace the project\'s function declarations: [{id?,name,description?,returnType:none|number|text|any,parameters:[{name,type:number|text|any,initial?}]}]. A function is a block of rules tagged with its id (rules carrying functionId); it runs only when a callFunction action calls it by name. Read the project first, then send the complete list. Rules inside a function read their arguments with parameter("name") and set a result with setReturnValue.',
+  { name: 'functions_set', description: 'Replace the project\'s function declarations: [{id?,name,description?,returnType:none|number|text|any,asynchronous?,parameters:[{name,type:number|text|any,initial?}]}]. Send every field back when you edit one, including asynchronous: true — an asynchronous function continues after a wait, has no return value, and losing the flag changes what its body does. A function is a block of rules tagged with its id (rules carrying functionId); it runs only when a callFunction action calls it by name. Read the project first, then send the complete list. Rules inside a function read their arguments with parameter("name") and set a result with setReturnValue.',
     shape: { functions: z.array(z.record(z.unknown())).max(100) } },
   // Patterns are the authoring counterpart of the paged readers: one call with the numbers that
   // vary, instead of a model writing several hundred tokens of rule JSON for a shape the engine
@@ -283,6 +283,17 @@ function projectOverview(project) {
       scope: sheet.scope === 'game' ? 'game' : 'level',
       rules: (project.events || []).filter(event => event.sheetId === sheet.id).length })),
     worldLayers: (project.worldLayers || []).map(layer => ({ id: layer.id, name: layer.name })),
+    // Functions are declarations a rule calls by name, and their shape is what `functions_set`
+    // replaces wholesale: reporting `asynchronous` here is what lets an agent send it back.
+    functions: (project.functions || []).map(fn => ({ id: fn.id, name: fn.name,
+      returnType: fn.returnType || 'none', ...(fn.asynchronous ? { asynchronous: true } : {}),
+      // The writer's own shape, not a list of names: `functions_set` takes
+      // `{name,type,initial}` records, and the reader used to answer names only — so sending a
+      // declaration straight back failed with "Parameter name must be 1-40 characters".
+      parameters: (fn.parameters || []).map(parameter => ({ name: parameter.name,
+        type: parameter.type || 'any', ...(parameter.initial === undefined ? {} : { initial: parameter.initial }) })) })),
+    dictionaries: Object.keys(project.dictionaries || {}),
+    arrays: Object.keys(project.arrays || {}),
     hud: project.hud ? { width: project.hud.width, height: project.hud.height, scaleMode: project.hud.scaleMode,
       screens: (project.hud.screens || []).map(screen => screen.id), elements: (project.hud.elements || []).length } : null,
     campaign: project.game ? { entry: project.game.entry, active: project.game.active,
@@ -755,9 +766,13 @@ export function applyTool(project, name, args, context = {}) {
       if (Object.hasOwn(input, 'skyAsset')) delete next.environment.skybox;
       break;
     case 'functions_set': {
+      // Every declared field is carried, not just the ones the schema documents: an
+      // asynchronous function sent back without its flag became a synchronous one, and its body's
+      // `wait` then ran on the caller's frame with nothing to resume into.
       next.functions = (input.functions || []).map(fn => ({
         id: fn.id || newId('function'), name: fn.name, ...(fn.description ? { description: fn.description } : {}),
         returnType: fn.returnType || 'none',
+        ...(fn.asynchronous ? { asynchronous: true } : {}),
         parameters: (fn.parameters || []).map(parameter => ({ name: parameter.name, type: parameter.type || 'any',
           ...(parameter.initial === undefined ? {} : { initial: parameter.initial }) })),
       }));
