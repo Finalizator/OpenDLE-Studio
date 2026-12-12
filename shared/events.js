@@ -204,7 +204,25 @@ export function validateEventStructure(project, assert) {
   for (const group of groups.values()) {
     if (group.sheetId !== undefined) assert(sheets.has(group.sheetId), 'Group references an unknown sheet');
   }
+  const includes = new Map();
   for (const event of project.events) {
+    // An include row names another sheet and runs its rules here. It carries no conditions, no
+    // actions and no object context of its own, so the checks below do not apply to it.
+    if (event.includes !== undefined) {
+      assert(typeof event.includes === 'string' && event.includes.length <= 80, 'Include must name a sheet id');
+      assert(sheets.has(event.includes), `Include names an unknown event sheet: ${event.includes}`);
+      assert(event.parentId === undefined, 'An include is not a sub-event');
+      // A sheet runs in one phase, and an include runs inside the including sheet's pass, so the
+      // two have to agree — otherwise the included rules would either never run or run at a
+      // different point in the frame than the sheet they were copied into claims.
+      const own = sheets.get(event.sheetId), included = sheets.get(event.includes);
+      if (own && included)
+        assert((own.phase || 'afterPhysics') === (included.phase || 'afterPhysics'),
+          `Include needs a sheet in the same phase: ${included.name} runs in ${included.phase || 'afterPhysics'}, ${own.name} in ${own.phase || 'afterPhysics'}`);
+      includes.set(event.sheetId, [...(includes.get(event.sheetId) || []), event.includes]);
+      previous.set(event.id, event);
+      continue;
+    }
     if (event.groupId !== undefined) {
       const group = groups.get(event.groupId);
       assert(group && group.sheetId === event.sheetId, 'Event group must exist in the same sheet');
@@ -226,5 +244,18 @@ export function validateEventStructure(project, assert) {
     } else stack.length = 0;
     assert(stack.length < 16, 'Sub-events may nest at most 16 levels');
     stack.push(event.id); previous.set(event.id, event);
+  }
+  // Includes form a graph, and a cycle in it would run the same sheet for ever. A diamond — two
+  // sheets including a third — is fine and runs that third sheet twice, which is what an include
+  // means; only a sheet reaching itself is refused.
+  for (const start of includes.keys()) {
+    const seen = new Set([start]), queue = [...(includes.get(start) || [])];
+    while (queue.length) {
+      const next = queue.shift();
+      assert(next !== start, `Event sheet includes form a cycle at ${start}`);
+      if (seen.has(next)) continue;
+      seen.add(next);
+      queue.push(...(includes.get(next) || []));
+    }
   }
 }

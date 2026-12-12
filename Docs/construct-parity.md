@@ -73,7 +73,7 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | Group colours (background and text) | done — two colour fields in the group dialog |
 | Comment colours | done — a colour field on each rule |
 | BBCode in comments and group descriptions | done — `[b]`/`[i]`/`[u]`/`[s]`/`[code]`/`[h1]`-`[h4]`/`[small]`/`[mark]`/`[sub]`/`[sup]`/`[item]`, rendered as DOM so a pasted tag stays text |
-| Event sheet **includes** | not done |
+| Event sheet **includes** | done — an include row runs another sheet's rules at its own position; cycles are refused, a diamond runs the shared sheet twice |
 | **Functions** (parameters, return values, `Set return value`, Copy picked) | not done |
 | Breakpoints / debugger | n/a — no debugger in this editor |
 | Multiple sheet views, bookmarks list | not done |

@@ -257,3 +257,46 @@ test('the scale action and its expressions agree within one action list', () => 
   assert.equal(state.timeScale, 0.25);
   assert.equal(state.variables.read, 0.25, 'a rule that sets the scale can read it in the same list');
 });
+
+// ---- Includes --------------------------------------------------------------------------------
+
+test('an include row runs the other sheet where it sits, and only once', () => {
+  const project = fixture();
+  for (const sheet of project.eventSheets) sheet.phase = 'afterPhysics';
+  const [first, second] = project.eventSheets.map(sheet => sheet.id);
+  project.variables.first = 0;
+  project.variables.second = 0;
+  rule(project, 'ev_first', { type: 'always' }, [{ type: 'addVariable', variable: 'first', value: 1 }]);
+  project.events[0].sheetId = first;
+  rule(project, 'ev_include', { type: 'always' }, [], { includes: second });
+  project.events[1].sheetId = first;
+  rule(project, 'ev_second', { type: 'always' }, [{ type: 'addVariable', variable: 'second', value: 1 }]);
+  project.events[2].sheetId = second;
+  const variables = run(project);
+  assert.equal(variables.first, 1);
+  assert.equal(variables.second, 1, 'the included sheet runs once, not in its own place as well');
+});
+
+test('includes may revisit a sheet through two paths but never through a cycle', () => {
+  const project = fixture();
+  // Included sheets have to share a phase: an include runs inside the including sheet's pass.
+  for (const sheet of project.eventSheets) sheet.phase = 'afterPhysics';
+  const [a, b, c] = project.eventSheets.map(sheet => sheet.id);
+  const include = (id, sheetId, target) => {
+    const event = { id, name: 'Include', sheetId, includes: target, enabled: true, once: false,
+      condition: { type: 'always' }, conditions: [], actions: [] };
+    project.events.push(event);
+    return event;
+  };
+  project.variables.shared = 0;
+  include('ev_a_b', a, b);
+  include('ev_a_c', a, c);
+  include('ev_b_shared', b, a === b ? c : c);
+  rule(project, 'ev_shared', { type: 'always' }, [{ type: 'addVariable', variable: 'shared', value: 1 }]);
+  project.events.at(-1).sheetId = c;
+  // Two paths into `c` from `a` (directly and through `b`) mean its rule runs twice.
+  assert.equal(run(project).shared, 2);
+
+  include('ev_c_a', c, b);
+  assert.throws(() => validateProject(project), /cycle/);
+});

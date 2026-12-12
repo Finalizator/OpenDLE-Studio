@@ -341,6 +341,14 @@ actions:   saveGame(slot 1)        // overwrite asks for confirmation first
 
 ---
 
+### Including another sheet
+
+**Include sheet** in the sheet toolbar adds an *include row*: this sheet runs the named sheet's
+rules at that point, after its own rules above the row and before the ones below. The included
+sheet stops running in its own place, so its rules run once rather than twice. Two sheets may
+include a third — that third runs twice, which is what an include means — but a sheet that
+reaches itself is refused when the project is validated.
+
 ### Loops and Else
 
 A rule whose **first condition** is a loop repeats itself — its other conditions, its actions and

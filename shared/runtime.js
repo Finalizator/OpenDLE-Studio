@@ -932,13 +932,16 @@ export function ruleTree(project) {
     if (!phases.has(phase)) phases.set(phase, []);
     phases.get(phase).push(event);
   }
+  // A sheet that some include row names runs there, not also in the normal order.
+  const includedSheets = new Set(events.filter(event => event.includes).map(event => event.includes));
   const timelineEvents = new Map();
   for (const event of cueEvents) {
     if (!timelineEvents.has(event.timesheetId)) timelineEvents.set(event.timesheetId, new Map());
     timelineEvents.get(event.timesheetId).set(event.cueId, event);
   }
   const tree = { count: events.length, last: authored[authored.length - 1], authoredCount: authored.length,
-    project, signature, timesheets, sheets, sheetCount: sheets.length, sheetState, children, phases, timelineEvents };
+    project, signature, timesheets, sheets, sheetCount: sheets.length, sheetState, children, phases, timelineEvents,
+    includedSheets };
   ruleTreeCache.set(authored, tree);
   return tree;
 }
@@ -1632,6 +1635,23 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
       // publishes that answer before the rule's conditions are read.
       frame.previousRan = previousRan;
       if (source.groupId && !state.groups.get(source.groupId)) return false;
+      // An include row runs another sheet's rules at this point, in this sheet's phase. The
+      // included sheet is skipped by the phase pass (`includedSheets`), so it runs once — here.
+      if (source.includes) {
+        const roots = (tree.phases.get(phase) || []).filter(root => root.sheetId === source.includes);
+        if (!roots.length) return false;
+        let previous = null, ran = false;
+        for (const root of roots) {
+          // A nested include runs too: cycles are refused when the project is validated, so the
+          // recursion always terminates.
+          if (root.timesheetId) continue;
+          if (hasSignalCondition(root) !== signalDispatch) continue;
+          previous = visit(root, undefined, picks, previous);
+          ran = ran || previous;
+          if (phase !== 'interface' && state.gameScreen !== 'playing') return ran;
+        }
+        return ran;
+      }
       // Each branch owns its narrowing; siblings start again from the parent's selection.
       // The root of a branch has none of its own to own, so its map is made once, here.
       picks = picks?.size ? new Map(picks) : mayPick(source) ? new Map() : null;
@@ -1726,6 +1746,7 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
     let previousRoot = null;
     for (const source of roots) {
       if (source.timesheetId) continue;
+      if (source.sheetId && tree.includedSheets.has(source.sheetId)) continue;
       if (hasSignalCondition(source) !== signalDispatch) continue;
       const actorFrameRule = [source.condition, ...(source.conditions || [])]
         .some(condition => condition?.type === 'actorAIFrame');

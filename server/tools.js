@@ -367,6 +367,9 @@ function queryEvents(project, input) {
     && (!input.groupId || event.groupId === input.groupId)
     && matchText(input.search || '', event.name, event.id, ...commandTypes(event)))
     .map(event => ({ id: event.id, name: event.name, ownerId: event.ownerId ?? null,
+      // An include row is a rule that runs another sheet; the model needs to see that, not a rule
+      // whose only command is "always".
+      ...(event.includes ? { includes: event.includes } : {}),
       sheetId: event.sheetId ?? null, groupId: event.groupId ?? null,
       enabled: event.enabled !== false, once: Boolean(event.once),
       conditionMode: event.conditionMode || 'and', forEachType: event.forEachType ?? null,

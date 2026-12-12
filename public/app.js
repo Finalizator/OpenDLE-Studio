@@ -4515,6 +4515,23 @@ function renderEvents() {
   if (!count) appendEmptySheetHint(parent, owner, currentSheet);
   project.events.forEach((event, index) => {
     if (!matchesScope(event)) return;
+    if (event.includes) {
+      // An include row: this sheet runs the named sheet's rules here. It has no conditions or
+      // actions of its own, so it is a single line with a way into the sheet it names.
+      const sheet = project.eventSheets?.find(entry => entry.id === event.includes);
+      const card = make('div', undefined, 'event-card event-include');
+      card.dataset.eventId = event.id;
+      card.dataset.dragRow = 'event'; card.dataset.dragId = event.id; card.dataset.dragKind = 'event';
+      const line = make('div', undefined, 'event-include-row');
+      line.append(make('span', '↳  Include', 'event-include-label'),
+        make('span', sheet ? `${sheet.name}${sheet.enabled === false ? ' (disabled)' : ''}` : `missing sheet ${event.includes}`, 'event-include-name'),
+        button('Open', () => openScript(`$sheet:${event.includes}`), 'tree-link'),
+        button('Delete', () => edit(next => removeEventBranch(next, event.id), 'Include removed'), 'danger'));
+      if (!sheet) line.classList.add('error');
+      card.append(line);
+      parent.append(card);
+      return;
+    }
     const card = make('div', undefined, 'event-card');
     card.dataset.eventId = event.id;
     // Dragging a rule moves it (with its sub-events) in execution order.
@@ -4693,6 +4710,34 @@ function renderEvents() {
   // Bookmarks and the selection are editor state, applied once the rows they belong to exist.
   eventSheetKeys?.decorateBookmarks();
 }
+/** The manual's "Include event sheet": run another sheet's rules at this point in this one. */
+function openIncludeSheet() {
+  const current = scriptScope.startsWith('$sheet:') ? scriptScope.slice(7) : project.eventSheets?.[0]?.id;
+  if (!current) { status('Open an event sheet first', true); return; }
+  const choices = (project.eventSheets || []).filter(sheet => sheet.id !== current);
+  if (!choices.length) { status('There is no other sheet to include yet', true); return; }
+  const dialog = make('dialog'); dialog.className = 'command-dialog';
+  dialog.setAttribute('aria-label', 'Include event sheet');
+  dialog.append(make('h2', 'Include event sheet'));
+  let chosen = choices[0].id;
+  field(dialog, 'Sheet', select(choices.map(sheet => [sheet.id, `${sheet.name}${sheet.section ? ` (${sheet.section})` : ''}`]),
+    chosen, value => { chosen = value; }));
+  dialog.append(make('p', `${project.eventSheets.find(sheet => sheet.id === current)?.name || 'This sheet'} will run the chosen sheet's rules where the include row sits. The included sheet no longer runs in its own place, so its rules run once.`, 'muted'));
+  dialog.append(button('Insert', () => {
+    try {
+      edit(next => {
+        // The row lands at the end of this sheet's rules, which is where a mapper adds one.
+        const at = next.events.findLastIndex(event => event.sheetId === current);
+        next.events.splice(at + 1, 0, { id: newId('event'), name: 'Include', sheetId: current, enabled: true, once: false,
+          includes: chosen, condition: { type: 'always' }, conditions: [], actions: [] });
+      }, 'Sheet included');
+      dialog.close();
+    } catch (error) { status(error.message, true); }
+  }), button('Cancel', () => dialog.close()));
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog); dialog.showModal();
+}
+
 /** `X` (and the manual's Else): a rule that runs when the rule above it did not. */
 function addElseEvent(afterId) {
   edit(next => {
@@ -10031,6 +10076,7 @@ $('add-event').addEventListener('click', () => addScriptEvent());
 const eventSheetKeys = installEventSheetKeys({
   panel: $('events-panel'), edit, render: renderEvents, addElseEvent, invertConditionAt,
 });
+$('add-include').addEventListener('click', guard(() => openIncludeSheet()));
 $('add-group').addEventListener('click', guard(() => {
   const group = { id: newId('group'), name: 'New group', enabled: true };
   if (scriptScope.startsWith('$sheet:')) group.sheetId = scriptScope.slice(7);
