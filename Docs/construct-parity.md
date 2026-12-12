@@ -22,7 +22,7 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | System: Wait / Wait for signal | partial — `emitSignal` / `onSignal` deliver signals, but `Wait` needs an action scheduler that can resume a rule mid-list, so `Wait` and `Wait for previous actions to complete` are absent |
 | System: Trigger once while true | partial | the rule's **Once** flag does it at event level; the manual's version can sit mid-chain |
 | System: groups | done | `eventGroups` + `setGroupActive` + `groupActive` |
-| System: layers | partial — a layer carries `parallaxX`/`parallaxY` (0-4), `elevation`, `opacity` and a `ui` flag, and sprites and models are drawn through `layerTransform` (`shared/world-tools.js`); the World layers panel edits them. **Layer scroll, scale and blend mode are not implemented**, and `opacity` is stored and validated but not yet applied to the material |
+| System: layers | done for the object layer — a layer carries `parallaxX`/`parallaxY` (0-4), `elevation`, `opacity`, `scrollX`/`scrollY`, `scale`, `blend` (normal/add/multiply/screen) and a `ui` flag, all edited in the World layers panel and applied to sprites, sprite planes and models through `layerTransform`. Walls and floors still draw in the level's own space (they are merged into shared static buffers) |
 | System: layouts | partial | campaign levels (`game_level_select`, `loadGameLevel`, `finishLevel`) rather than layouts; no `Restart layout`, `Recreate initial objects` |
 | System: memory management, loaders | n/a | assets stream per level; no loader-layout progress model |
 | System: save slots / JSON save | partial | save files (`saveGame`/`loadGame` slots, `saveGameState`, `saveVariables`) exist; `SaveStateJSON` / `Load from JSON` are not exposed to rules |
@@ -106,13 +106,10 @@ no layer asks for a transform.
 
 Still open:
 
-1. **Layer scale** (Construct's `Set layer scale`): the transform carries parallax, scroll,
-   elevation and opacity, not a per-layer zoom.
-2. **Walls, sectors and brushes on a layer.** Only sprites, sprite planes and models go through
+1. **Walls, sectors and brushes on a layer.** Only sprites, sprite planes and models go through
    `layerTransform`; the geometry builder places walls and floors in the level's own space, because
    its surfaces are merged into shared static buffers.
-3. **Blend modes.**
-4. Verification to add: a node's world position read back through the CDP harness with the camera
+2. Verification to add: a node's world position read back through the CDP harness with the camera
    moved, rather than a screenshot.
 
 Opacity is applied now: a sprite on a faded layer gets a copy of its material and the layer's

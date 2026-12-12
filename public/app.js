@@ -139,7 +139,7 @@ import { viewAxes as sharedViewAxes, projectWorld as sharedProjectWorld, unproje
   brushBoundsFromView as sharedBrushBoundsFromView, snapViewPoint } from '/shared/brush-view.js';
 import { alignWorldSelection, distributeWorldSelection, flipWorldSelection,
   lockWorldEntities, unlockWorldEntities, worldLayers,
-  createWorldLayer, setWorldLayer, assignWorldLayer } from '/shared/world-tools.js';
+  createWorldLayer, setWorldLayer, assignWorldLayer, LAYER_BLEND_MODES } from '/shared/world-tools.js';
 import {
   createBoxBrush, createWedgeBrush, brushGeometry, brushPolygons, brushBounds, brushVertices, isWaterBrush, setBrushKind,
   moveBrush, moveBrushFaces, moveBrushVertices, moveBrushEdges, brushEdgeIndexes, editBrushMesh, extrudeBrushFace, clipBrush, clipPlaneFromView, subtractBrush,
@@ -6593,7 +6593,22 @@ function renderWorldLayers() {
       numberField('Elevation', 'elevation', '8', -32768, 32768, 0),
       numberField('Opacity', 'opacity', '0.05', 0, 1, 1),
       numberField('Scroll X', 'scrollX', '8', -65536, 65536, 0),
-      numberField('Scroll Y', 'scrollY', '8', -65536, 65536, 0));
+      numberField('Scroll Y', 'scrollY', '8', -65536, 65536, 0),
+      numberField('Scale', 'scale', '0.05', 0.05, 16, 1));
+    const blend = document.createElement('select');
+    for (const mode of LAYER_BLEND_MODES) {
+      const option = document.createElement('option');
+      option.value = mode; option.textContent = mode;
+      blend.append(option);
+    }
+    blend.value = live().blend || 'normal';
+    blend.title = 'Blend mode';
+    blend.setAttribute('aria-label', `Blend mode for ${layer.name}`);
+    blend.addEventListener('change', () => {
+      edit(next => setWorldLayer(next, layer.id, { blend: blend.value }), 'Layer blend mode changed');
+      renderWorldLayers();
+    });
+    numbers.append(blend);
     const ui = make('button', live().ui ? 'As interface' : 'In the world');
     ui.addEventListener('click', () => {
       edit(next => setWorldLayer(next, layer.id, { ui: !live().ui }), 'Layer interface mode changed');

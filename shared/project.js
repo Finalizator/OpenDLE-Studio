@@ -1765,6 +1765,8 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
     if (layer.elevation !== undefined) number(layer.elevation, `Layer ${layer.name} elevation`, -32768, 32768);
     if (layer.opacity !== undefined) number(layer.opacity, `Layer ${layer.name} opacity`, 0, 1);
     for (const key of ['scrollX', 'scrollY']) if (layer[key] !== undefined) number(layer[key], `Layer ${layer.name} scroll`, -65536, 65536);
+    if (layer.scale !== undefined) number(layer.scale, `Layer ${layer.name} scale`, 0.05, 16);
+    if (layer.blend !== undefined) assert(['normal', 'add', 'multiply', 'screen'].includes(layer.blend), `Layer ${layer.name} blend mode is unknown`);
   }
   const functions = project.functions || [];
   array(functions, 'Functions', 100);

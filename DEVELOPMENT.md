@@ -6461,8 +6461,11 @@ entirely. A layer marked **As interface** places its members relative to the cam
 2D scene can be laid over the 3D view as UI — its `elevation` picks how far in front of the camera
 it sits, and its sprites are drawn with the depth test off so a wall cannot cut a hole in it.
 Opacity multiplies: a sprite on a faded layer gets its own copy of the shared material rather than
-fading every sprite that uses it. Layer scale, walls and floors on a layer, and blend modes are
-listed in [construct-parity.md](./Docs/construct-parity.md).
+fading every sprite that uses it. `scrollX`/`scrollY` nudge a layer, `scale` zooms it about the
+level's origin (positions scale with it, so the arrangement survives), and `blend` is one of
+normal/add/multiply/screen. Walls and floors do not go through the transform — their surfaces are
+merged into shared static buffers — which is the one thing left in
+[construct-parity.md](./Docs/construct-parity.md).
 
 ### Expressions and predicates
 

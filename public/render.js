@@ -1121,7 +1121,7 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
     const table = layersById();
     const id = item?.worldLayerId || 'default';
     if (!table.map.has(id)) return null;
-    return table.looked.get(id) ? layerTransform(table.map.get(id), cameraInMap(camera)) : null;
+    return table.looked.get(id) ? layerTransform(table.map.get(id), cameraInMap(camera), item) : null;
   };
   /** The view camera's position in map units (x east, y south, z up). */
   const cameraInMap = view => ({ x: view.position.x, y: view.position.z, z: view.position.y });
@@ -4280,16 +4280,18 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         const height = placement.height;
         const offsetY = placement.offsetY;
         sprite.scale.set(placement.drawWidth, placement.height, 1);
+        const layerLook = layerFor(entity);
+        if (layerLook && layerLook.scale !== 1) sprite.scale.multiplyScalar(layerLook.scale);
         sprite.userData.shift = placement.shift;
         sprite.userData.offsetY = placement.offsetY;
-        const look = layerFor(entity);
+        const look = layerLook;
         sprite.position.set(placement.centre.x + (look?.dx || 0), placement.centre.y + (look?.dz || 0),
           placement.centre.z + (look?.dy || 0));
         // A layer's opacity multiplies the sprite's own, and a UI layer draws over the world
         // instead of into it. Both need a material of this sprite's own: the material is shared
         // with every sprite of the same kind until a layer asks for something different, and
         // fading a background must not fade the characters standing on it.
-        const layered = look && (look.opacity !== 1 || look.onTop);
+        const layered = look && (look.opacity !== 1 || look.onTop || look.blend !== 'normal' || look.scale !== 1);
         if (layered) {
           if (!sprite.userData.ownMaterial) {
             sprite.material = cloneNodeMaterial(sprite.material);
@@ -4306,6 +4308,11 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
             sprite.material.needsUpdate = true;
           }
           sprite.renderOrder = look.onTop ? 10 : 0;
+          if (look.blend !== 'normal') {
+            const wanted = look.blend === 'add' ? THREE.AdditiveBlending
+              : look.blend === 'multiply' ? THREE.MultiplyBlending : THREE.NormalBlending;
+            if (sprite.material.blending !== wanted) { sprite.material.blending = wanted; sprite.material.needsUpdate = true; }
+          }
         } else if (sprite.userData.ownMaterial) {
           // The layer went back to plain: restore what the sprite was authored with.
           const base = sprite.userData.baseOpacity ?? 1;

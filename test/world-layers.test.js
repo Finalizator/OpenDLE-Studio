@@ -10,7 +10,8 @@ import { LAYER_DEFAULTS, createWorldLayer, layerTransform, setWorldLayer, transf
  */
 
 test('a layer at its defaults changes nothing', () => {
-  assert.deepEqual(layerTransform({}, { x: 500, y: -200 }), { dx: 0, dy: 0, dz: 0, opacity: 1, onTop: false });
+  assert.deepEqual(layerTransform({}, { x: 500, y: -200 }),
+    { dx: 0, dy: 0, dz: 0, opacity: 1, onTop: false, scale: 1, blend: 'normal' });
   assert.equal(LAYER_DEFAULTS.parallaxX, 1);
 });
 
@@ -56,7 +57,7 @@ test('a project transform answers only for layers that asked for one', () => {
   setWorldLayer(project, layer.id, { parallaxX: 0.25, parallaxY: 0.25, elevation: -16, opacity: 0.6 });
   project.map.entities[0].worldLayerId = layer.id;
   const transform = transformFor(project, project.map.entities[0], { x: 200, y: 100 });
-  assert.deepEqual(transform, { dx: -150, dy: -75, dz: -16, opacity: 0.6, onTop: false });
+  assert.deepEqual(transform, { dx: -150, dy: -75, dz: -16, opacity: 0.6, onTop: false, scale: 1, blend: 'normal' });
 });
 
 test('layer settings are stored clamped and validated', () => {
@@ -89,4 +90,23 @@ test('a constant variable is readable but never assigned', async () => {
   project.constants = ['gone'];
   validateProject(project);
   assert.deepEqual(project.constants, []);
+});
+
+test('a layer can be zoomed and blended, and the zoom moves its members apart', () => {
+  const zoomed = layerTransform({ scale: 2, blend: 'add' }, { x: 0, y: 0 }, { x: 30, y: 10 });
+  assert.equal(zoomed.scale, 2);
+  assert.equal(zoomed.dx, 30, 'a member at x=30 sits twice as far out');
+  assert.equal(zoomed.dy, 10);
+  assert.equal(zoomed.blend, 'add');
+});
+
+test('the layer panel settings survive a round trip and an unknown blend is refused', () => {
+  const project = createProject();
+  const layer = createWorldLayer(project, 'Glow');
+  setWorldLayer(project, layer.id, { scale: 1.5, blend: 'screen', scrollX: 32, scrollY: -8 });
+  validateProject(project);
+  const stored = worldLayers(project).find(entry => entry.id === layer.id);
+  assert.deepEqual([stored.scale, stored.blend, stored.scrollX, stored.scrollY], [1.5, 'screen', 32, -8]);
+  stored.blend = 'glow';
+  assert.throws(() => validateProject(project), /blend mode/);
 });
