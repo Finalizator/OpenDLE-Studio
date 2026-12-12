@@ -530,6 +530,21 @@ function validateRuntime(project, state, baseline) {
       }
     }
   }
+  // The live dictionaries. Like the arrays, the record is optional — a save written before they
+  // existed must still load — and every entry is checked against the bounds a rule can write.
+  if (state.dictionaries !== undefined) {
+    if (!plain(state.dictionaries)) fail('invalid dictionaries');
+    for (const [name, entries] of Object.entries(state.dictionaries)) {
+      if (!project.dictionaries?.[name]) fail(`save has a dictionary the project does not: ${name}`);
+      if (!plain(entries) || Array.isArray(entries)) fail(`invalid dictionary ${name}`);
+      for (const [key, value] of Object.entries(entries)) {
+        if (typeof key !== 'string' || !key.length || key.length > 80) fail(`invalid dictionary ${name} key`);
+        if (typeof value === 'number') {
+          if (!Number.isFinite(value) || Math.abs(value) > 1e12) fail(`invalid dictionary ${name} value`);
+        } else if (typeof value !== 'string' || value.length > 4096) fail(`invalid dictionary ${name} value`);
+      }
+    }
+  }
   const hudClips = new Set((project.hud?.animations || []).map(clip => clip.id));
   objectMap(state.hudState.playing, hudClips, { time: 'number' }, 'HUD animations');
   stringSet(state.hudState.finished, hudClips, 'finished HUD animations');

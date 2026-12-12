@@ -8,6 +8,7 @@ import { acsVariableStore, readAcsArray, writeAcsArray } from './acs-state.js';
 import { isExpression, evaluateExpression, expressionContext, scalar, matchesRegex } from './expressions.js';
 import { createHUDState, advanceHUD, playHUDAnimation, clearFinishedHUD, validateHUDProperty, hudScreenShown, MAIN_HUD_SCREEN } from './hud.js';
 import { createArrayState } from './arrays.js';
+import { createDictionaryState, checkDictionaryValue } from './dictionaries.js';
 import { postFxParamDefault } from './post-fx.js';
 import { TIC_RATE, stepActors, advanceThrusts, advanceActorThrust, stepThingGravity, stepProjectiles, runProjectileDeath, beginWeapon, weaponTic, playWeaponState,
   initialiseActorEntities, initialiseMapActorStates, installActorProjectileSprites, missileProjectile, saySound, hurtActor, runActions,
@@ -501,6 +502,8 @@ export function createRuntime(project, { settings = {}, screen = 'playing', game
     // The live grids. A rule that writes a cell changes this copy, not the project, so Play
     // restarts from what the designer authored — the same contract `variables` has.
     arrays: createArrayState(project),
+    // The live dictionaries: rules write keys here, and a save carries them.
+    dictionaries: createDictionaryState(project),
     entities,
     levelStatistics: createLevelStatistics(entities, project.map.sectors || []),
     intermission: null,
@@ -1015,6 +1018,9 @@ export function settleGroundActors(state) {
     entity.z = sector.floorHeight;
   }
 }
+
+/** The live dictionaries. A state built before dictionaries existed gets them from the project. */
+const dictionariesOf = (state, project) => state.dictionaries ||= createDictionaryState(project);
 
 /** Commands with no expressions in them, so the scan happens once per command. */
 const expressionFree = new WeakSet();
@@ -2489,6 +2495,16 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
         return false;
       }
       if (condition.type === 'variableCompare') return compare(state.variables[condition.variable], condition.operator, condition.value);
+      if (condition.type === 'dictionaryHasKey') {
+        const entries = dictionariesOf(state, project)[condition.dictionary];
+        if (!entries) throw new Error(`Dictionary "${condition.dictionary}" no longer exists`);
+        return Object.hasOwn(entries, condition.key);
+      }
+      if (condition.type === 'dictionaryKeyCount') {
+        const entries = dictionariesOf(state, project)[condition.dictionary];
+        if (!entries) throw new Error(`Dictionary "${condition.dictionary}" no longer exists`);
+        return compareValues(Object.keys(entries).length, condition.operator, condition.value);
+      }
       if (condition.type === 'saveFileExists') return Boolean(state.saveFiles?.has(String(condition.file ?? '').trim()));
       if (condition.type === 'saveFileFailed') return Boolean(state.saveFileError);
       // A timer that was never started reads as due at time zero, which is what the engine's own
@@ -3474,6 +3490,26 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
               if (typeof action.value !== typeof array[row][column])
                 throw new Error(`Event "${event.name || event.id}": array "${action.array}" holds values of one type only`);
               array[row][column] = scalar(action.value);
+              break;
+            }
+            case 'setDictionaryValue': {
+              const entries = state.dictionaries?.[action.dictionary];
+              if (!entries) throw new Error(`Event "${event.name || event.id}" writes dictionary "${action.dictionary}", which the project no longer has`);
+              entries[action.key] = checkDictionaryValue(action.value);
+              break;
+            }
+            case 'removeDictionaryKey': {
+              const entries = state.dictionaries?.[action.dictionary];
+              if (!entries) throw new Error(`Event "${event.name || event.id}" changes dictionary "${action.dictionary}", which the project no longer has`);
+              // Removing a key nobody wrote is the manual's own no-op: it is used to "make sure this
+              // flag is gone", and refusing it would stop the game over a harmless intent.
+              if (Object.hasOwn(entries, action.key)) delete entries[action.key];
+              break;
+            }
+            case 'clearDictionary': {
+              const entries = state.dictionaries?.[action.dictionary];
+              if (!entries) throw new Error(`Event "${event.name || event.id}" clears dictionary "${action.dictionary}", which the project no longer has`);
+              for (const key of Object.keys(entries)) delete entries[key];
               break;
             }
             case 'addToArrayCell': {

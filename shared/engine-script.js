@@ -228,6 +228,11 @@ export const ENGINE_CONDITIONS = [
   { type: 'playerStat', label: 'Player: compare stat', fields: [stat(), comparison(), numeric('value', 0, -1e6, 1e6)] },
   { type: 'entityHealth', label: 'Object: compare health', fields: [comparison(), numeric('value', 0, -1e6, 1e6)], target: true },
   { type: 'entityHasHealth', label: 'Object: has explicit health', fields: [], target: true },
+  { type: 'dictionaryHasKey', label: 'Dictionary: has key', dictionary: true,
+    fields: [{ name: 'key', kind: 'text', value: 'key' }] },
+  { type: 'dictionaryKeyCount', label: 'Dictionary: compare key count', dictionary: true,
+    fields: [{ name: 'operator', kind: 'choice', value: '=', options: ['=', '!=', '<', '<=', '>', '>='] },
+      { name: 'value', kind: 'value', value: 0 }] },
   { type: 'triggerOnce', label: 'System: trigger once while true (runs the frame the other conditions become true)', fields: [] },
   { type: 'timerReady', label: 'System: timer ready', fields: [timer()] },
   { type: 'timerExists', label: 'System: timer exists', fields: [timer()] },
@@ -664,6 +669,11 @@ export const ENGINE_ACTIONS = [
   // can see.
   { type: 'setArrayCell', label: 'Array: set a cell', array: true,
     fields: [numeric('row', 0, 0, 255), numeric('column', 0, 0, 255), { name: 'value', value: 0, kind: 'value', expression: true }] },
+  { type: 'setDictionaryValue', label: 'Dictionary: set a key', dictionary: true,
+    fields: [{ name: 'key', kind: 'text', value: 'key' }, { name: 'value', kind: 'value', value: 0 }] },
+  { type: 'removeDictionaryKey', label: 'Dictionary: remove a key', dictionary: true,
+    fields: [{ name: 'key', kind: 'text', value: 'key' }] },
+  { type: 'clearDictionary', label: 'Dictionary: clear every key', dictionary: true, fields: [] },
   { type: 'addToArrayCell', label: 'Array: add to a cell (numeric arrays)', array: true,
     fields: [numeric('row', 0, 0, 255), numeric('column', 0, 0, 255), { name: 'value', value: 1, kind: 'value', expression: true }] },
   // Functions. A rule carrying a function id is the body; these two are the call and its result.

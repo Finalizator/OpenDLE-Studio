@@ -271,6 +271,18 @@ counter can walk a grid. `setArrayCell` writes a cell (its value may be
 adds to a numeric cell, and `expressionCompare` branches on one. Every array
 holds one type of value — numbers or text — and a row or column outside the grid
 is refused while the rule is being written rather than when it runs.
+**Dictionaries** are the third shape of stored value, beside variables and arrays: a set of values
+indexed by *name*, added key by key in the **Environment** tab. A rule reads one with
+`dictionary("story", "seen_intro")` — a missing key reads `""`, so a flag nobody has written yet
+does not stop the game — asks with `dictionaryhaskey("story", "seen_intro")`, counts with
+`dictionarykeycount("story")` and lists a key in insertion order with
+`dictionarykeyat("story", 0)`. The dictionary name is literal; the key may be any expression, so
+`dictionary("story", "chapter_" & number(n))` reads a chapter's flag. A dictionary holds numbers
+*and* text at once — one key can count and the next can name something — and the actions are
+`setDictionaryValue`, `removeDictionaryKey` and `clearDictionary`. `dictionaryHasKey` and
+`dictionaryKeyCount` are the conditions, and a save carries the running dictionary with the rest of
+the game.
+
 Exponentiation precedes a leading sign (`-2 ^ 2` is `-4`). Text slice counts
 and offsets truncate fractional values; replacement text is literal, including `$`.
 
@@ -1002,6 +1014,8 @@ activate in the shot's original frame.
 | pick instances overlapping a point | `pickOverlappingPoint` | — | objectType, x, y |
 | visit instances in an order (per-instance rules) | `forEachOrder` | — | property, order (ascending/descending) |
 | compare how many instances are picked | `pickedCount` | — | objectType, operator, value |
+| dictionary has a key | `dictionaryHasKey` | — | dictionary, key |
+| compare a dictionary's key count | `dictionaryKeyCount` | — | dictionary, operator, value |
 | run once on the frame the other conditions become true | `triggerOnce` | — | — |
 | this object is the active view | `cameraActive` | yes | — |
 | compare the view field of view | `cameraFovCompare` | — | operator, value |
@@ -1096,6 +1110,9 @@ keep their existing global-variable output.
 | set facing angle of picked instances | `setPickedAngle` | — | objectType, angle |
 | set visual scale of picked instances | `scalePicked` | — | objectType, scale |
 | give picked instances a clock of their own | `setPickedTimeScale` | — | objectType, value |
+| set a dictionary key | `setDictionaryValue` | — | dictionary, key, value |
+| remove a dictionary key | `removeDictionaryKey` | — | dictionary, key |
+| clear every key of a dictionary | `clearDictionary` | — | dictionary |
 | play a sprite state on picked instances | `setPickedSpriteState` | — | objectType, state, restart |
 | remove picked instances | `removePicked` | — | objectType |
 | rumble the controller | `rumbleController` | — | strength, seconds |

@@ -6484,6 +6484,13 @@ original `find` stays case-sensitive (`findci` is the insensitive one), because 
 would silently change what existing projects compute. A regular expression written as a literal
 is validated when the rule is edited, not on the frame it first runs.
 
+Stored values come in the three shapes the manual has: project `variables` (one value), project
+`arrays` (`shared/arrays.js`, a grid indexed by row and column) and project `dictionaries`
+(`shared/dictionaries.js`, named keys holding a number or text each). All three are authored in the
+Environment tab, read from expressions (`array(...)`, `dictionary(...)`) and written by actions,
+validated in `shared/project.js`, and carried by a save — the arrays and dictionaries reset on Play
+and their running copies live on the runtime state.
+
 The System object's general predicates are conditions like any other: `evaluateExpression`,
 `betweenValues`, `betweenAngles`, `clockwiseFrom`, `withinAngle`, `valueIsType`, `testRegex` and
 `timeCompare`, plus the `subtractVariable` action that completes set/add/subtract.

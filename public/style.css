@@ -397,6 +397,14 @@ body.row-dragging .drag-grip { cursor: grabbing; }
 .array-grid { display: grid; gap: 4px; align-items: center; margin: 8px 0; overflow-x: auto; }
 .array-head { color: var(--muted); font-size: 10px; text-align: center; }
 .array-grid .array-cell { width: 100%; min-width: 44px; margin: 0; padding: 3px 4px; }
+/* Dictionaries: a key and its value on one row, added and removed in place. */
+.dictionary-box { margin: 10px 0; border: 1px solid #4a4a4a; border-radius: 3px; padding: 6px 8px; }
+.dictionary-box summary { cursor: pointer; }
+.dictionary-toolbar { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.dictionary-rows { display: grid; gap: 4px; margin: 8px 0; }
+.dictionary-row { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(120px, 2fr) auto; gap: 6px; align-items: center; }
+.dictionary-row .dictionary-key { color: #cfd4d8; font-family: var(--mono, monospace); overflow-wrap: anywhere; }
+.dictionary-row input { width: 100%; margin: 0; padding: 3px 4px; }
 #engine-setting-fields label { margin: 10px 0; }
 #engine-setting-fields .setting-readout { display: block; margin-top: 3px; color: var(--text); font-size: 10px; }
 footer { grid-column: 1 / -1; grid-row: 3; display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 3px 8px; background: #3b3b3b; color: var(--muted); font-size: 9px; }

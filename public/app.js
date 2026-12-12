@@ -93,6 +93,8 @@ import { alignModelToRoute, driveRouteTimesheet } from '/shared/timesheet-recipe
 import { installGameMenu } from '/shared/game-menu.js';
 import { installDefaultHUD, hudScreens, MAIN_HUD_SCREEN, recordHUDFrame } from '/shared/hud.js';
 import { MAX_ARRAYS, MAX_ARRAY_CELLS, arrayReferences, removeArray, setArray } from '/shared/arrays.js';
+import { MAX_DICTIONARIES, MAX_DICTIONARY_KEYS, createDictionary, dictionaryReferences, isDictionaryKey,
+  isDictionaryName, removeDictionary } from '/shared/dictionaries.js';
 import { upgradePickupReach, installDroppedPickupRules } from '/shared/doom-hud.js';
 import { upgradeCrusherRules } from '/shared/doom-specials.js';
 import { upgradeSurfAirAccelerate } from '/shared/source-motion.js';
@@ -4332,6 +4334,7 @@ function commandLists(ownerId) {
     hudAnimations: (project.hud?.animations || []).map(clip => [clip.id, clip.name]),
     hudScreens: hudScreens(project.hud).map(screen => [screen.id, screen.name]),
     arrays: Object.keys(project.arrays || {}).map(name => [name, name]),
+    dictionaries: Object.keys(project.dictionaries || {}).map(name => [name, name]),
     timesheets: (project.timesheets || []).map(sheet => [sheet.id, sheet.name]),
     paths: (project.paths || []).map(path => [path.id, path.name || path.id]),
     // A route action's waypoints are picked by name, so the dialog needs the route itself.
@@ -5069,8 +5072,10 @@ function editFlashlight(next, patch, { key = null } = {}) {
 
 function renderEnvironment() {
   const parent = $('environment-form');
+  // `dictionaries` is in the signature for the same reason `arrays` is: a key added or removed here
+  // has to redraw this panel, and nothing else on the tab changes when it does.
   if (panelUnchanged('environment', JSON.stringify([project.environment, project.flashlight, project.worldLayers, project.variables,
-    project.arrays, project.shaders, assetListSignature()]), parent)) return;
+    project.arrays, project.dictionaries, project.shaders, assetListSignature()]), parent)) return;
   parent.replaceChildren();
   // ---- Lighting and global illumination.
   const lighting = normalizeLighting(project.environment.lighting);
@@ -5291,6 +5296,84 @@ function renderEnvironment() {
   renderVariables(parent, project.variables, variables => edit(next => { next.variables = variables; }));
   parent.append(make('h2', 'Arrays'));
   renderArrays(parent);
+  parent.append(make('h2', 'Dictionaries'));
+  renderDictionaries(parent);
+}
+
+/**
+ * The dictionaries section of the Environment tab: one row per dictionary, its keys under it.
+ *
+ * A dictionary is what a project keeps when an array's numeric grid is the wrong shape — story
+ * flags, per-door state, anything addressed by name. Keys are added and removed here, values are
+ * typed into the box the way an array cell is, and every edit is a normal project edit, so undo,
+ * autosave and validation cover it.
+ */
+function renderDictionaries(parent) {
+  const dictionaries = project.dictionaries || {};
+  const names = Object.keys(dictionaries);
+  if (!names.length) parent.append(make('p', 'No dictionaries yet. A dictionary is a set of named values a rule reads with dictionary("name", "key") and writes with the Dictionary actions.', 'muted'));
+  for (const name of names) {
+    const entries = dictionaries[name].entries || {};
+    const keys = Object.keys(entries);
+    const box = make('details', undefined, 'dictionary-box');
+    const summary = make('summary', `${name} — ${keys.length} ${keys.length === 1 ? 'key' : 'keys'}`);
+    box.append(summary);
+    const editDictionary = (change, message) => edit(next => { change(next.dictionaries[name]); },
+      message || `Dictionary ${name} updated`);
+    const toolbar = make('div', undefined, 'dictionary-toolbar');
+    toolbar.append(button('Delete dictionary', async () => {
+      // A rule that still names it would be a project that no longer validates, so the delete is
+      // refused while anything reads it — the same contract deleting a referenced array has.
+      const references = dictionaryReferences(project, name);
+      if (references) throw new Error(`${references} rule(s) still use "${name}"; change them first`);
+      if (!await askConfirm(`Delete the dictionary "${name}" and its ${keys.length} keys? Undo restores it.`)) return;
+      edit(next => { removeDictionary(next, name); }, `Dictionary ${name} deleted`);
+    }));
+    box.append(toolbar);
+    const rows = make('div', undefined, 'dictionary-rows');
+    for (const key of keys) {
+      const row = make('div', undefined, 'dictionary-row');
+      const value = entries[key];
+      row.append(
+        make('span', key, 'dictionary-key'),
+        input(value, typeof value === 'number' ? 'number' : 'text', next => {
+          if (typeof value === 'number' && !Number.isFinite(next)) throw new Error('A number value needs a number');
+          editDictionary(dictionary => { dictionary.entries[key] = next; }, `Dictionary ${name} key ${key} set`);
+        }, `${name} ${key}`),
+        button('×', () => editDictionary(dictionary => { delete dictionary.entries[key]; }, `Dictionary ${name} key ${key} removed`)));
+      rows.append(row);
+    }
+    box.append(rows);
+    const keyInput = input('', 'text', () => {}, `New key in ${name}`);
+    keyInput.placeholder = 'Key';
+    const typeSelect = select(['number', 'string'], 'number', () => {}, `New ${name} value type`);
+    box.append(make('div', undefined, 'variable-row'), (() => {
+      const row = make('div', undefined, 'variable-row');
+      row.append(keyInput, typeSelect, button('+ Key', () => {
+        const key = keyInput.value.trim();
+        if (!isDictionaryKey(key)) throw new Error('Keys are 1-80 characters, without leading or trailing spaces');
+        if (Object.hasOwn(entries, key)) throw new Error(`"${key}" is already a key here`);
+        if (keys.length >= MAX_DICTIONARY_KEYS) throw new Error(`A dictionary holds at most ${MAX_DICTIONARY_KEYS} keys`);
+        editDictionary(dictionary => { dictionary.entries[key] = typeSelect.value === 'number' ? 0 : ''; }, `Dictionary ${name} key ${key} added`);
+      }));
+      return row;
+    })());
+    box.append(make('p', `Read a value with =dictionary("${name}", "key"); ask with dictionaryhaskey, count with dictionarykeycount, or list a key with dictionarykeyat. A missing key reads "".`, 'muted'));
+    parent.append(box);
+    if (names[0] === name) summary.open = names.length === 1;
+  }
+
+  const row = make('div', undefined, 'variable-row');
+  const nameInput = input('', 'text', () => {}, 'New dictionary name');
+  nameInput.placeholder = 'Dictionary name';
+  row.append(nameInput, button('+ Dictionary', () => {
+    if (Object.keys(project.dictionaries || {}).length >= MAX_DICTIONARIES) throw new Error(`A project holds at most ${MAX_DICTIONARIES} dictionaries`);
+    const name = nameInput.value.trim();
+    if (!isDictionaryName(name)) throw new Error('Dictionary names are letters, digits, - and _');
+    if (Object.hasOwn(project.dictionaries || {}, name)) throw new Error('That dictionary already exists');
+    edit(next => { createDictionary(next, name); }, `Dictionary ${name} created`);
+  }));
+  parent.append(row, make('p', 'Dictionaries reset on Play. Each key holds a number or text, so one dictionary can count in one key and name something in the next. Deleting one that a rule still reads is refused.', 'muted'));
 }
 
 function renderVariables(parent, variables, change) {

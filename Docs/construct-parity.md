@@ -34,7 +34,8 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | Picking: `Pick by highest/lowest`, `Pick Nth instance`, `Pick overlapping point`, `Pick last created` | done | `pickExtreme` (with the manual's Pick all tied), `pickNth` (from either end), `pickOverlappingPoint` (2D, honouring a turned box), `pickLastCreated` |
 | Common plugin conditions/actions (destroy, spawn, position, angle, size, opacity, visibility) | done | the entity and instance-property commands cover them |
 | Sprite / Text / Sprite font expressions | partial | expression reads exist through `property(id, name)`; the per-plugin expression lists are not mirrored one-to-one |
-| Array / Dictionary / JSON | partial | project arrays with `array()`, `arrayrows`, `arraycolumns`, `setArrayCell`, `addToArrayCell`; no dictionary or JSON parsing commands |
+| Array / Dictionary | done | project arrays with `array()`, `arrayrows`, `arraycolumns`, `setArrayCell`, `addToArrayCell`, and project dictionaries with `dictionary()`, `dictionaryhaskey`, `dictionarykeycount`, `dictionarykeyat`, the three Dictionary actions and the two conditions — both authored in the Environment tab and carried by a save |
+| JSON | not done | no `JSON.Parse` / `JSON.Get`; a dictionary covers the named-value case, and a JSON path reader is the remaining piece |
 | Audio | partial | `playSound`, `playAssetSound`, volume settings; no per-channel bus model |
 | Keyboard / Mouse / Touch / Gamepad | done | `keyPressed`, `keyHeld`, `mouseMoved`, pad conditions and the gamepad settings |
 | Browser / storage plugins | n/a | the game runs in Electron and its own store |

@@ -4,6 +4,7 @@ import { PLAYER_STATS } from './player-state.js';
 import { readAcsVariable, readAcsString, readAcsArray } from './acs-state.js';
 import { arrayShape, readArrayCell } from './arrays.js';
 import { LAYER_DEFAULTS } from './layer-settings.js';
+import { dictionaryKeyAt, dictionaryKeyCount, hasDictionaryKey, readDictionaryValue } from './dictionaries.js';
 
 // Names an expression reads as something else. `time` in a rule means the level clock, so a
 // variable called `time` could be written and then never read — the expression answered the clock
@@ -14,7 +15,7 @@ const forbidden = new Set(['__proto__', 'prototype', 'constructor',
 /** The actor values `acsactor(tid, "…")` can read: the ones the ACS opcodes read. */
 export const ACTOR_VALUE_KINDS = ['x', 'y', 'z', 'floorZ', 'ceilingZ', 'angle', 'pitch', 'light'];
 
-export const EXPRESSION_HELP = 'Use = before an expression in event fields. References: global("score"), local("speed"), object("id","name"), property("$self","x"), property("enemy","health"), count("enemy"), player("health"), parameter("amount"), Functions.MyFunction(args), acsvar("map", 2), acsarray("script", 1, 0), array("grid", 2, 1), arrayrows("grid"), arraycolumns("grid"), acsflat("map", 3), acsactor(3, "z"), acsactorproperty(3, 0), acssectorz(7, 0, 0, "floor"), time, dt, pi, timescale, wallclocktime, wallclockdt, tickcount, fps. Math: abs, min, max, clamp, lerp, floor, ceil, round, sqrt, pow, sin, cos, tan, atan2, distance, random, LoopIndex, LoopIndex(name). Angles in degrees: angle, anglediff, anglelerp, anglerotate. Curves: unlerp, qarp, cosp, cubic. Bits and rounding: getbit, setbit, togglebit, roundtodp, ln, log10, distance3d, choose, chooseindex. Layers: layerparallaxx, layerparallaxy, layeropacity, layerscale, layerscrollx, layerscrolly, layerelevation (each taking a layer id or name). Text: str, number, concat, upper, lower, trim, len, left, right, mid, replace, contains, find, findci, findcase, tokencount, tokenat, zeropad, stringsub, urlencode, urldecode, float, int, regexmatchcount, regexmatchat, regexsearch, regexreplace, newline. Operators: + - * / % ^ & == != < <= > >= && || ! and condition ? yes : no. Trigonometry uses radians; text indexes start at zero.';
+export const EXPRESSION_HELP = 'Use = before an expression in event fields. References: global("score"), local("speed"), object("id","name"), property("$self","x"), property("enemy","health"), count("enemy"), player("health"), parameter("amount"), Functions.MyFunction(args), dictionary("name","key"), dictionaryhaskey("name","key"), dictionarykeycount("name"), dictionarykeyat("name", index), acsvar("map", 2), acsarray("script", 1, 0), array("grid", 2, 1), arrayrows("grid"), arraycolumns("grid"), acsflat("map", 3), acsactor(3, "z"), acsactorproperty(3, 0), acssectorz(7, 0, 0, "floor"), time, dt, pi, timescale, wallclocktime, wallclockdt, tickcount, fps. Math: abs, min, max, clamp, lerp, floor, ceil, round, sqrt, pow, sin, cos, tan, atan2, distance, random, LoopIndex, LoopIndex(name). Angles in degrees: angle, anglediff, anglelerp, anglerotate. Curves: unlerp, qarp, cosp, cubic. Bits and rounding: getbit, setbit, togglebit, roundtodp, ln, log10, distance3d, choose, chooseindex. Layers: layerparallaxx, layerparallaxy, layeropacity, layerscale, layerscrollx, layerscrolly, layerelevation (each taking a layer id or name). Text: str, number, concat, upper, lower, trim, len, left, right, mid, replace, contains, find, findci, findcase, tokencount, tokenat, zeropad, stringsub, urlencode, urldecode, float, int, regexmatchcount, regexmatchat, regexsearch, regexreplace, newline. Operators: + - * / % ^ & == != < <= > >= && || ! and condition ? yes : no. Trigonometry uses radians; text indexes start at zero.';
 /** Does `text` match a regular expression? Shared with the "text matches a regular expression"
  *  condition, so a rule and an expression compile their patterns the same way. */
 export function matchesRegex(text, pattern, flags = '') {
@@ -264,7 +265,10 @@ const references = { global: 1, local: 1, object: 2, property: 2, player: 1, set
   // A layer's own look, by id or by name. The manual's `LayerScale`, `LayerOpacity` and the
   // parallax pair, which a rule can read to keep something in step with the background.
   layerparallaxx: 1, layerparallaxy: 1, layeropacity: 1, layerscale: 1,
-  layerscrollx: 1, layerscrolly: 1, layerelevation: 1 };
+  layerscrollx: 1, layerscrolly: 1, layerelevation: 1,
+  // A dictionary's value by key, and the questions a rule asks about it. A missing key reads as
+  // an empty string, which is the manual's answer.
+  dictionary: 2, dictionaryhaskey: 2, dictionarykeycount: 1, dictionarykeyat: 2 };
 /**
  * Reads that ask the running level a question, the way a compiled script's `GetActorZ`,
  * `GetActorProperty` and `GetSectorFloorZ` do. Their name argument is a literal (a property,
@@ -331,6 +335,23 @@ export function expressionContext(project, event, state, dt = 0, { selection } =
   function variable(record, name) {
     if (forbidden.has(name) || !Object.hasOwn(record, name)) throw new Error(`Expression references unknown variable: ${name}`);
     return record[name];
+  }
+  /**
+   * A dictionary, read the way a rule writes it: `dictionary("story", "seen_intro")`. The live
+   * record is the runtime's, so a value a rule wrote earlier in the same frame is already there;
+   * with no game running the authored project answers, which is what the editor previews.
+   */
+  function dictionaryValue(kind, args) {
+    const dictionaries = state?.dictionaries || authoredDictionaries();
+    const name = String(args[0]);
+    if (kind === 'dictionarykeycount') return dictionaryKeyCount(dictionaries, name);
+    if (kind === 'dictionarykeyat') return dictionaryKeyAt(dictionaries, name, args[1]);
+    if (kind === 'dictionaryhaskey') return hasDictionaryKey(dictionaries, name, String(args[1]));
+    return readDictionaryValue(dictionaries, name, String(args[1]));
+  }
+  function authoredDictionaries() {
+    return Object.fromEntries(Object.entries(project.dictionaries || {})
+      .map(([name, dictionary]) => [name, dictionary.entries || {}]));
   }
   /**
    * A world layer's setting, named by id or by name: the manual's layer expressions, over the
@@ -406,6 +427,7 @@ export function expressionContext(project, event, state, dt = 0, { selection } =
         return host.getSectorZ(numbers[0], numbers[1], numbers[2], name === 'ceiling') | 0;
       }
       if (kind.startsWith('layer')) return layerValue(kind, args[0]);
+      if (kind.startsWith('dictionary')) return dictionaryValue(kind, args);
       if (kind === 'acsvar') return readAcsVariable(state, args[0], Number(args[1]) || 0);
       if (kind === 'acsflat') return readAcsString(state, args[0], Number(args[1]) || 0);
       if (kind === 'acsarray') return readAcsArray(state, args[0], Number(args[1]) || 0, Number(args[2]) || 0);
@@ -512,6 +534,13 @@ function checkCall(node, context) {
       throw new Error('array needs a literal quoted array name');
     return;
   }
+  // A dictionary is named literally; its key may be computed, because building a key from a
+  // counter is the point of having one — `dictionary("story", "chapter_" & number(n))`.
+  if (['dictionary', 'dictionaryhaskey', 'dictionarykeyat', 'dictionarykeycount'].includes(node.name)) {
+    if (node.args[0]?.op !== 'literal' || typeof node.args[0].value !== 'string')
+      throw new Error(`${node.name} needs a literal quoted dictionary name`);
+    return;
+  }
   // `acsactorproperty(tid, index)` and `acsarray(index, row, column)` name what they read with
   // numbers, so they are not part of the "literal quoted name" rule.
   if (count && node.name !== 'acsactorproperty' && node.args.some(arg => arg.op !== 'literal' || typeof arg.value !== 'string'))
@@ -556,7 +585,11 @@ export function validateExpression(value, context) {
         throw new Error(`Unknown expression symbol: ${node.name}`);
     } else if (node.op === 'call') {
       checkCall(node, context); node.args.forEach(visit);
-      if (references[node.name]) context.reference(node.name, node.args.map(arg => arg.value));
+      // A reference whose arguments are computed cannot be checked against the project while it is
+      // being written — the runtime still checks it — and asking anyway used to pass `undefined`
+      // into the reader and refuse a perfectly good expression.
+      if (references[node.name] && node.args.every(arg => arg.op === 'literal'))
+        context.reference(node.name, node.args.map(arg => arg.value));
     } else if (node.op === 'unary') visit(node.value);
     else if (node.op === 'binary') { visit(node.left); visit(node.right); }
     else { visit(node.condition); visit(node.yes); visit(node.no); }

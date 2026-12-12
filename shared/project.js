@@ -19,6 +19,7 @@ import { validateHUD, validateHUDProperty, MAX_HUD_ELEMENTS, MAIN_HUD_SCREEN } f
 import { WEAPONS } from './player-state.js';
 import { isExpression, validateExpression, validateVariables, scalar, expressionContext } from './expressions.js';
 import { validateArrays, arrayShape } from './arrays.js';
+import { validateDictionaries, isDictionaryKey, MAX_VALUE_NUMBER, MAX_VALUE_TEXT } from './dictionaries.js';
 import { validateShaders } from './shaders.js';
 import { POST_FX_BY_KIND, validatePostFx } from './post-fx.js';
 import { AREA_SHAPES } from './areas.js';
@@ -1660,6 +1661,7 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
   if (sectors.length) sectorGeometry(project);
   validateVariables(project.variables);
   validateArrays(project.arrays, assert);
+  validateDictionaries(project.dictionaries, assert);
   if (project.playerControl !== undefined) assert(['legacy', 'events'].includes(project.playerControl), 'Unknown player control mode');
   // Addons before the rules: an event may name a command an addon adds, and a manifest this build
   // cannot read has to be reported before anything tries to resolve one.
@@ -1955,6 +1957,13 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
       if (['playerInArea', 'playerEnteredArea'].includes(command.type)) {
         assert(targetEntities(command.entityId).some(entity => entity.area !== undefined),
           'Area condition requires an object with an interaction area');
+      }
+      if (definition.dictionary) {
+        // The same check on the condition side: a rule that asks about a dictionary the project
+        // does not have would stop the game the first time it ran.
+        assert(project.dictionaries?.[command.dictionary], 'Command references an unknown dictionary');
+        if (command.key !== undefined) assert(isDictionaryKey(command.key), 'Dictionary keys are 1-80 characters');
+        if (command.value !== undefined && isExpression(command.value)) expression(command.value);
       }
       if (command.type === 'waitForSignal') {
         // A wait names the signal it is waiting for, and that name is the only thing it carries:
@@ -2274,6 +2283,15 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
           scalar(action.value);
           assert(typeof action.value === type, `Array "${action.array}" holds ${type}s`);
         }
+      }
+      if (engineCommand(action.type, project)?.dictionary) {
+        assert(project.dictionaries?.[action.dictionary], 'Action references an unknown dictionary');
+        if (action.key !== undefined) assert(isDictionaryKey(action.key), 'Dictionary keys are 1-80 characters');
+        if (action.type !== 'setDictionaryValue') { /* nothing else carries a value */ }
+        else if (isExpression(action.value)) expression(action.value);
+        else if (typeof action.value === 'number')
+          assert(Number.isFinite(action.value) && Math.abs(action.value) <= MAX_VALUE_NUMBER, 'Dictionary numbers must be finite');
+        else assert(typeof action.value === 'string' && action.value.length <= MAX_VALUE_TEXT, 'Dictionary values are numbers or text');
       }
       if (action.type === 'teleport') {
         numberOrExpression(action.x, 'Teleport X');

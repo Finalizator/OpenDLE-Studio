@@ -167,6 +167,13 @@ test('every Engine command has shared editor defaults and validates after adding
       if ('preset' in value) value.preset = 'preset_day';
       if ('assetId' in value) value.assetId = 'sky_image';
     }
+    // A dictionary command needs a dictionary to act on, the same way an array action needs a grid.
+    if (command.dictionary) {
+      project.dictionaries = { test_dict: { entries: { test_key: 0 } } };
+      value.dictionary = 'test_dict';
+      if ('key' in value) value.key = 'test_key';
+      if (value.value === undefined) value.value = 0;
+    }
     // An array action needs a grid to act on, the same way a HUD action needs an element.
     if (command.array) {
       project.arrays = { test_grid: { type: 'number', cells: [[0, 0], [0, 0]] } };
