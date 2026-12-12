@@ -88,6 +88,26 @@ action — and the map's own geometry still gives the depth, with sprites and pl
 What a Construct layout has and this does not: **layers with their own parallax, scroll, scale and
 opacity**, a 2D-only authoring surface (no sectors), and the layer/layout expressions.
 
+### Layer parallax — the plan for the last 2D piece
+
+`project.worldLayers` currently carries `{ id, name, visible, locked }` and members point at it
+with `worldLayerId` (entities, walls and sectors alike). Construct's layer also has a **parallax
+factor, a scroll offset, a scale and an opacity**, and that is what makes a 2D layout have depth:
+
+1. `shared/world-tools.js`: add `parallaxX`/`parallaxY` (0-2, default 1), `elevation` (z offset,
+   default 0) and `opacity` (0-1, default 1) to `createWorldLayer`/`setWorldLayer`, with the same
+   clamping the other fields get, and validate them in `shared/project.js`.
+2. A pure helper `layerTransform(layer, cameraWorld)` returning `{ dx, dy, dz, opacity }` where
+   `dx = -(1 - parallaxX) * cameraWorld.x` (parallax 1 moves with the world, 0 is fixed to the
+   screen) — unit-tested, because this is the arithmetic that has to be right.
+3. `public/render.js`: the three per-frame placement sites for models, sprites and sprite planes
+   add that offset to the world position and multiply the material opacity. Guard it so a project
+   whose layers are all at the defaults skips the work entirely.
+4. The World layers panel gets the three fields; `layer_set` (tools) gets them too.
+5. Verification: `sceneStats()`-style read-back of a node's world position in the CDP harness, not
+   a screenshot — assert a sprite on a parallax-0 layer keeps its world position while the camera
+   moves twice as far, and one on parallax-1 moves with it.
+
 ## Suggested order for what is left
 
 1. The remaining pick conditions and ordered `For each` — small additions to `matchCondition`, and
