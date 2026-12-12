@@ -72,3 +72,21 @@ test('layer settings are stored clamped and validated', () => {
   stored.opacity = 3;
   assert.throws(() => validateProject(project), /opacity/);
 });
+
+test('a constant variable is readable but never assigned', async () => {
+  const { installEngineScripts } = await import('../shared/engine-script.js');
+  const project = installEngineScripts(createProject(), { includeHUD: false });
+  project.events = [];
+  project.variables.limit = 10;
+  project.constants = ['limit'];
+  project.events.push({ id: 'ev_write', enabled: true, once: false, condition: { type: 'always' }, conditions: [],
+    actions: [{ type: 'addVariable', variable: 'limit', value: 1 }] });
+  assert.throws(() => validateProject(project), /constant/);
+  // Reading and comparing it is fine, which is what a constant is for.
+  project.events[0].actions = [{ type: 'setVariable', variable: 'score', value: { expr: 'global("limit") + 1' } }];
+  validateProject(project);
+  // A constant whose variable was deleted is dropped rather than making the document unopenable.
+  project.constants = ['gone'];
+  validateProject(project);
+  assert.deepEqual(project.constants, []);
+});

@@ -6459,9 +6459,10 @@ world, 0 pins it while the camera moves, and the offset is `-(1 - parallax) × c
 working the offset out each frame; a project whose layers are all at their defaults skips the work
 entirely. A layer marked **As interface** places its members relative to the camera instead, so a
 2D scene can be laid over the 3D view as UI — its `elevation` picks how far in front of the camera
-it sits. Layer opacity is stored and validated but not yet applied (materials are shared), and
-walls and floors do not go through the transform: both are listed in
-[construct-parity.md](./Docs/construct-parity.md).
+it sits, and its sprites are drawn with the depth test off so a wall cannot cut a hole in it.
+Opacity multiplies: a sprite on a faded layer gets its own copy of the shared material rather than
+fading every sprite that uses it. Layer scale, walls and floors on a layer, and blend modes are
+listed in [construct-parity.md](./Docs/construct-parity.md).
 
 ### Expressions and predicates
 

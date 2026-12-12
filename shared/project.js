@@ -1741,6 +1741,13 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
     if (group.color !== undefined) assert(colorPattern.test(group.color), 'Group colour must be #rrggbb');
     if (group.textColor !== undefined) assert(colorPattern.test(group.textColor), 'Group text colour must be #rrggbb');
   }
+  // Constant variables: readable and comparable everywhere, never assigned. A name that no longer
+  // exists is dropped rather than refusing the whole project — deleting a variable should not make
+  // a document unopenable, and the editor's own removal path clears the flag.
+  const constants = project.constants || [];
+  array(constants, 'Constant variables', 100);
+  for (const name of constants) assert(typeof name === 'string' && name.length <= 80, 'Constant variable names must be text');
+  project.constants = constants.filter(name => Object.hasOwn(project.variables || {}, name));
   // World layers: a name, what the editor may do with them, and how they are drawn. A layer that
   // carries nonsense (a parallax of "far", an opacity of 3) would reach the renderer, so the
   // numbers are checked here like every other authored number.
@@ -1757,6 +1764,7 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
     for (const key of ['parallaxX', 'parallaxY']) if (layer[key] !== undefined) number(layer[key], `Layer ${layer.name} parallax`, 0, 4);
     if (layer.elevation !== undefined) number(layer.elevation, `Layer ${layer.name} elevation`, -32768, 32768);
     if (layer.opacity !== undefined) number(layer.opacity, `Layer ${layer.name} opacity`, 0, 1);
+    for (const key of ['scrollX', 'scrollY']) if (layer[key] !== undefined) number(layer[key], `Layer ${layer.name} scroll`, -65536, 65536);
   }
   const functions = project.functions || [];
   array(functions, 'Functions', 100);
@@ -2224,6 +2232,8 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
         if (action.storeIn) assert(variableExists(action.storeIn), 'A function result must be stored in an existing variable');
       }
       if (action.type === 'setReturnValue') assert(!isExpression(action.value) || true, '');
+      if (['setVariable', 'addVariable', 'subtractVariable'].includes(action.type))
+        assert(!(project.constants || []).includes(action.variable), `${action.variable} is a constant and cannot be changed`);
       if (['setVariable', 'addVariable', 'subtractVariable'].includes(action.type)) {
         assert(variableExists(action.variable),
           gameWide ? `Event "${event.name || event.id}" runs on every level, so the variable "${action.variable}" has to exist on all of them`

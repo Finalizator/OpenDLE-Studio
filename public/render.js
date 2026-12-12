@@ -1111,7 +1111,7 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       const map = new Map((project.worldLayers || []).map(layer => [layer.id, layer]));
       const looked = new Map();
       for (const [id, layer] of map) looked.set(id, Boolean(layer.parallaxX !== undefined || layer.parallaxY !== undefined ||
-        layer.elevation || layer.opacity !== undefined || layer.ui));
+        layer.elevation || layer.opacity !== undefined || layer.scrollX || layer.scrollY || layer.ui));
       layerTable = { source: project.worldLayers, map, looked };
     }
     return layerTable;
@@ -2659,6 +2659,8 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       if (!map) sprite.visible = false;
       sprite.userData.selection = { kind: 'entity', id: entity.id };
       trackScreen(sprite, material);
+      // The opacity the sprite was authored with; a layer multiplies it (see the update loop).
+      sprite.userData.baseOpacity = material.opacity ?? 1;
       scene.add(sprite); sprites.set(entity.id, sprite);
       spriteList.push({ id: entity.id, sprite, frame: undefined, flip: false, scale: 0, red: 0, green: 0, blue: 0 });
     }
@@ -4204,7 +4206,9 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         if (!entity) continue;
         const sector = sectorOf(entity);
         const anchor = entity.z ?? (sector?.floorHeight || 0) + (entity.elevation || 0);
-        entry.mesh.position.set(entity.x, anchor + entity.panel.height / 2, entity.y);
+        const look = layerFor(entity);
+        entry.mesh.position.set(entity.x + (look?.dx || 0), anchor + entity.panel.height / 2 + (look?.dz || 0),
+          entity.y + (look?.dy || 0));
         if (entity.rotation) entry.mesh.quaternion.fromArray(modelOrientation(entity));
         else entry.mesh.rotation.set(0, -(entity.angle || 0) * Math.PI / 180, 0);
       }
@@ -4281,6 +4285,36 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         const look = layerFor(entity);
         sprite.position.set(placement.centre.x + (look?.dx || 0), placement.centre.y + (look?.dz || 0),
           placement.centre.z + (look?.dy || 0));
+        // A layer's opacity multiplies the sprite's own, and a UI layer draws over the world
+        // instead of into it. Both need a material of this sprite's own: the material is shared
+        // with every sprite of the same kind until a layer asks for something different, and
+        // fading a background must not fade the characters standing on it.
+        const layered = look && (look.opacity !== 1 || look.onTop);
+        if (layered) {
+          if (!sprite.userData.ownMaterial) {
+            sprite.material = cloneNodeMaterial(sprite.material);
+            sprite.userData.ownMaterial = true;
+            materials.add(sprite.material);
+          }
+          const wanted = (sprite.userData.baseOpacity ?? 1) * look.opacity;
+          if (Math.abs((sprite.material.opacity ?? 1) - wanted) > 1e-4) sprite.material.opacity = wanted;
+          // An interface layer is drawn in front of the world, and the depth test is what would
+          // otherwise let a wall cut a hole in it.
+          if (sprite.material.depthTest === look.onTop) {
+            sprite.material.depthTest = !look.onTop;
+            sprite.material.depthWrite = !look.onTop;
+            sprite.material.needsUpdate = true;
+          }
+          sprite.renderOrder = look.onTop ? 10 : 0;
+        } else if (sprite.userData.ownMaterial) {
+          // The layer went back to plain: restore what the sprite was authored with.
+          const base = sprite.userData.baseOpacity ?? 1;
+          if (Math.abs((sprite.material.opacity ?? 1) - base) > 1e-4) sprite.material.opacity = base;
+          if (sprite.material.depthTest === false) {
+            sprite.material.depthTest = true; sprite.material.depthWrite = true; sprite.material.needsUpdate = true;
+          }
+          sprite.renderOrder = 0;
+        }
         // Report the first enemy sprites so a log can answer "why is it drawn buried"
         // with the real numbers instead of a guess.
         if (sector && !editor && report.length < 4 && entity.type === 'enemy') report.push({

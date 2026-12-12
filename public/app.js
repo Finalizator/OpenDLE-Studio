@@ -4807,11 +4807,18 @@ function renderEventVariables() {
         set(next, `${name} set`);
       }));
     }
+    // A constant is readable and comparable everywhere and never assigned; the checkbox writes the
+    // name into `project.constants`, which validation reads.
+    row.append(checkbox('Constant', (project.constants || []).includes(name), constant => edit(next => {
+      next.constants = [...(next.constants || [])].filter(entry => entry !== name);
+      if (constant) next.constants.push(name);
+    }, constant ? `${name} is a constant` : `${name} can change`)));
     row.append(button('Remove', () => edit(next => {
       if (next.events.some(event => [...eventConditions(event), ...event.actions].some(command =>
         command.variable === name || (isExpression(command.value) && command.value.expr.includes(`global("${name}")`)))))
         throw new Error(`${name} is still used by a rule; remove those references first`);
       delete next.variables[name];
+      next.constants = (next.constants || []).filter(entry => entry !== name);
     }, `${name} removed`), 'danger'));
     list.append(row);
   }
@@ -6584,7 +6591,9 @@ function renderWorldLayers() {
     numbers.append(numberField('Parallax X', 'parallaxX', '0.05', 0, 4, 1),
       numberField('Parallax Y', 'parallaxY', '0.05', 0, 4, 1),
       numberField('Elevation', 'elevation', '8', -32768, 32768, 0),
-      numberField('Opacity', 'opacity', '0.05', 0, 1, 1));
+      numberField('Opacity', 'opacity', '0.05', 0, 1, 1),
+      numberField('Scroll X', 'scrollX', '8', -65536, 65536, 0),
+      numberField('Scroll Y', 'scrollY', '8', -65536, 65536, 0));
     const ui = make('button', live().ui ? 'As interface' : 'In the world');
     ui.addEventListener('click', () => {
       edit(next => setWorldLayer(next, layer.id, { ui: !live().ui }), 'Layer interface mode changed');

@@ -147,7 +147,7 @@ export function unlockWorldEntities(project, ids) {
 }
 
 /** A world layer's own look, with the defaults a project that never touched them implies. */
-export const LAYER_DEFAULTS = Object.freeze({ parallaxX: 1, parallaxY: 1, elevation: 0, opacity: 1, ui: false });
+export const LAYER_DEFAULTS = Object.freeze({ parallaxX: 1, parallaxY: 1, elevation: 0, opacity: 1, scrollX: 0, scrollY: 0, ui: false });
 
 const clampNumber = (value, low, high, fallback) => {
   const number = Number(value);
@@ -177,15 +177,19 @@ export function layerTransform(layer, camera = { x: 0, y: 0, z: 0 }) {
   const parallaxY = clampNumber(settings.parallaxY, 0, 4, 1);
   const elevation = clampNumber(settings.elevation, -32768, 32768, 0);
   const opacity = clampNumber(settings.opacity, 0, 1, 1);
+  // A layer can also be scrolled by hand, which is how a background is nudged into place.
+  const scrollX = clampNumber(settings.scrollX, -65536, 65536, 0);
+  const scrollY = clampNumber(settings.scrollY, -65536, 65536, 0);
   const camX = Number(camera?.x) || 0, camY = Number(camera?.y) || 0, camZ = Number(camera?.z) || 0;
   if (settings.ui) {
     // Screen-locked: the member keeps its place in view while the camera moves, and sits in
     // front of everything else along the camera's own axis.
-    return { dx: camX, dy: camY, dz: camZ + elevation, opacity, onTop: true };
+    return { dx: camX + scrollX, dy: camY + scrollY, dz: camZ + elevation, opacity, onTop: true };
   }
   // `+ 0` turns -0 into 0: a still layer and a moving one must compare equal when the camera has
   // not moved, and -0 makes that comparison a surprise for anyone reading the numbers.
-  return { dx: -(1 - parallaxX) * camX + 0, dy: -(1 - parallaxY) * camY + 0, dz: elevation, opacity, onTop: false };
+  return { dx: -(1 - parallaxX) * camX + scrollX + 0, dy: -(1 - parallaxY) * camY + scrollY + 0,
+    dz: elevation, opacity, onTop: false };
 }
 
 /** The transform for an object, from the layer it belongs to. */
@@ -195,7 +199,7 @@ export function transformFor(project, item, camera) {
   const layer = layers.find(entry => entry.id === (item?.worldLayerId || 'default'));
   if (!layer) return null;
   const touched = layer.parallaxX !== undefined || layer.parallaxY !== undefined || layer.elevation
-    || layer.opacity !== undefined || layer.ui;
+    || layer.opacity !== undefined || layer.scrollX || layer.scrollY || layer.ui;
   return touched ? layerTransform(layer, camera) : null;
 }
 
@@ -221,6 +225,8 @@ export function setWorldLayer(project, id, patch) {
   if (patch.parallaxY !== undefined) layer.parallaxY = clampNumber(patch.parallaxY, 0, 4, 1);
   if (patch.elevation !== undefined) layer.elevation = clampNumber(patch.elevation, -32768, 32768, 0);
   if (patch.opacity !== undefined) layer.opacity = clampNumber(patch.opacity, 0, 1, 1);
+  if (patch.scrollX !== undefined) layer.scrollX = clampNumber(patch.scrollX, -65536, 65536, 0);
+  if (patch.scrollY !== undefined) layer.scrollY = clampNumber(patch.scrollY, -65536, 65536, 0);
   if (patch.ui !== undefined) layer.ui = Boolean(patch.ui);
   if (patch.delete && id !== 'default') project.worldLayers = worldLayers(project).filter(item => item.id !== id);
   return layer;
