@@ -389,6 +389,11 @@ function queryEvents(project, input) {
       // whose only command is "always".
       ...(event.includes ? { includes: event.includes } : {}),
       sheetId: event.sheetId ?? null, groupId: event.groupId ?? null,
+      // The tree: a sub-event's parent is what decides where it runs, and a function body is a
+      // rule that only runs when called. `events_update_rule` can change both, so a reader that
+      // hid them left the agent guessing where its own edit had landed.
+      parentId: event.parentId ?? null,
+      ...(event.functionId ? { functionId: event.functionId } : {}),
       enabled: event.enabled !== false, once: Boolean(event.once),
       conditionMode: event.conditionMode || 'and', forEachType: event.forEachType ?? null,
       commands: commandTypes(event) }));

@@ -145,3 +145,19 @@ test('events_update_rule can change what events_add_rule can create', () => {
   assert.throws(() => applyTool(project, 'events_update_rule', { id: 'a', parentId: 'a1' }), /inside itself/);
   assert.equal(JSON.stringify(project.events), before);
 });
+
+test('the rule list reports the tree and function bodies an agent can now edit', () => {
+  const project = installEngineScripts(createProject(), { includeHUD: false });
+  project.events = [];
+  project.functions = [{ id: 'fn_x', name: 'X', returnType: 'none', parameters: [] }];
+  const sheet = project.eventSheets[0].id;
+  project.events.push({ id: 'parent', name: 'parent', sheetId: sheet, enabled: true, once: false,
+    condition: { type: 'always' }, actions: [] });
+  project.events.push({ id: 'child', name: 'child', sheetId: sheet, parentId: 'parent', enabled: true,
+    once: false, condition: { type: 'always' }, actions: [] });
+  project.events.push({ id: 'body', name: 'body', sheetId: sheet, functionId: 'fn_x', enabled: true,
+    once: false, condition: { type: 'always' }, actions: [] });
+  const records = applyTool(project, 'events_query', { limit: 10 }).report.records;
+  assert.deepEqual(records.map(record => [record.id, record.parentId, record.functionId ?? null]),
+    [['parent', null, null], ['child', 'parent', null], ['body', null, 'fn_x']]);
+});
