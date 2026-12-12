@@ -1,5 +1,6 @@
 import { newId } from './project.js';
 import { entityGroups, membersOf, groupEntities, ungroup } from './entity-groups.js';
+import { LAYER_DEFAULTS, LAYER_BLEND_MODES } from './layer-settings.js';
 
 export function selectedBounds(project, ids) {
   const entities = (project.map.entities || []).filter(entity => ids.includes(entity.id));
@@ -146,11 +147,7 @@ export function unlockWorldEntities(project, ids) {
   project.worldLockedEntityIds = (project.worldLockedEntityIds || []).filter(id => !wanted.has(id));
 }
 
-/** A world layer's own look, with the defaults a project that never touched them implies. */
-export const LAYER_DEFAULTS = Object.freeze({ parallaxX: 1, parallaxY: 1, elevation: 0, opacity: 1,
-  scrollX: 0, scrollY: 0, scale: 1, blend: 'normal', ui: false });
-/** How a layer blends with what is already drawn. */
-export const LAYER_BLEND_MODES = Object.freeze(['normal', 'add', 'multiply', 'screen']);
+export { LAYER_DEFAULTS, LAYER_BLEND_MODES } from './layer-settings.js';
 
 const clampNumber = (value, low, high, fallback) => {
   const number = Number(value);

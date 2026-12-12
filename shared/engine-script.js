@@ -670,6 +670,8 @@ export const ENGINE_ACTIONS = [
     { name: 'arg3', kind: 'value', value: 0, optional: true }, { name: 'arg4', kind: 'value', value: 0, optional: true }] },
   { type: 'setReturnValue', label: 'Functions: set the return value', fields: [
     { name: 'value', kind: 'value', value: 0 }] },
+  { type: 'wait', label: 'System: wait N seconds (the rest of this action list continues after)', fields: [
+    { name: 'seconds', kind: 'value', value: 1 }] },
   { type: 'setTimeScale', label: 'System: set the time scale (1 is normal, 0 freezes)', fields: [
     { name: 'value', kind: 'value', value: 1 }] },
   { type: 'stopLoop', label: 'System: stop the loop', fields: [ { name: 'name', kind: 'text', value: '', allowEmpty: true } ] },

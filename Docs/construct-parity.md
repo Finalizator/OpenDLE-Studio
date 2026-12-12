@@ -19,7 +19,8 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | System: Else | done | `elseEvent`, including chains and sub-event positions |
 | System: variables | done | `setVariable`, `addVariable`, `subtractVariable`; object variables via `setObjectVariable` / `addObjectVariable`; the sheet's **Event variables** box adds, edits and removes project variables |
 | System: time | partial | `everySeconds` and `oncePerTic` exist, and `setTimeScale` scales the game clock (0 freezes it) with `timescale`, `wallclocktime`, `wallclockdt`, `tickcount` and `fps` reading the clocks; per-object time scale is absent |
-| System: Wait / Wait for signal | partial — `emitSignal` / `onSignal` deliver signals, but `Wait` needs an action scheduler that can resume a rule mid-list, so `Wait` and `Wait for previous actions to complete` are absent |
+| System: Wait | done for actions — `wait` seconds parks the rest of the action list on `state.waits` and the phase that owns the rule resumes it as a condition-less rule with the same owner and picks. Sub-events are **not** deferred (Construct defers them too, but only because its scheduler owns the whole rule), and a `wait` in an untriggered rule restarts every tick exactly as Construct's does — the usual guard is the rule's **Once** flag or a loop |
+| System: Wait for signal / Wait for previous actions | partial — `emitSignal` / `onSignal` deliver signals; there is no "wait until signal" action and no async-completion barrier |
 | System: Trigger once while true | partial | the rule's **Once** flag does it at event level; the manual's version can sit mid-chain |
 | System: groups | done | `eventGroups` + `setGroupActive` + `groupActive` |
 | System: layers | done for the object layer — a layer carries `parallaxX`/`parallaxY` (0-4), `elevation`, `opacity`, `scrollX`/`scrollY`, `scale`, `blend` (normal/add/multiply/screen) and a `ui` flag, all edited in the World layers panel and applied to sprites, sprite planes and models through `layerTransform`. Walls and floors still draw in the level's own space (they are merged into shared static buffers) |
@@ -45,7 +46,8 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | Text (`left`/`right`/`mid`, search, tokens, `zeropad`, `stringsub`, URL encoding, `regex*`) | done |
 | Type/value conversions (`str`, `number`, `float`, `int`, `rgb*`, `HexColor`, `ColorToHexString`) | partial — colours are `#rrggbb` text here, so the numeric-colour helpers have no counterpart |
 | Time (`dt`, `time`, `fps`, `tickcount`, `timescale`, `wallclock*`) | done |
-| Layout/layer expressions (`ScrollX`, `LayerToCanvasX`, `ViewportWidth`, …) | not done — a 2D level exists (orthogonal camera following the player, `shared/level-view.js`) but layer scroll/parallax coordinates are not modelled |
+| Layer expressions (`LayerScale`, `LayerOpacity`, parallax, scroll, elevation) | done — `layerscale`, `layeropacity`, `layerparallaxx`, `layerparallaxy`, `layerscrollx`, `layerscrolly`, `layerelevation`, each taking a layer id or name and refusing an unknown one in the editor |
+| Layout/viewport expressions (`ScrollX`, `ViewportWidth`, `LayerToCanvasX`, …) | not done — a 2D level exists (orthogonal camera following the player, `shared/level-view.js`) but the viewport size is the renderer's and is not published to the runtime yet |
 | System (`LoopIndex`, `ObjectCount`, `ProjectName`) | partial — `LoopIndex` and `count(type)`; no project metadata expressions |
 | Save/loader/memory (`SaveStateJSON`, `LoadingProgress`, `ImageMemoryUsage`) | n/a |
 
@@ -117,11 +119,16 @@ opacity multiplies its own, so fading a background does not fade the characters 
 
 ## Suggested order for what is left
 
-1. The remaining pick conditions and ordered `For each` — small additions to `matchCondition`, and
-   they finish the picking model.
-2. `Ctrl`+drag duplication, then **event sheet includes** — includes change the project structure
-   and the tool catalogue, so the sheet has to be able to talk about another sheet first.
-3. Function **Copy picked** and **Asynchronous**, and calling a returning function from inside an
-   expression (Construct's `Functions.MyFunction(...)`), which needs a dotted call syntax.
-4. Group and comment colours, then BBCode in comments.
-5. `Wait` and a time scale, if the scheduler and the clock are wanted for anything else.
+1. **Walls, sectors and brushes on a layer.** The last real gap in the layer stack: their surfaces
+   are merged into shared static buffers, so a per-layer parallax has nowhere to go. It needs the
+   geometry builder to keep a batch per layer, or a per-vertex layer id the shader offsets by.
+2. **Per-object time scale** (`Set object time scale`): the game clock already scales; an
+   instance's own clock would have to reach the animation advance and the behaviour step.
+3. **`Wait` for a signal and "wait for previous actions to complete"**: both need the scheduler to
+   know a rule is suspended rather than a list being parked, which is the same rewrite async
+   functions want.
+4. **A bookmarks list and more than one sheet view** — the editor side of the sheet, not the
+   semantics.
+5. The standing verification to add: a node's world position read back through the CDP harness
+   with the camera moved, rather than a screenshot, to prove the layer transform in the running
+   view.

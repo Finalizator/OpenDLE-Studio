@@ -300,3 +300,36 @@ test('includes may revisit a sheet through two paths but never through a cycle',
   include('ev_c_a', c, b);
   assert.throws(() => validateProject(project), /cycle/);
 });
+
+// ---- Wait --------------------------------------------------------------------------------------
+
+test('a wait holds the rest of the action list and then continues it', () => {
+  const project = fixture();
+  project.variables.step = 0;
+  rule(project, 'ev_wait', { type: 'onStart' },
+    [{ type: 'setVariable', variable: 'step', value: 1 }, { type: 'wait', seconds: 0.5 },
+      { type: 'setVariable', variable: 'step', value: 2 }]);
+  validateProject(project);
+  const state = createRuntime(project);
+  const seen = [];
+  for (let frame = 0; frame < 40; frame++) { stepRuntime(project, state, 0.02, new Set()); seen.push(state.variables.step); }
+  assert.equal(seen[0], 1, 'the action before the wait ran at once');
+  assert.equal(seen[20], 1, 'and the one after it had not run half a second later');
+  assert.equal(seen.at(-1), 2, 'but it did run once the wait was up');
+});
+
+test('a wait resumes with the picks the rule had', () => {
+  const project = fixture();
+  for (let index = 0; index < 2; index++) {
+    project.map.entities.push({ id: `enemy_${index}`, name: `Enemy ${index}`, type: 'enemy',
+      x: index * 100, y: 0, angle: 0, health: 20, elevation: 0, variables: { score: 0 } });
+  }
+  rule(project, 'ev_pick_wait', { type: 'pickNth', objectType: 'enemy', index: 0, from: 'start' },
+    [{ type: 'wait', seconds: 0.1 }, { type: 'addPickedVariable', objectType: 'enemy', variable: 'score', value: 1 }],
+    { once: true });
+  validateProject(project);
+  const state = createRuntime(project);
+  for (let frame = 0; frame < 20; frame++) stepRuntime(project, state, 1 / 60, new Set());
+  const scores = state.entities.filter(entity => entity.type === 'enemy').map(entity => entity.variables.score);
+  assert.deepEqual(scores, [1, 0], 'only the instance picked before the wait was still picked after it');
+});

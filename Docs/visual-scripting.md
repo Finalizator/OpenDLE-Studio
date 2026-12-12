@@ -356,6 +356,22 @@ its own values. Both are validated against the declaration, so an unknown functi
 that does not exist or a `storeIn` variable that does not exist are refused while the rule is
 being written.
 
+A function's value is also readable **inside an expression**, with the manual's dotted call:
+`Functions.Double(21)` in any `=` field runs the function and substitutes its return value, so a
+returning function can be used in a condition, in a comparison or in the middle of arithmetic
+without a variable to hold it. The name and the argument count are checked when the rule is
+validated; at run time the call is the same one `callFunction` makes, so `parameter()` and the
+scope stack behave identically.
+
+### Waiting
+
+`wait` holds the rest of the action list for the number of seconds it names and then continues it,
+while every other rule keeps running: the classic "open the door, wait, close it" without a timer
+and a flag. The remainder of the list is resumed by the phase that owns the rule, as a synthetic
+rule with no conditions and the same owner and picks, so `$self` and a narrowed instance set still
+mean what they meant when the rule started. Sub-events are **not** deferred — they run with the
+parent as usual — so a delayed step belongs in the action list, not in a child rule.
+
 ### Including another sheet
 
 **Include sheet** in the sheet toolbar adds an *include row*: this sheet runs the named sheet's
@@ -1138,6 +1154,7 @@ keep their existing global-variable output.
 | subtractVariable | `subtractVariable` | — | — |
 | stop the loop | `stopLoop` | — | name |
 | set the time scale (1 normal, 0 freezes) | `setTimeScale` | — | value |
+| wait N seconds (rest of this action list continues after) | `wait` | — | seconds |
 | call a function | `callFunction` | — | function, storeIn, arg1-arg4 |
 | set the return value (inside a function) | `setReturnValue` | — | value |
 | teleport | `teleport` | — | — |

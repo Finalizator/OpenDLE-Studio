@@ -93,6 +93,11 @@ const omitted = new Set(['physics', 'scripts', 'saveSlots', 'saveStatus', 'pendi
   // about the session, not the game, and restoring them would make a save claim a history it
   // did not have.
   'wallDt', 'ticks',
+  // A parked `wait` list is control flow, not game state: a save taken while a rule is waiting
+  // resumes after the wait rather than mid-list, which is the same place a reload of the level
+  // would be in.
+  'waits',
+  'expressionFunctions',
   // A function call is a stack of scopes that exists while the call runs, and the phase's own
   // visitor and caller are functions the loader could not encode: all three are rebuilt.
   'functionStack', 'runNestedRule', 'callFunction']);

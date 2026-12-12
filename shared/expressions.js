@@ -3,6 +3,7 @@ import { INSTANCE_PICKABLE_TYPES, INSTANCE_PROPERTY_NAMES, readInstanceProperty 
 import { PLAYER_STATS } from './player-state.js';
 import { readAcsVariable, readAcsString, readAcsArray } from './acs-state.js';
 import { arrayShape, readArrayCell } from './arrays.js';
+import { LAYER_DEFAULTS } from './layer-settings.js';
 
 // Names an expression reads as something else. `time` in a rule means the level clock, so a
 // variable called `time` could be written and then never read — the expression answered the clock
@@ -13,7 +14,7 @@ const forbidden = new Set(['__proto__', 'prototype', 'constructor',
 /** The actor values `acsactor(tid, "…")` can read: the ones the ACS opcodes read. */
 export const ACTOR_VALUE_KINDS = ['x', 'y', 'z', 'floorZ', 'ceilingZ', 'angle', 'pitch', 'light'];
 
-export const EXPRESSION_HELP = 'Use = before an expression in event fields. References: global("score"), local("speed"), object("id","name"), property("$self","x"), property("enemy","health"), count("enemy"), player("health"), parameter("amount"), acsvar("map", 2), acsarray("script", 1, 0), array("grid", 2, 1), arrayrows("grid"), arraycolumns("grid"), acsflat("map", 3), acsactor(3, "z"), acsactorproperty(3, 0), acssectorz(7, 0, 0, "floor"), time, dt, pi, timescale, wallclocktime, wallclockdt, tickcount, fps. Math: abs, min, max, clamp, lerp, floor, ceil, round, sqrt, pow, sin, cos, tan, atan2, distance, random, LoopIndex, LoopIndex(name). Angles in degrees: angle, anglediff, anglelerp, anglerotate. Curves: unlerp, qarp, cosp, cubic. Bits and rounding: getbit, setbit, togglebit, roundtodp, ln, log10, distance3d, choose, chooseindex. Text: str, number, concat, upper, lower, trim, len, left, right, mid, replace, contains, find, findci, findcase, tokencount, tokenat, zeropad, stringsub, urlencode, urldecode, float, int, regexmatchcount, regexmatchat, regexsearch, regexreplace, newline. Operators: + - * / % ^ & == != < <= > >= && || ! and condition ? yes : no. Trigonometry uses radians; text indexes start at zero.';
+export const EXPRESSION_HELP = 'Use = before an expression in event fields. References: global("score"), local("speed"), object("id","name"), property("$self","x"), property("enemy","health"), count("enemy"), player("health"), parameter("amount"), Functions.MyFunction(args), acsvar("map", 2), acsarray("script", 1, 0), array("grid", 2, 1), arrayrows("grid"), arraycolumns("grid"), acsflat("map", 3), acsactor(3, "z"), acsactorproperty(3, 0), acssectorz(7, 0, 0, "floor"), time, dt, pi, timescale, wallclocktime, wallclockdt, tickcount, fps. Math: abs, min, max, clamp, lerp, floor, ceil, round, sqrt, pow, sin, cos, tan, atan2, distance, random, LoopIndex, LoopIndex(name). Angles in degrees: angle, anglediff, anglelerp, anglerotate. Curves: unlerp, qarp, cosp, cubic. Bits and rounding: getbit, setbit, togglebit, roundtodp, ln, log10, distance3d, choose, chooseindex. Layers: layerparallaxx, layerparallaxy, layeropacity, layerscale, layerscrollx, layerscrolly, layerelevation (each taking a layer id or name). Text: str, number, concat, upper, lower, trim, len, left, right, mid, replace, contains, find, findci, findcase, tokencount, tokenat, zeropad, stringsub, urlencode, urldecode, float, int, regexmatchcount, regexmatchat, regexsearch, regexreplace, newline. Operators: + - * / % ^ & == != < <= > >= && || ! and condition ? yes : no. Trigonometry uses radians; text indexes start at zero.';
 /** Does `text` match a regular expression? Shared with the "text matches a regular expression"
  *  condition, so a rule and an expression compile their patterns the same way. */
 export function matchesRegex(text, pattern, flags = '') {
@@ -59,7 +60,7 @@ export function parseExpression(source) {
     if (number) { cursor += number[0].length; return token = { type: 'literal', value: scalar(Number(number[0])) }; }
     const name = /^[a-zA-Z_][a-zA-Z0-9_]*/.exec(rest);
     if (name) { cursor += name[0].length; return token = { type: 'name', value: name[0] }; }
-    const op = /^(==|!=|<=|>=|&&|\|\||[+\-*/%^&!<>()?:,])/.exec(rest);
+    const op = /^(==|!=|<=|>=|&&|\|\||[+\-*/%^&!<>()?:,.])/.exec(rest);
     if (!op) throw new Error(`Unexpected expression character at ${cursor}`);
     cursor += op[0].length; return token = { type: 'op', value: op[0] };
   };
@@ -71,7 +72,17 @@ export function parseExpression(source) {
     else if (token.type === 'op' && token.value === '(') { next(); left = expression(); take(')'); }
     else if (token.type === 'literal') { left = { op: 'literal', value: token.value, start: token.start, end: token.end }; next(); }
     else if (token.type === 'name') {
-      const name = token.value; next();
+      let name = token.value; next();
+      // Construct calls a function from an expression as `Functions.Name(...)`: one namespace, so
+      // the dotted form is accepted for it and refused for anything else rather than silently
+      // reading as a number.
+      if (token.type === 'op' && token.value === '.') {
+        if (name.toLowerCase() !== 'functions') throw new Error(`Unknown expression namespace: ${name}`);
+        next();
+        if (token.type !== 'name') throw new Error('Expected a function name after "."');
+        name = `Functions.${token.value}`;
+        next();
+      }
       if (token.type === 'op' && token.value === '(') {
         next(); const args = [];
         if (token.type !== 'op' || token.value !== ')') do { args.push(expression()); if (token.type !== 'op' || token.value !== ',') break; next(); } while (true);
@@ -249,7 +260,11 @@ const textFunctions = {
 const references = { global: 1, local: 1, object: 2, property: 2, player: 1, setting: 1, count: 1, parameter: 1, acsvar: 2, acsflat: 2, acsarray: 3,
   // A project array: named like a variable, indexed by row and column. `arrayrows`/`arraycolumns`
   // give its size, so a loop over a grid can ask instead of hard-coding the numbers.
-  array: 3, arrayrows: 1, arraycolumns: 1 };
+  array: 3, arrayrows: 1, arraycolumns: 1,
+  // A layer's own look, by id or by name. The manual's `LayerScale`, `LayerOpacity` and the
+  // parallax pair, which a rule can read to keep something in step with the background.
+  layerparallaxx: 1, layerparallaxy: 1, layeropacity: 1, layerscale: 1,
+  layerscrollx: 1, layerscrolly: 1, layerelevation: 1 };
 /**
  * Reads that ask the running level a question, the way a compiled script's `GetActorZ`,
  * `GetActorProperty` and `GetSectorFloorZ` do. Their name argument is a literal (a property,
@@ -317,8 +332,43 @@ export function expressionContext(project, event, state, dt = 0, { selection } =
     if (forbidden.has(name) || !Object.hasOwn(record, name)) throw new Error(`Expression references unknown variable: ${name}`);
     return record[name];
   }
+  /**
+   * A world layer's setting, named by id or by name: the manual's layer expressions, over the
+   * layers the World layers panel edits. A layer that does not exist is refused while the rule is
+   * being written rather than answering zero in play.
+   */
+  function layerValue(kind, name) {
+    const wanted = String(name ?? 'default').trim().toLowerCase();
+    const layer = (project.worldLayers || []).find(item => item.id.toLowerCase() === wanted
+      || String(item.name || '').toLowerCase() === wanted);
+    if (!layer) throw new Error(`Expression names an unknown layer: ${name}`);
+    const settings = { ...LAYER_DEFAULTS, ...layer };
+    const field = { layerparallaxx: 'parallaxX', layerparallaxy: 'parallaxY', layeropacity: 'opacity',
+      layerscale: 'scale', layerscrollx: 'scrollX', layerscrolly: 'scrollY', layerelevation: 'elevation' }[kind];
+    return Number(settings[field]) || 0;
+  }
+  /**
+   * `Functions.Name(args)` — a call into the project's own functions from inside an expression.
+   *
+   * Validation answers 0 and only checks the name and the count, because a function is not run
+   * while a rule is being edited. In play the runtime lends `state.expressionFunctions`, which runs
+   * the function's rules and hands back what `setReturnValue` left, the same value the
+   * `callFunction` action stores.
+   */
+  function functionCall(name, args, { validate } = {}) {
+    const wanted = name.slice('Functions.'.length).toLowerCase();
+    const fn = (project.functions || []).find(item => item.name.toLowerCase() === wanted);
+    if (!fn) throw new Error(`Expression calls an unknown function: ${name}`);
+    const declared = (fn.parameters || []).length;
+    if (args.length > declared)
+      throw new Error(`${fn.name} takes ${declared} parameter${declared === 1 ? '' : 's'}, not ${args.length}`);
+    if (validate) return 0;
+    if (!state?.expressionFunctions) throw new Error(`${fn.name} cannot be called before the game runs`);
+    return state.expressionFunctions(fn, args);
+  }
   return {
     time: state?.time ?? 0, dt,
+    functionCall,
     // The clock reads that ignore the time scale: what the browser measured, not what the game ran.
     // These are getters because an action earlier in the same list can change the scale: a rule
     // that sets it and then reads it must see the value it just set.
@@ -355,6 +405,7 @@ export function expressionContext(project, event, state, dt = 0, { selection } =
         if (kind === 'acsactor') return host.getActor(numbers[0], name, 'player') | 0;
         return host.getSectorZ(numbers[0], numbers[1], numbers[2], name === 'ceiling') | 0;
       }
+      if (kind.startsWith('layer')) return layerValue(kind, args[0]);
       if (kind === 'acsvar') return readAcsVariable(state, args[0], Number(args[1]) || 0);
       if (kind === 'acsflat') return readAcsString(state, args[0], Number(args[1]) || 0);
       if (kind === 'acsarray') return readAcsArray(state, args[0], Number(args[1]) || 0, Number(args[2]) || 0);
@@ -402,7 +453,15 @@ export function expressionContext(project, event, state, dt = 0, { selection } =
     return byId.length ? byId : project.map.entities.filter(entity => entity.type === id);
   }
 }
-function checkCall(node) {
+const FUNCTION_CALL = /^Functions\.[A-Za-z_][A-Za-z0-9_]*$/;
+function checkCall(node, context) {
+  // A call into the project's own functions has no fixed arity here: the sheet is asked, and it
+  // answers from the function the author declared.
+  if (FUNCTION_CALL.test(node.name)) {
+    if (!context?.functionCall) throw new Error(`${node.name} needs the project to say what it is`);
+    context.functionCall(node.name, node.args.map(arg => arg.value), { validate: true });
+    return;
+  }
   if (forbidden.has(node.name) || !Object.hasOwn(functions, node.name) && !Object.hasOwn(textFunctions, node.name) &&
     !Object.hasOwn(references, node.name) && !Object.hasOwn(hostedReads, node.name) &&
     !Object.hasOwn(variadic, node.name) && node.name !== 'random') throw new Error(`Unknown expression function: ${node.name}`);
@@ -496,7 +555,7 @@ export function validateExpression(value, context) {
         'timescale', 'tickcount', 'fps'].includes(node.name))
         throw new Error(`Unknown expression symbol: ${node.name}`);
     } else if (node.op === 'call') {
-      checkCall(node); node.args.forEach(visit);
+      checkCall(node, context); node.args.forEach(visit);
       if (references[node.name]) context.reference(node.name, node.args.map(arg => arg.value));
     } else if (node.op === 'unary') visit(node.value);
     else if (node.op === 'binary') { visit(node.left); visit(node.right); }
@@ -519,9 +578,10 @@ export function evaluateExpression(value, context) {
         fps: context.wallclockdt > 0 ? Math.round(1 / context.wallclockdt) : 0 }[node.name];
       if (node.name === 'fps') result = context.wallclockdt > 0 ? Math.round(1 / context.wallclockdt) : 0;
     } else if (node.op === 'call') {
-      checkCall(node);
+      checkCall(node, context);
       const args = node.args.map(evaluate);
-      if (references[node.name] || hostedReads[node.name]) result = context.reference(node.name, args);
+      if (FUNCTION_CALL.test(node.name)) result = context.functionCall(node.name, args, { validate: false });
+      else if (references[node.name] || hostedReads[node.name]) result = context.reference(node.name, args);
       else if (node.name === 'random') {
         if (args.length === 1) {
           const limit = numeric(args[0]);

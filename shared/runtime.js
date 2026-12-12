@@ -1613,7 +1613,8 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
     // A `callFunction` action runs another rule mid-way, and only this scope knows how to visit
     // one: the runner is built per rule and has no way back into the sheet. The hook is restored
     // after the phase so a nested call cannot leave the outer pass pointing at its own frame.
-    const outerNested = { runNestedRule: state.runNestedRule, callFunction: state.callFunction };
+    const outerNested = { runNestedRule: state.runNestedRule, callFunction: state.callFunction,
+      expressionFunctions: state.expressionFunctions };
     state.runNestedRule = (ruleEvent, selection) => visit(ruleEvent, undefined, selection, null);
     /**
      * A function call: a block of rules run on demand, with the arguments in scope and whatever
@@ -1649,6 +1650,28 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
         const fallback = typeof state.variables[action.storeIn] === 'string' ? '' : 0;
         state.variables[action.storeIn] = scope.returned ?? fallback;
       }
+    };
+    /**
+     * The same call, read from inside an expression: `Functions.Double(3)` in a field. It shares
+     * the stack with `callFunction`, so a function called from an expression can read `parameter()`
+     * and call another function the same way.
+     */
+    state.expressionFunctions = (fn, args) => {
+      const scope = { functionId: fn.id, variables: {}, returned: undefined };
+      (fn.parameters || []).forEach((parameter, index) => {
+        scope.variables[parameter.name] = args[index] === undefined
+          ? (parameter.initial ?? (parameter.type === 'text' ? '' : 0)) : args[index];
+      });
+      const stack = state.functionStack ||= [];
+      stack.push(scope);
+      try {
+        for (const ruleEvent of tree.functionRules.get(fn.id) || []) {
+          if (ruleEvent.timesheetId) continue;
+          visit(ruleEvent, undefined, null, null);
+          if (phase !== 'interface' && state.gameScreen !== 'playing') break;
+        }
+      } finally { stack.pop(); }
+      return scope.returned ?? 0;
     };
     const byActor = trigger && actorFrameRoots?.get(phase);
     const roots = trigger?.projectile ? tree.phases.get(phase)?.filter(source =>
@@ -1827,8 +1850,21 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
       } else previousRoot = visit(source, undefined, undefined, previousRoot);
       if (phase !== 'interface' && state.gameScreen !== 'playing') break;
     }
+    // A parked action list resumes here, in the phase it was written in, as a synthetic rule with
+    // no conditions: the same actions, the same owner and the same picks it had when it waited.
+    if (state.waits?.length) {
+      const due = state.waits.filter(wait => wait.phase === phase && wait.resumeAt <= state.time + 1e-9);
+      if (due.length) {
+        state.waits = state.waits.filter(wait => !due.includes(wait));
+        for (const wait of due) {
+          visit({ id: `wait_${wait.key}`, enabled: true, once: false, actions: wait.actions }, wait.ownerId, wait.picks, null);
+          if (phase !== 'interface' && state.gameScreen !== 'playing') break;
+        }
+      }
+    }
     state.runNestedRule = outerNested.runNestedRule;
     state.callFunction = outerNested.callFunction;
+    state.expressionFunctions = outerNested.expressionFunctions;
     if (!signalDispatch && phase === 'afterPhysics' && state.gameScreen === 'playing') {
       for (const [id, events] of tree.timelineEvents) {
         const due = state.timesheets?.get(id)?.due;
@@ -2519,10 +2555,26 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
           if (!host) throw new Error(`Event "${event.name || event.id}": ${action.type} needs a level with compiled scripts`);
           return host;
         };
-        for (const sourceAction of event.actions) {
+        let paused = false;
+        for (let actionIndex = 0; actionIndex < event.actions.length; actionIndex++) {
+          const sourceAction = event.actions[actionIndex];
           const action = PICK_ACTIONS.has(sourceAction.type) ? sourceAction : resolveCommand(sourceAction);
           switch (action.type) {
             case 'emitSignal': emitSignal(state, resolveEntityId(event, action.entityId), action.signal, action.value); break;
+            case 'wait': {
+              // Construct's Wait: the rest of this action list continues after the delay, while
+              // every other rule keeps running. The list is parked on the state and resumed from
+              // the phase that owns the rules, because only the phase can visit one.
+              const seconds = Math.max(0, Math.min(3600, Number(action.seconds) || 0));
+              const rest = event.actions.slice(actionIndex + 1);
+              if (rest.length) (state.waits ||= []).push({
+                actions: rest.map(item => structuredClone(item)),
+                ownerId: event.ownerId, picks: picks ? new Map(picks) : null,
+                resumeAt: state.time + seconds, phase, key: event.id,
+              });
+              paused = true;
+              break;
+            }
             case 'callFunction': {
               if (!state.callFunction)
                 throw new Error(`Event "${event.name || event.id}": a function can only be called from a rule that is running`);
@@ -3528,6 +3580,7 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
               break;
             }
           }
+          if (paused) break;
           if (phase !== 'interface' && state.gameScreen !== 'playing') return true;
         }
         return true;

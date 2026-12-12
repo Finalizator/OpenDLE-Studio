@@ -126,3 +126,28 @@ test('the tool can declare a function, and a rule can belong to it', async () =>
     condition: { type: 'always' }, actions: [{ type: 'setReturnValue', value: 1 }] });
   assert.equal(withBody.project.events.at(-1).functionId, declared.project.functions[0].id);
 });
+
+test('a function can be called from inside an expression, as Functions.Name(args)', () => {
+  const project = fixture();
+  project.functions = [{ id: 'fn_double', name: 'Double', returnType: 'number',
+    parameters: [{ name: 'amount', type: 'number', initial: 1 }] }];
+  body(project, [{ type: 'setReturnValue', value: { expr: 'parameter("amount") * 2' } }]);
+  caller(project, { type: 'setVariable', variable: 'result', value: { expr: 'Functions.Double(21) + 1' } });
+  assert.equal(run(project).variables.result, 43, 'the returned value is the expression value');
+});
+
+test('an expression call validates the name and the number of arguments', () => {
+  const project = fixture();
+  project.functions = [{ id: 'fn_double', name: 'Double', returnType: 'number',
+    parameters: [{ name: 'amount', type: 'number', initial: 1 }] }];
+  caller(project, { type: 'setVariable', variable: 'result', value: { expr: 'Functions.Missing(1)' } });
+  assert.throws(() => validateProject(project), /unknown function: Functions\.Missing/i);
+
+  project.events = [];
+  caller(project, { type: 'setVariable', variable: 'result', value: { expr: 'Functions.Double(1, 2)' } });
+  assert.throws(() => validateProject(project), /takes 1 parameter, not 2/i);
+
+  project.events = [];
+  caller(project, { type: 'setVariable', variable: 'result', value: { expr: 'Other.Double(1)' } });
+  assert.throws(() => validateProject(project), /Unknown expression namespace: Other/);
+});

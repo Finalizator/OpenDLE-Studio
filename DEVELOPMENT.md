@@ -6496,11 +6496,15 @@ loop condition — only it can resolve the rule's own expressions — and `visit
 iterations from that plan. The full state of the manual against this engine, with the order the
 rest should be built in, is tracked in [construct-parity.md](./Docs/construct-parity.md).
 
-Still not implemented, and why: **functions** and **event sheet includes** are project-structure
-features; `Wait` needs an action scheduler; ordered `For each`, `Pick Nth instance` and
-highest/lowest picking are small additions to the pick conditions; the sheet's keyboard
-shortcuts, bookmarks and find need a row-selection model; and the layer, HTML-element,
-memory-management and save-slot chapters describe a 2D layout engine this one does not have.
+The structural half of the sheet is in too: **functions** (`project.functions`, the `callFunction`
+action, `setReturnValue`, `parameter("name")`, and a returning function called from inside an
+expression as `Functions.Name(...)`), **event sheet includes** (`event.includes`, where an include
+row runs another sheet's rules in place and a cycle is refused while editing), **`wait`** (it parks
+the rest of its action list on `state.waits` and the phase that owns the rule resumes it as a
+condition-less rule with the same owner and picks), the in-sheet **event variables** box with
+constants, ordered `For each` and the rest of the picking model, per-group and per-comment colours,
+and BBCode in comments. What a 2D layout engine would add — HTML elements, memory management and
+save slots — is out of scope, and the remaining gaps are listed in the tracker.
 
 The event sheet's keyboard layer (`public/event-sheet-keys.js`) is the manual's: `Up`/`Down` walk
 the rows, `Left` returns to the selected rule and `Right` steps into its conditions,
@@ -6513,9 +6517,9 @@ controls the sheet already shows rather than re-implementing them, so a shortcut
 the same thing. Selection, bookmarks and text size are editor state in `localStorage`, never
 project data, and the selection is found again by rule id after each edit re-renders the sheet.
 
-Still to build, tracked in [construct-parity.md](./Docs/construct-parity.md): `Ctrl`+drag
-duplication, `V` for an event variable (there is no event-variable UI), per group and per comment
-colours, and BBCode in comments. The three-step add dialog (`public/event-sheet.js`) matches the
+Still to build, tracked in [construct-parity.md](./Docs/construct-parity.md): level geometry on a
+world layer, per-object time scale, and a bookmarks list with more than one sheet view. The
+three-step add dialog (`public/event-sheet.js`) matches the
 manual: pick the object, pick the command, then fill the parameters beside the expressions
 dictionary.
 

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createProject, validateProject } from '../shared/project.js';
 import { LAYER_DEFAULTS, createWorldLayer, layerTransform, setWorldLayer, transformFor, worldLayers } from '../shared/world-tools.js';
+import { evaluateExpression, expressionContext, validateExpression } from '../shared/expressions.js';
 
 /**
  * Construct's layer stack, in this engine's terms: a layer has a parallax pair, a depth and an
@@ -109,4 +110,18 @@ test('the layer panel settings survive a round trip and an unknown blend is refu
   assert.deepEqual([stored.scale, stored.blend, stored.scrollX, stored.scrollY], [1.5, 'screen', 32, -8]);
   stored.blend = 'glow';
   assert.throws(() => validateProject(project), /blend mode/);
+});
+
+test('layer expressions read a layer by id or name, and refuse an unknown one', () => {
+  const project = createProject();
+  worldLayers(project).push({ id: 'back', name: 'Backdrop', parallaxX: .25, parallaxY: .5,
+    opacity: .5, scale: 2, scrollX: 40, scrollY: 8, elevation: 16, visible: true });
+  const context = expressionContext(project, {});
+  assert.equal(evaluateExpression({ expr: 'layerparallaxx("backdrop")' }, context), .25);
+  assert.equal(evaluateExpression({ expr: 'layerparallaxy("Backdrop")' }, context), .5, 'by name, case-insensitively');
+  assert.equal(evaluateExpression({ expr: 'layeropacity("back") + layerscale("back")' }, context), 2.5);
+  assert.equal(evaluateExpression({ expr: 'layerscrollx("back") + layerelevation("back")' }, context), 56);
+  // The default layer is always there, and an unnamed read means it.
+  assert.equal(evaluateExpression({ expr: 'layerparallaxx("default")' }, context), 1);
+  assert.throws(() => validateExpression({ expr: 'layerscale("nowhere")' }, context), /unknown layer/i);
 });
