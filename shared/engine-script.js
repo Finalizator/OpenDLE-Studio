@@ -89,6 +89,17 @@ export const ENGINE_CONDITIONS = [
     { name: 'variable', kind: 'text', value: 'value' }, comparison(), { name: 'value', kind: 'value', value: 0 }] },
   // The general-purpose predicates Construct's System object has, which a rule can use anywhere a
   // condition goes: a value's truth, a range, an angle window, a type and a regular expression.
+  // Loops. The condition sits in the rule and the runtime repeats the rule — actions, conditions
+  // and sub-events — once per iteration, with LoopIndex() reporting where the loop is.
+  { type: 'repeat', label: 'System: repeat this event N times', fields: [
+    { name: 'count', kind: 'value', value: 10 }] },
+  { type: 'forLoop', label: 'System: for a named counter from one value to another', fields: [
+    { name: 'name', kind: 'text', value: 'i' },
+    { name: 'from', kind: 'value', value: 0 }, { name: 'to', kind: 'value', value: 9 },
+    { name: 'step', kind: 'value', value: 1 }] },
+  { type: 'repeatWhile', label: 'System: while the following conditions keep being true', fields: [] },
+  // Else is the "nothing above ran" branch: one event per chain of alternatives.
+  { type: 'elseEvent', label: 'System: else (the event above did not run)', fields: [] },
   { type: 'evaluateExpression', label: 'System: evaluate expression (non-zero and non-empty)', fields: [
     { name: 'value', kind: 'value', value: 0 }] },
   { type: 'betweenValues', label: 'System: value is between two values (inclusive)', fields: [
@@ -636,6 +647,7 @@ export const ENGINE_ACTIONS = [
     fields: [numeric('row', 0, 0, 255), numeric('column', 0, 0, 255), { name: 'value', value: 0, kind: 'value', expression: true }] },
   { type: 'addToArrayCell', label: 'Array: add to a cell (numeric arrays)', array: true,
     fields: [numeric('row', 0, 0, 255), numeric('column', 0, 0, 255), { name: 'value', value: 1, kind: 'value', expression: true }] },
+  { type: 'stopLoop', label: 'System: stop the loop', fields: [ { name: 'name', kind: 'text', value: '', allowEmpty: true } ] },
   { type: 'setGroupActive', label: 'System: set group active', fields: [choice('active', 'yes', ['yes', 'no'])], group: true },
   { type: 'movePlayer', label: 'Player: add local movement', fields: [numeric('forward', PLAYER_SPEED.walk, -4096, 4096), numeric('strafe', 0, -4096, 4096)] },
   { type: 'turnPlayer', label: 'Player: turn (degrees / second)', fields: [numeric('speed', DOOM_TURN_SPEED, -3600, 3600)] },

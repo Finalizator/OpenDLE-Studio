@@ -12,7 +12,7 @@ const forbidden = new Set(['__proto__', 'prototype', 'constructor',
 /** The actor values `acsactor(tid, "…")` can read: the ones the ACS opcodes read. */
 export const ACTOR_VALUE_KINDS = ['x', 'y', 'z', 'floorZ', 'ceilingZ', 'angle', 'pitch', 'light'];
 
-export const EXPRESSION_HELP = 'Use = before an expression in event fields. References: global("score"), local("speed"), object("id","name"), property("$self","x"), property("enemy","health"), count("enemy"), player("health"), acsvar("map", 2), acsarray("script", 1, 0), array("grid", 2, 1), arrayrows("grid"), arraycolumns("grid"), acsflat("map", 3), acsactor(3, "z"), acsactorproperty(3, 0), acssectorz(7, 0, 0, "floor"), time, dt, pi. Math: abs, min, max, clamp, lerp, floor, ceil, round, sqrt, pow, sin, cos, tan, atan2, distance, random. Angles in degrees: angle, anglediff, anglelerp, anglerotate. Curves: unlerp, qarp, cosp, cubic. Bits and rounding: getbit, setbit, togglebit, roundtodp, ln, log10, distance3d, choose, chooseindex. Text: str, number, concat, upper, lower, trim, len, left, right, mid, replace, contains, find, findci, findcase, tokencount, tokenat, zeropad, stringsub, urlencode, urldecode, float, int, regexmatchcount, regexmatchat, regexsearch, regexreplace, newline. Operators: + - * / % ^ & == != < <= > >= && || ! and condition ? yes : no. Trigonometry uses radians; text indexes start at zero.';
+export const EXPRESSION_HELP = 'Use = before an expression in event fields. References: global("score"), local("speed"), object("id","name"), property("$self","x"), property("enemy","health"), count("enemy"), player("health"), acsvar("map", 2), acsarray("script", 1, 0), array("grid", 2, 1), arrayrows("grid"), arraycolumns("grid"), acsflat("map", 3), acsactor(3, "z"), acsactorproperty(3, 0), acssectorz(7, 0, 0, "floor"), time, dt, pi. Math: abs, min, max, clamp, lerp, floor, ceil, round, sqrt, pow, sin, cos, tan, atan2, distance, random, LoopIndex, LoopIndex(name). Angles in degrees: angle, anglediff, anglelerp, anglerotate. Curves: unlerp, qarp, cosp, cubic. Bits and rounding: getbit, setbit, togglebit, roundtodp, ln, log10, distance3d, choose, chooseindex. Text: str, number, concat, upper, lower, trim, len, left, right, mid, replace, contains, find, findci, findcase, tokencount, tokenat, zeropad, stringsub, urlencode, urldecode, float, int, regexmatchcount, regexmatchat, regexsearch, regexreplace, newline. Operators: + - * / % ^ & == != < <= > >= && || ! and condition ? yes : no. Trigonometry uses radians; text indexes start at zero.';
 /** Does `text` match a regular expression? Shared with the "text matches a regular expression"
  *  condition, so a rule and an expression compile their patterns the same way. */
 export function matchesRegex(text, pattern, flags = '') {
@@ -162,7 +162,7 @@ const functions = {
   togglebit: [2, 2, (value, n) => bitIndex(n) < 0 ? value | 0 : (value | 0) ^ (1 << bitIndex(n))],
 };
 /** Functions whose arguments are a list, or whose result may be text: dispatched, not tabled. */
-const variadic = { choose: [1, 32], chooseindex: [2, 32] };
+const variadic = { choose: [1, 32], chooseindex: [2, 32], LoopIndex: [0, 1] };
 const textFunctions = {
   upper: [1, 1, s => text(s).toUpperCase()], lower: [1, 1, s => text(s).toLowerCase()], trim: [1, 1, s => text(s).trim()],
   str: [1, 1, value => String(value)],
@@ -301,6 +301,13 @@ export function expressionContext(project, event, state, dt = 0, { selection } =
   }
   return {
     time: state?.time ?? 0, dt,
+    /** The counter of the loop being iterated; 0 outside any loop. */
+    loopIndex(name) {
+      const stack = state?.loopStack || [];
+      for (let index = stack.length - 1; index >= 0; index--)
+        if (!name || stack[index].name === name) return stack[index].value;
+      return 0;
+    },
     random: () => {
       if (!state) return .5;
       state.randomSeed = (Math.imul(state.randomSeed, 1664525) + 1013904223) >>> 0;
@@ -492,6 +499,10 @@ export function evaluateExpression(value, context) {
           const [min, max] = args.map(numeric); if (min > max) throw new Error('random minimum exceeds maximum');
           result = min + context.random() * (max - min);
         }
+      } else if (node.name === 'LoopIndex') {
+        // Construct's spelling, with capitals: the innermost loop's counter, or a named loop's.
+        if (args.length && typeof args[0] !== 'string') throw new Error('LoopIndex(name) needs the loop name as text');
+        result = context.loopIndex(args[0]);
       } else if (node.name === 'choose') {
         // A list of parameters, picked at random: numbers and text may be mixed, so the arguments
         // are not coerced to numbers the way a maths function's are.

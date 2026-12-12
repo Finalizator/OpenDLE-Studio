@@ -132,8 +132,49 @@ const EQUALITY_OPERATORS = new Set(['=', '!=']);
 const RESOLVED_PICK_CONDITIONS = new Set(['pickByProperty', 'pickByVariable']);
 const AREA_CONDITIONS = new Set(['playerInArea', 'playerEnteredArea', 'playerInZone', 'playerEnteredZone']);
 const COLLISION_CONDITIONS = new Set(['collisionStarted', 'collisionEnded', 'isTouching']);
+/**
+ * What a loop condition asks for, from fields the runner has already resolved.
+ *
+ * `repeat` counts iterations, `forLoop` walks a counter from `from` towards `to` by `step`
+ * (negative steps walk down), and `repeatWhile` has no count of its own: its iterations stop as
+ * soon as the rule's other conditions fail. Every plan starts its counter at `first`, which is
+ * what LoopIndex() reports during the first iteration.
+ */
+function loopPlan(condition, event) {
+  const limit = value => Math.max(0, Math.min(LOOP_LIMIT, Math.trunc(Number(value) || 0)));
+  if (condition.type === 'repeat') {
+    const count = limit(condition.count);
+    return { kind: 'repeat', name: null, count, first: 0, step: 1 };
+  }
+  if (condition.type === 'forLoop') {
+    const from = Number(condition.from) || 0, to = Number(condition.to) || 0;
+    const step = Number(condition.step) || 1;
+    if (!Number.isFinite(from) || !Number.isFinite(to) || !Number.isFinite(step))
+      throw new Error(`Event "${event.name || event.id}": a for loop needs a finite from, to and step`);
+    if (step === 0) throw new Error(`Event "${event.name || event.id}": a for loop cannot step by zero`);
+    const count = limit(Math.floor((to - from) / step) + 1);
+    return { kind: 'forLoop', name: String(condition.name || 'i'), count, first: from, step };
+  }
+  return { kind: 'repeatWhile', name: null, count: LOOP_LIMIT, first: 0, step: 1 };
+}
+
+/** The counter of the loop being iterated, for LoopIndex(): innermost last. */
+const pushLoop = (state, name, value) => { (state.loopStack ||= []).push({ name, value }); };
+const popLoop = state => { state.loopStack?.pop(); };
+const loopValue = (state, name) => {
+  const stack = state.loopStack || [];
+  for (let index = stack.length - 1; index >= 0; index--)
+    if (!name || stack[index].name === name) return stack[index].value;
+  return 0;
+};
+
 /** Degrees wrapped into (-180, 180]: the shortest signed way round, used by the angle conditions. */
 const wrapAngle = degrees => { const wrapped = ((degrees % 360) + 540) % 360 - 180; return wrapped === -180 ? 180 : wrapped; };
+
+/** Conditions the runtime turns into repetition instead of a yes/no answer. */
+const LOOP_CONDITIONS = new Set(['repeat', 'forLoop', 'repeatWhile']);
+/** A runaway loop is a hung tab: one iteration budget for every loop of one frame's event. */
+const LOOP_LIMIT = 1000;
 
 const EDGE_CONDITIONS = new Set(['everySeconds', 'playerEnteredArea', 'playerEnteredZone', 'entityDamaged', 'hudStatChanged']);
 const DOUBLE_AMMO_DIFFICULTIES = new Set([1, 5]);
@@ -1570,54 +1611,97 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
      * An empty map means "nothing narrowed yet", and every consumer then means every instance of
      * the type — so a rule that never picks still behaves exactly as it always did.
      */
-    function visit(source, ownerId, picks) {
-      if (source.groupId && !state.groups.get(source.groupId)) return;
+    function visitPass(source, ownerId, picks, previousRan) {
+      // `elseEvent` asks what happened to the rule above it in the same chain, so every pass
+      // publishes that answer before the rule's conditions are read.
+      frame.previousRan = previousRan;
+      if (source.groupId && !state.groups.get(source.groupId)) return false;
       // Each branch owns its narrowing; siblings start again from the parent's selection.
       // The root of a branch has none of its own to own, so its map is made once, here.
       picks = picks?.size ? new Map(picks) : mayPick(source) ? new Map() : null;
       const owner = entityLookup(state).byId.get(ownerId || source.ownerId);
       if (owner && !ownerId) picks = ownPick(picks, owner.type, owner.id);
-      if (ownerId) {
-        if (!runEvent(instanceFor(source, ownerId), Boolean(source.forEachType || ownerId !== source.ownerId), phase, picks)) return;
-        if (phase !== 'interface' && state.gameScreen !== 'playing') return;
+      const visitChildren = (ownerForChildren, selection) => {
         const children = tree.children.get(source.id);
-        if (children) for (const child of children) {
-          visit(child, ownerId, picks);
+        if (!children) return;
+        // Siblings see each other's result: that is what `elseEvent` is.
+        let previous = null;
+        for (const child of children) {
+          previous = visit(child, ownerForChildren, selection, previous);
           if (phase !== 'interface' && state.gameScreen !== 'playing') return;
         }
-        return;
+      };
+      if (ownerId) {
+        const ran = runEvent(instanceFor(source, ownerId), Boolean(source.forEachType || ownerId !== source.ownerId), phase, picks);
+        if (!ran) return false;
+        if (phase !== 'interface' && state.gameScreen !== 'playing') return true;
+        visitChildren(ownerId, picks);
+        return true;
       }
       if (!source.forEachType) {
-        if (!runEvent(source, false, phase, picks)) return;
-        if (phase !== 'interface' && state.gameScreen !== 'playing') return;
+        if (!runEvent(source, false, phase, picks)) return false;
+        if (phase !== 'interface' && state.gameScreen !== 'playing') return true;
         // Sub-events inherit the owner of the rule that ran them, so "this object" in a
         // child of an object script still means that object.
-        const children = tree.children.get(source.id);
-        if (children) for (const child of children) {
-          visit(child, source.ownerId, picks);
-          if (phase !== 'interface' && state.gameScreen !== 'playing') return;
-        }
-        return;
+        visitChildren(source.ownerId, picks);
+        return true;
       }
       // A for-each rule iterates what the event picked, not every instance of the type: that is
       // what makes "pick the enemies below 5 health, then for each one" mean what it reads as.
       const matching = archetypeMatches(state, picks, source);
-      if (!matching?.length) return;
+      if (!matching?.length) return false;
+      let ran = false, previous = null;
       for (const entity of matching) {
         const event = instanceFor(source, entity.id);
         // Each instance gets its own view of the pick, narrowed to itself: a sub-event of a
         // per-instance rule is about that instance, which is what "$self" already meant.
         const own = ownPick(picks, source.forEachType, entity.id);
-        if (!runEvent(event, true, phase, own)) continue;
-        if (phase !== 'interface' && state.gameScreen !== 'playing') return;
-        const children = tree.children.get(source.id);
-        if (children) for (const child of children) {
-          visit(child, event.ownerId, own);
-          if (phase !== 'interface' && state.gameScreen !== 'playing') return;
-        }
+        const instanceRan = runEvent(event, true, phase, own);
+        previous = instanceRan;
+        if (!instanceRan) continue;
+        ran = true;
+        if (phase !== 'interface' && state.gameScreen !== 'playing') return ran;
+        visitChildren(event.ownerId, own);
       }
+      return ran || previous === true;
+    }
+    /**
+     * One rule, with its sub-events, repeated as many times as a loop condition asks.
+     *
+     * The runner publishes a plan when it meets a loop condition, because only it can resolve the
+     * rule's own expressions. The first pass has already run by the time the plan exists — that is
+     * what makes its counter start at zero — so the loop is the second pass onwards, each one
+     * re-testing the rule's other conditions with the counter set for LoopIndex().
+     */
+    function visit(source, ownerId, picks, previousRan = null) {
+      const plans = frame.loopPlans ||= new Map();
+      const ran = visitPass(source, ownerId, picks, previousRan);
+      const plan = plans.get(source.id);
+      if (!plan) return ran;
+      plans.delete(source.id);
+      const stopped = () => frame.loopStop === true || frame.loopStop === plan.name;
+      try {
+        if (plan.kind === 'repeatWhile' && !ran) return ran;
+        const iterations = plan.kind === 'repeatWhile' ? LOOP_LIMIT : plan.count;
+        for (let index = 1; index < iterations; index++) {
+          if (stopped()) { frame.loopStop = undefined; break; }
+          pushLoop(state, plan.name, plan.first + index * plan.step);
+          frame.loopSkip = source.id;
+          let again;
+          try { again = visitPass(source, ownerId, picks, null); }
+          finally { popLoop(state); frame.loopSkip = undefined; }
+          if (phase !== 'interface' && state.gameScreen !== 'playing') break;
+          if (plan.kind === 'repeatWhile' && !again) break;
+        }
+      } finally {
+        popLoop(state);
+        if (stopped()) frame.loopStop = undefined;
+      }
+      return ran;
     }
     const lookup = entityLookup(state);
+    // The result of the previous root, which is what a top-level `elseEvent` reads.
+    let previousRoot = null;
     for (const source of roots) {
       if (source.timesheetId) continue;
       if (hasSignalCondition(source) !== signalDispatch) continue;
@@ -1628,7 +1712,8 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
         const frameRule = trigger.projectile ? [source.condition, ...(source.conditions || [])]
           .some(condition => condition?.type === 'projectileState') : actorFrameRule;
         if (!frameRule || source.forEachType !== type) continue;
-        visit(source, trigger.entity.id, ownPick(new Map(), type, trigger.entity.id));
+        previousRoot = null;
+        visit(source, trigger.entity.id, ownPick(new Map(), type, trigger.entity.id), previousRoot);
         if (phase !== 'interface' && state.gameScreen !== 'playing') break;
         continue;
       }
@@ -1641,14 +1726,14 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
         // the index is asked again here: it is a few identity checks, not a rebuild.
         const owners = entityLookup(state);
         if (owners.byId.has(source.ownerId)) {
-          visit(source, undefined);
+          previousRoot = visit(source, undefined, undefined, previousRoot);
           if (phase !== 'interface' && state.gameScreen !== 'playing') break;
         }
         for (const entity of owners.spawned.get(source.ownerId) || []) {
-          visit(source, entity.id, ownPick(new Map(), entity.type, entity.id));
+          previousRoot = visit(source, entity.id, ownPick(new Map(), entity.type, entity.id), previousRoot);
           if (phase !== 'interface' && state.gameScreen !== 'playing') break;
         }
-      } else visit(source, undefined);
+      } else previousRoot = visit(source, undefined, undefined, previousRoot);
       if (phase !== 'interface' && state.gameScreen !== 'playing') break;
     }
     if (!signalDispatch && phase === 'afterPhysics' && state.gameScreen === 'playing') {
@@ -1785,6 +1870,24 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
       if (condition.type === 'expressionCompare') return compare(condition.left, condition.operator, condition.right);
       // The general predicates. Each one answers about values the rule already computed, so the
       // rule needs no special casing elsewhere: an expression field arrives resolved.
+      // A loop condition is not a question about the game: it tells the caller how many times to
+      // repeat this rule. The first pass publishes the plan (the fields are resolved here, with
+      // the rule's own expressions) and starts the counter at its first value; the repeated passes
+      // see the plan already made and simply answer true.
+      if (LOOP_CONDITIONS.has(condition.type)) {
+        const plans = frame.loopPlans ||= new Map();
+        if (frame.loopSkip === event.id) return true;
+        if (!plans.has(event.id)) {
+          const plan = loopPlan(condition, event);
+          // "Repeat 0 times" and a range that walks away from its end mean the rule does not run
+          // at all — not that it runs once and then stops.
+          if (plan.count === 0) return false;
+          plans.set(event.id, plan);
+          pushLoop(state, plan.name, plan.first);
+        }
+        return true;
+      }
+      if (condition.type === 'elseEvent') return frame.previousRan === false;
       if (condition.type === 'evaluateExpression') {
         const value = condition.value;
         if (typeof value === 'number') return value !== 0 && !Number.isNaN(value);
@@ -2217,7 +2320,10 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
       eventKey = null; context = null; statChanges = null;
       busy = true;
       try {
-        if (!event.enabled || (event.once && state.fired.has(keyOf()))) return;
+        // A repeated pass is part of the same execution, so `once` must not cut a loop short:
+        // the first pass has already marked the rule as fired by the time the loop runs again.
+        const repeating = frame.loopSkip === event.id;
+        if (!event.enabled || (event.once && state.fired.has(keyOf()) && !repeating)) return;
         const lookup = entityLookup(state);
         // The owner may be a missile: `for each (projectile)` sets each missile as the owner of its
         // per-instance copy, and a missile lives in `state.projectiles`, not in the entity lookup —
@@ -2266,6 +2372,16 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
           const action = PICK_ACTIONS.has(sourceAction.type) ? sourceAction : resolveCommand(sourceAction);
           switch (action.type) {
             case 'emitSignal': emitSignal(state, resolveEntityId(event, action.entityId), action.signal, action.value); break;
+            case 'stopLoop': {
+              // A named stop only ends that loop; an unnamed one ends the innermost, which is the
+              // loop the rule is written inside.
+              const stack = state.loopStack || [];
+              if (action.name) {
+                for (let index = stack.length - 1; index >= 0; index--)
+                  if (stack[index].name === action.name) { frame.loopStop = action.name; break; }
+              } else frame.loopStop = stack.at(-1)?.name ?? true;
+              break;
+            }
             case 'saveGame':
               if (!state.hasGame || state.intermission || state.playerStats.health <= 0) {
                 state.saveStatus = 'Start or resume a living game before saving.'; break;

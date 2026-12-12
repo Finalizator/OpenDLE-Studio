@@ -341,6 +341,26 @@ actions:   saveGame(slot 1)        // overwrite asks for confirmation first
 
 ---
 
+### Loops and Else
+
+A rule whose **first condition** is a loop repeats itself — its other conditions, its actions and
+its sub-events — once per iteration:
+
+| Condition | Iterations | `LoopIndex()` |
+| --- | --- | --- |
+| `repeat` | its `count` | 0 … count-1 |
+| `forLoop` | `from` to `to` by `step`, both ends included, downwards with a negative step | the counter, named by `name` |
+| `repeatWhile` | until one of the rule's other conditions fails, `stopLoop`, or 1000 iterations | 0 … |
+
+`stopLoop` (no name) ends the innermost loop; with a name it ends that loop and leaves the ones
+around it running. `LoopIndex()` reads the innermost counter and `LoopIndex("i")` a named one, so
+nested loops can address both. A `once` rule still runs its whole loop: `once` is one execution,
+not one iteration.
+
+`elseEvent` runs when the rule above it in the same chain — the same sheet, group or sub-event
+list — did not run. Its own conditions still apply, so a three-way branch is "condition", "else +
+condition", "else". The first rule of a chain has nothing above it, so an else there never runs.
+
 ## 6. Engine Settings (the only non-project settings)
 
 These are editor/browser preferences stored per browser, not part of a game:
@@ -823,6 +843,10 @@ activate in the shot's original frame.
 | shader engine pass is on | `postFxPassEnabled` | — | kind |
 | compare a shader engine parameter | `postFxParamCompare` | — | kind, param, operator, value |
 | compare math / text expressions | `expressionCompare` | — | left, operator, right |
+| repeat this rule N times | `repeat` | — | count |
+| for a counter from one value to another | `forLoop` | — | name, from, to, step |
+| while the following conditions hold | `repeatWhile` | — | — |
+| else (the rule above did not run) | `elseEvent` | — | — |
 | a value is true | `evaluateExpression` | — | value |
 | a value is between two values | `betweenValues` | — | value, lower, upper |
 | an angle is between two angles | `betweenAngles` | — | value, from, to |
@@ -1083,6 +1107,7 @@ keep their existing global-variable output.
 | setVariable | `setVariable` | — | — |
 | addVariable | `addVariable` | — | — |
 | subtractVariable | `subtractVariable` | — | — |
+| stop the loop | `stopLoop` | — | name |
 | teleport | `teleport` | — | — |
 | removeEntity | `removeEntity` | yes | — |
 | setEntityPosition | `setEntityPosition` | yes | — |

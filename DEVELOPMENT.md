@@ -6459,20 +6459,28 @@ The event sheet marks what a row does while the game runs, the way the manual's 
 becomes true rather than holding), a green `↻` on a row that repeats (per instance, or on a
 timer), and the `- or -` divider between the conditions of an OR block.
 
-Not implemented from the manual, and why: **loops** (`Repeat`, `For`, `While`, ordered
-`For each`) and the **Else** event need the runner to repeat an event together with its
-sub-events, which is a change to how `visit` descends a sheet rather than a new predicate;
-**functions** and **event sheet includes** are project-structure features; `Wait` needs an
-action scheduler; and the layer, HTML-element, memory-management and save-slot chapters describe
-a 2D layout engine this one does not have.
+Loops and Else are in: `repeat`, `forLoop`, `repeatWhile` and `stopLoop` repeat a rule with its
+sub-events, `LoopIndex()`/`LoopIndex("i")` report the counter, and `elseEvent` runs when the rule
+above it in the same chain did not. Repetition lives in `visit` rather than in the condition
+matcher, because a loop repeats the sub-events too: the runner publishes a plan when it meets the
+loop condition — only it can resolve the rule's own expressions — and `visit` runs the remaining
+iterations from that plan. The full state of the manual against this engine, with the order the
+rest should be built in, is tracked in [construct-parity.md](./Docs/construct-parity.md).
 
-From the manual's event-sheet chapter, the interaction still to build: single-key editing
-(`C` add condition, `A` add action, `S` sub-event, `E`/`Shift+E` event below/above, `G` group,
-`Q` comment, `D` disable, `I` invert, `Y` toggle OR, `X` Else, `V` variable, `Delete`), arrow-key
-row selection with `Ctrl+Left`/`Ctrl+Right` indent, `F2` bookmarks, `Ctrl+F` find, `Ctrl`+wheel
-text size, per group and per comment colours, and `Ctrl`+drag duplication. The three-step add
-dialog (`public/event-sheet.js`) already matches the manual: pick the object, pick the command,
-then fill the parameters beside the expressions dictionary.
+Still not implemented, and why: **functions** and **event sheet includes** are project-structure
+features; `Wait` needs an action scheduler; ordered `For each`, `Pick Nth instance` and
+highest/lowest picking are small additions to the pick conditions; the sheet's keyboard
+shortcuts, bookmarks and find need a row-selection model; and the layer, HTML-element,
+memory-management and save-slot chapters describe a 2D layout engine this one does not have.
+
+From the manual's event-sheet chapter, the interaction still to build is tracked in
+[construct-parity.md](./Docs/construct-parity.md): single-key editing (`C` add condition, `A` add
+action, `S` sub-event, `E`/`Shift+E` event below/above, `G` group, `Q` comment, `D` disable,
+`I` invert, `Y` toggle OR, `X` Else, `V` variable, `Delete`), arrow-key row selection with
+`Ctrl+Left`/`Ctrl+Right` indent, `F2` bookmarks, `Ctrl+F` find, `Ctrl`+wheel text size, per group
+and per comment colours, and `Ctrl`+drag duplication. The three-step add dialog
+(`public/event-sheet.js`) already matches the manual: pick the object, pick the command, then fill
+the parameters beside the expressions dictionary.
 
 ### What a turn costs, and how it is kept small
 
