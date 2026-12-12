@@ -300,3 +300,25 @@ test('pickedInstances answers every instance when nothing narrowed, and nothing 
     'an empty pick is empty, not "all of them"');
   assert.equal(pickedInstances(state, new Map([['enemy', new Set(['enemy_1'])]]), 'enemy').length, 1);
 });
+
+test('recreating the level\'s initial objects brings back what was destroyed, and only that', () => {
+  const project = level({ enemies: 2 });
+  project.events = [
+    rule('destroy_one', { type: 'pickByProperty', objectType: 'enemy', property: 'x', operator: '=', value: 0 },
+      [{ type: 'removePicked', objectType: 'enemy' }], { once: true }),
+    rule('spawn_extra', { type: 'always' },
+      [{ type: 'spawnEntity', templateId: 'enemy_1', x: 300, y: 0 }], { once: true }),
+  ];
+  validateProject(project);
+  const state = play(project);
+  const authorIds = () => state.entities.filter(entity => entity.type === 'enemy' && !entity.spawnedFrom).map(entity => entity.id);
+  assert.deepEqual(authorIds(), ['enemy_1'], 'one authored enemy was destroyed');
+
+  project.events.push(rule('recreate', { type: 'timeCompare', operator: '>', seconds: 0 }, [{ type: 'recreateInitialObjects' }], { once: true }));
+  validateProject(project);
+  const later = play(project, 3);
+  assert.deepEqual(later.entities.filter(entity => entity.type === 'enemy' && !entity.spawnedFrom).map(entity => entity.id).sort(),
+    ['enemy_0', 'enemy_1'], 'the destroyed one came back where it was authored');
+  assert.ok(later.entities.some(entity => entity.spawnedFrom === 'enemy_1'),
+    'and the object the level did not place was left alone');
+});

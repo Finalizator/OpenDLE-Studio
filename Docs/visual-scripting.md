@@ -414,6 +414,14 @@ sheet stops running in its own place, so its rules run once rather than twice. T
 include a third — that third runs twice, which is what an include means — but a sheet that
 reaches itself is refused when the project is validated.
 
+### Bringing back what the level placed
+
+`recreateInitialObjects` puts back every object the *level* placed that is no longer there, where it
+was authored, with its own variables and artwork — the manual's Recreate initial objects. Things the
+level did not place are left alone: a `spawnEntity` copy, a monster's drop and a script's
+`Thing_Spawn` are not initial objects, so recreating does not duplicate them, and the player is
+never recreated because it is always there.
+
 ### One object's own speed
 
 `setPickedTimeScale` gives the picked instances a clock of their own: `1` is normal, `0` stops
@@ -1090,6 +1098,7 @@ keep their existing global-variable output.
 | select new game episode | `selectGameEpisode` | — | levelId |
 | load a level | `loadGameLevel` | — | levelId |
 | restart this level from its document | `restartLevel` | — | — |
+| recreate the objects the level placed that are gone | `recreateInitialObjects` | — | — |
 | finish level / follow exit | `finishLevel` | — | exit |
 | continue after level intermission | `continueIntermission` | — | — |
 | return to editor | `quitGame` | — | — |

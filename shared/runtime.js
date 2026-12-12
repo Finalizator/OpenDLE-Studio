@@ -2734,6 +2734,26 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
             case 'loadGameLevel':
               if (!project.game?.levels.some(level => level.id === action.levelId)) throw new Error(`Unknown game level ${action.levelId}`);
               state.menuRequests.push({ type: 'level', levelId: action.levelId, carryProgress: false }); break;
+            case 'recreateInitialObjects': {
+              // The manual's Recreate initial objects: everything the level placed that is no longer
+              // there comes back where it was authored. Objects the level did not place — a spawn, a
+              // drop, a script's actor — are left alone, because they are not "initial" objects.
+              const present = new Set(state.entities.map(entity => entity.id));
+              let recreated = 0;
+              for (const authored of project.map.entities) {
+                if (present.has(authored.id)) continue;
+                const entity = structuredClone(authored);
+                entity.variables = { ...(authored.variables || {}) };
+                initialiseActorEntities(project, [entity], { instantReaction: state.settings.difficulty === 5 });
+                if (entity.animation?.autoPlay) state.animations.set(entity.id,
+                  { ...entity.animation, playing: true, revision: 0 });
+                state.entities.push(entity);
+                state.physics?.add?.(entity.id);
+                recreated++;
+              }
+              if (recreated) state.worldRevision++;
+              break;
+            }
             case 'restartLevel':
               // The manual's Restart layout: the level is loaded again from its document, so every
               // object is back where it started and nothing the player did to it survives.

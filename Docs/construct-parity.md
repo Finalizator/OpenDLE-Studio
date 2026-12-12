@@ -25,7 +25,7 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | System: Trigger once while true | done — the `triggerOnce` condition sits in a rule anywhere in its condition list and is answered after the others: the rule runs on the frame they become true and again the next time they do |
 | System: groups | done | `eventGroups` + `setGroupActive` + `groupActive` |
 | System: layers | done for the object layer — a layer carries `parallaxX`/`parallaxY` (0-4), `elevation`, `opacity`, `scrollX`/`scrollY`, `scale`, `blend` (normal/add/multiply/screen) and a `ui` flag, all edited in the World layers panel and applied to sprites, sprite planes and models through `layerTransform`. Walls and floors still draw in the level's own space (they are merged into shared static buffers) |
-| System: layouts | partial | campaign levels (`game_level_select`, `loadGameLevel`, `finishLevel`) rather than layouts, plus `restartLevel` for the manual's Restart layout; `Recreate initial objects` has no counterpart |
+| System: layouts | partial | campaign levels (`game_level_select`, `loadGameLevel`, `finishLevel`) rather than layouts, plus `restartLevel` (Restart layout) and `recreateInitialObjects` (Recreate initial objects) |
 | System: memory management, loaders | n/a | assets stream per level; no loader-layout progress model |
 | System: save slots / JSON save | partial | save files (`saveGame`/`loadGame` slots, `saveGameState`, `saveVariables`) exist; `SaveStateJSON` / `Load from JSON` are not exposed to rules |
 | System: display, fullscreen, canvas snapshot | partial | `requestFullscreen` and render-resolution settings exist; no canvas snapshot or scaling-mode actions |
