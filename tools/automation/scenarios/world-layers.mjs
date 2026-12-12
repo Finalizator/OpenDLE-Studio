@@ -1,9 +1,11 @@
-// A world layer's parallax, measured from the nodes the 3D view actually drew.
+// A world layer's parallax, measured from the nodes the 3D view actually drew — the objects and
+// the level's own brush geometry.
 //
 // The layer transform is easy to get backwards and invisible when it is wrong: the sprite still
 // draws, just in the wrong place. So the check is arithmetic on numbers the renderer reports —
-// with the camera moved twice, an object on parallax 1 keeps its world position and an object on
-// parallax 0 keeps its *screen* position, which means its world position tracks minus the camera.
+// with the camera moved twice, a member of a parallax-1 layer keeps its world position while a
+// member of a parallax-0 layer carries the camera's whole travel and lands at the same place in
+// view.
 
 const wait = ms => new Promise(done => setTimeout(done, ms));
 const near = (a, b, tolerance = 1.5) => Math.abs(a - b) <= tolerance;
@@ -19,7 +21,7 @@ export async function run({ page }) {
   };
   /** The camera and every drawn sprite, read in the same task so they belong to one frame. */
   const snapshot = () => page.evaluate(`(() => ({ camera: window.__opendle.sceneStats().position,
-    sprites: window.__opendle.spritePositions() }))()`);
+    sprites: window.__opendle.spritePositions(), brushes: window.__opendle.brushPositions() }))()`);
   const find = (shot, id) => shot.sprites.find(sprite => sprite.id === id);
   const to3d = async () => {
     await page.evaluate('window.__opendle.view("3d")');
@@ -27,15 +29,28 @@ export async function run({ page }) {
   };
 
   await page.evaluate('window.__opendle.newDocument()');
-  await to3d();
+  // A room to stand the test on: brushes are the level's own geometry, and a layer has to carry
+  // them too or a 2D scene can only be laid over objects floating in nothing.
+  await page.evaluate('window.__opendle.view("2d")');
+  await wait(400);
+  await page.evaluate('window.__opendle.projection("xy")');
+  await page.evaluate('window.__opendle.tool("room")');
+  await wait(250);
+  const from = await page.evaluate('window.__opendle.worldToScreen(-200, -160)');
+  const to = await page.evaluate('window.__opendle.worldToScreen(120, 120)');
+  await page.drag(from, to, { steps: 10 });
+  await wait(500);
+  const brushes = await page.evaluate('window.__opendle.brushes().length');
+  check('a room was drawn to carry the layer', brushes === 1, brushes);
 
-  // Put the pickup on a layer that does not scroll with the camera, and rebuild the view so the
-  // renderer reads the edited layer list.
+  // Put the pickup and the brush on a layer that does not scroll with the camera, and rebuild the
+  // view so the renderer reads the edited layer list.
   await page.evaluate(`(() => {
     const project = window.__opendle.project();
     project.worldLayers = [...(project.worldLayers || []), { id: 'back', name: 'Back', visible: true,
       parallaxX: 0, parallaxY: 0, scrollX: 0, scrollY: 0, elevation: 0, opacity: 1, scale: 1, ui: false }];
     project.map.entities.find(entity => entity.id === 'pickup').worldLayerId = 'back';
+    project.map.brushes[0].layerId = 'back';
   })()`);
   await page.evaluate('window.__opendle.view("2d")');
   await wait(400);
@@ -68,6 +83,19 @@ export async function run({ page }) {
   check('and lands at the same place in view',
     near(pinned[0].x - camera(first).x, pinned[1].x - camera(second).x),
     { before: pinned[0].x - camera(first).x, after: pinned[1].x - camera(second).x });
+
+  // The brush geometry takes the same offset, in the level's own axes: the renderer draws the level
+  // as (x, z, y), so the group's y stays the elevation and its z follows the camera's own y.
+  const geometry = shot => (shot.brushes.find(group => group.layer === 'back') || null);
+  const before = geometry(first), after = geometry(second);
+  check('the level geometry on the layer moves with it', Boolean(before && after), { before, after });
+  check('the brush group carries the camera travel too',
+    near(after.x - before.x, moved.x) && near(after.z - before.z, moved.y),
+    { before, after, moved });
+  check('and sits at no offset on the world layer',
+    first.brushes.some(group => group.layer === 'back') &&
+      !first.brushes.some(group => group.layer === 'default' && (group.x || group.y || group.z)),
+    first.brushes);
 
   return { steps };
 }

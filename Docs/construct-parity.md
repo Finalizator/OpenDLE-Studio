@@ -24,7 +24,7 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | System: Wait for previous actions to complete | n/a — no action is asynchronous, so the barrier has nothing to wait for |
 | System: Trigger once while true | done — the `triggerOnce` condition sits in a rule anywhere in its condition list and is answered after the others: the rule runs on the frame they become true and again the next time they do |
 | System: groups | done | `eventGroups` + `setGroupActive` + `groupActive` |
-| System: layers | done for the object layer — a layer carries `parallaxX`/`parallaxY` (0-4), `elevation`, `opacity`, `scrollX`/`scrollY`, `scale`, `blend` (normal/add/multiply/screen) and a `ui` flag, all edited in the World layers panel and applied to sprites, sprite planes and models through `layerTransform`. Walls and floors still draw in the level's own space (they are merged into shared static buffers) |
+| System: layers | done for the object layer — a layer carries `parallaxX`/`parallaxY` (0-4), `elevation`, `opacity`, `scrollX`/`scrollY`, `scale`, `blend` (normal/add/multiply/screen) and a `ui` flag, all edited in the World layers panel and applied to sprites, sprite planes, models and a brush level's own geometry through `layerTransform` |
 | System: layouts | partial | campaign levels (`game_level_select`, `loadGameLevel`, `finishLevel`) rather than layouts, plus `restartLevel` (Restart layout) and `recreateInitialObjects` (Recreate initial objects) |
 | System: memory management, loaders | n/a | assets stream per level; no loader-layout progress model |
 | System: save slots / JSON save | partial | save files (`saveGame`/`loadGame` slots, `saveGameState`, `saveVariables`) exist; `SaveStateJSON` / `Load from JSON` are not exposed to rules |
@@ -116,21 +116,24 @@ offset's sign inverted — the drawn position is the authored position **plus**
 `(1 - parallax) × camera`, because an object appears at `world - camera` — so a half-parallax
 backdrop had been moving half again faster than the world instead of drifting behind it.
 
-Still open: **walls, sectors and brushes on a layer.** Only sprites, sprite planes and models go
-through `layerTransform`; the geometry builder places walls and floors in the level's own space,
-because its surfaces are merged into shared static buffers. It is an extension rather than parity —
-in Construct a layer only ever carries objects.
+The level's own geometry now takes the same offset when the level is made of **brushes**: a brush
+carries a layer id, the renderer keeps one group per layer and moves it, and a batch is keyed by
+material *and* layer so two brushes of the same material on different layers do not share a mesh.
+`npm run automation:layers` checks the geometry as well as the objects.
+
+Still open: an **imported `.map`/WAD level**, whose geometry is `map.walls` and `map.sectors` merged
+into shared static buffers rather than brushes. There is no brush to hang a layer on — a sector is
+bounded by several walls and so does not belong to one layer — which is a design question rather than
+a missing hook. Note that the object half is what Construct itself has: in Construct a layer only
+ever carries objects.
 
 Opacity is applied now: a sprite on a faded layer gets a copy of its material and the layer's
 opacity multiplies its own, so fading a background does not fade the characters on it.
 
 ## Suggested order for what is left
 
-1. **Walls, sectors and brushes on a layer.** The last real gap in the layer stack: their surfaces
-   are merged into shared static buffers, so a per-layer parallax has nowhere to go. It needs the
-   geometry builder to keep a batch per layer, or a per-vertex layer id the shader offsets by — and
-   a design answer for sectors, which several brushes bound and so do not belong to one layer. Note
-   that this is an extension, not parity: in Construct a layer only ever carries objects, and the
-   object half of the layer stack is done.
+1. **An imported level's geometry on a layer.** Brush levels are covered; a `.map`/WAD level's
+   walls and sectors are merged into shared static buffers with no per-layer source, and a sector
+   bounded by several walls does not belong to one layer — a design question, not a missing hook.
 2. **More than one sheet view** — the editor side of the sheet, not the semantics.
 

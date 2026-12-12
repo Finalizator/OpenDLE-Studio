@@ -2288,16 +2288,36 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
       return { material, waves };
     }
     const brushPbrMeshes = [];
+    // One group per world layer a brush belongs to, so a layer's parallax moves its brushes as a
+    // whole. The groups hold no geometry of their own.
+    const brushLayerGroups = new Map();
+    function brushGroupFor(layerId) {
+      let group = brushLayerGroups.get(layerId);
+      if (!group) {
+        group = new THREE.Group();
+        group.userData.brushLayerId = layerId;
+        brushLayerGroups.set(layerId, group);
+        brushRoot.add(group);
+      }
+      return group;
+    }
     function rebuildBrushMeshes() {
       brushPbrMeshes.length = 0;
+      brushLayerGroups.clear();
       for (const child of [...brushRoot.children]) {
         brushRoot.remove(child);
+        // The meshes live inside a per-layer group now, so their resources are released here.
+        child.traverse?.(node => {
+          node.userData.disposeReferenceWater?.();
+          if (node !== child) node.geometry?.dispose();
+        });
         child.userData.disposeReferenceWater?.();
         child.geometry?.dispose();
       }
       if (typeof brushGeometry !== 'function') return;
       for (const brush of (project.map.brushes || [])) {
         if (brush.visible === false) continue;
+        const layerGroup = brushGroupFor(brush.layerId || 'default');
         let shapes;
         try { shapes = brushGeometry(brush); } catch { continue; }
         const byMaterial = new Map();
@@ -2391,8 +2411,29 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
             // surface is never drawn flat, whoever asked for the frame.
             mesh.onBeforeRender = () => animateWaterSurface(buffer, engineWaterTime());
           }
-          brushRoot.add(mesh);
+          layerGroup.add(mesh);
         }
+      }
+    }
+    /**
+     * The world-layer offset for every brush, once a frame.
+     *
+     * A brush's faces are merged per material inside its own group, so moving the group is the whole
+     * job — the same offset the sprites take, in the level's own axes (`layerTransform` speaks x/y,
+     * the renderer draws x/z/y).
+     */
+    function applyBrushLayers() {
+      if (!brushLayerGroups.size) return;
+      for (const group of brushLayerGroups.values()) {
+        const look = layerFor({ worldLayerId: group.userData.brushLayerId });
+        if (!look) {
+          if (group.position.x || group.position.y || group.position.z) group.position.set(0, 0, 0);
+          continue;
+        }
+        const wanted = { x: look.dx, y: look.dz, z: look.dy };
+        if (Math.abs(group.position.x - wanted.x) < 1e-4 && Math.abs(group.position.y - wanted.y) < 1e-4 &&
+          Math.abs(group.position.z - wanted.z) < 1e-4) continue;
+        group.position.set(wanted.x, wanted.y, wanted.z);
       }
     }
     if (!editor) rebuildBrushMeshes();
@@ -3732,6 +3773,8 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
   }
     function renderFrame(state, dt) {
       frameSerial += 1;
+      // Before anything is drawn, so a brush on a moving layer is never a frame behind the sprites.
+      applyBrushLayers();
       const frameStarted = clock();
       requestVirtualMesh(state);
       if (state.settings) {
@@ -5029,6 +5072,10 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
        * something moved; these numbers say which way, and the layer transform is easy to get
        * backwards without noticing.
        */
+      /** Where each brush was drawn, after its world-layer offset. Numeric, for automation. */
+      brushPositions: () => [...brushLayerGroups.values()].map(group => ({ layer: group.userData.brushLayerId,
+        x: Math.round(group.position.x * 100) / 100, y: Math.round(group.position.y * 100) / 100,
+        z: Math.round(group.position.z * 100) / 100 })),
       spritePositions: () => [...sprites].map(([id, sprite]) => ({ id,
         x: Math.round(sprite.position.x * 100) / 100, y: Math.round(sprite.position.y * 100) / 100,
         z: Math.round(sprite.position.z * 100) / 100, opacity: Math.round((sprite.material.opacity ?? 1) * 100) / 100,

@@ -196,7 +196,7 @@ export function installAutomationHooks({
   getProject, getSelection, getErrorLog, getViewState, worldToScreen, screenToWorld,
   setTool, setBrushMode, setProjection, newDocument, setProject, isReady, getBrushes, getProjection, getBrushMode,
   getView, setView, focus, getLastDrag, importMap, getLayouts, getTextures, getSceneStats, getModelMaterials,
-  getPlayInfo, playProbe, playStats, spritePositions,
+  getPlayInfo, playProbe, playStats, playBrushPositions, spritePositions, brushPositions,
 }) {
   const hooks = {
     ready: () => Boolean(isReady()),
@@ -241,9 +241,12 @@ export function installAutomationHooks({
     /** The model materials the 3D view draws: transparency, depth writes and texture sizes. */
     modelMaterials: () => getModelMaterials(),
     /** The playtest's own renderer: a probe of the *game* frame, not the editor's 3D view. */
-    play: { info: () => getPlayInfo(), probe: (x, y) => playProbe(x, y), stats: () => playStats() },
+    play: { info: () => getPlayInfo(), probe: (x, y) => playProbe(x, y), stats: () => playStats(),
+      brushes: () => playBrushPositions() },
     /** Where each sprite is actually drawn, after every layer offset: numeric, not a screenshot. */
     spritePositions: () => spritePositions(),
+    /** Where each brush is drawn, after its world-layer offset. */
+    brushPositions: () => brushPositions(),
     /** The textures a compiled map brought with it, and how many brush faces point at one. */
     textures: () => getTextures(),
     selection: () => getSelection(),

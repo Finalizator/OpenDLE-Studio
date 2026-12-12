@@ -6468,8 +6468,11 @@ it sits, and its sprites are drawn with the depth test off so a wall cannot cut 
 Opacity multiplies: a sprite on a faded layer gets its own copy of the shared material rather than
 fading every sprite that uses it. `scrollX`/`scrollY` nudge a layer, `scale` zooms it about the
 level's origin (positions scale with it, so the arrangement survives), and `blend` is one of
-normal/add/multiply/screen. Walls and floors do not go through the transform — their surfaces are
-merged into shared static buffers — which is the one thing left in
+normal/add/multiply/screen. A brush level's own geometry goes through the transform too: a brush
+carries a `layerId`, `batchBrushes` keys a batch by material *and* layer, and the editor and the
+play renderer each keep one group per layer and move it — the objects and the level they stand on
+never drift apart. An imported `.map` level's walls and sectors are merged into shared static buffers
+with no per-layer source, which is the one thing left in
 [construct-parity.md](./Docs/construct-parity.md).
 
 ### Expressions and predicates

@@ -2,6 +2,7 @@ import * as THREE from '/vendor/three/three.module.js';
 import { createPreview } from './render.js';
 import { selectionAtTriangle } from '/shared/surface-batch.js';
 import { batchBrushes } from '/shared/brush-batch.js';
+import { layerTransform } from '/shared/world-tools.js';
 import { materialDisplay, materialScale } from '/shared/materials.js';
 import { snapBrushFaceUv } from '/shared/uv.js';
 import { createRuntime, runtimeEntities } from '/shared/runtime.js';
@@ -108,6 +109,36 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
   const handles = new THREE.Group(), helperGroup = new THREE.Group(), vertexGroup = new THREE.Group();
   const brushGroup = new THREE.Group();
   brushGroup.name = 'TrenchBroom brushes';
+  /**
+   * One group per world layer inside `brushGroup`, so a layer's parallax moves its brushes as a
+   * whole. A brush's faces are merged per material *and* layer (`batchBrushes`), so moving the group
+   * is the whole job.
+   */
+  const brushLayerGroups = new Map();
+  const brushGroupFor = layerId => {
+    let group = brushLayerGroups.get(layerId);
+    if (!group) {
+      group = new THREE.Group();
+      group.userData.brushLayerId = layerId;
+      brushLayerGroups.set(layerId, group);
+      brushGroup.add(group);
+    }
+    return group;
+  };
+  /** The offset each layer's brushes are drawn at, from the same arithmetic the game uses. */
+  function applyBrushLayerOffsets() {
+    if (!brushLayerGroups.size) return;
+    const cam = { x: camera.position.x, y: camera.position.z, z: camera.position.y };
+    for (const group of brushLayerGroups.values()) {
+      const layer = (project.worldLayers || []).find(item => item.id === group.userData.brushLayerId);
+      const look = layer ? layerTransform(layer, cam) : null;
+      if (!look) {
+        if (group.position.x || group.position.y || group.position.z) group.position.set(0, 0, 0);
+        continue;
+      }
+      group.position.set(look.dx, look.dz, look.dy);
+    }
+  }
   // Form resizes a volume by its own faces, which live at the volume's edges rather than on the
   // object's origin, and are the volume's real size rather than a fixed screen size — so they are
   // not part of the scaled `handles` group.
@@ -873,9 +904,12 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
     }
     brushSignature = nextSignature;
     for (const child of [...brushGroup.children]) {
+      // A mesh now lives inside its layer's group, so its resources are released by walking in.
+      child.traverse?.(node => node.userData.disposeReferenceWater?.());
       child.userData.disposeReferenceWater?.();
       brushGroup.remove(child);
     }
+    brushLayerGroups.clear();
     for (const resource of brushResources) resource.dispose?.();
     brushResources = [];
     // Every face is merged into one mesh per material, and every edge into one line, so a level of
@@ -916,7 +950,7 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
         mesh.onBeforeRender = () => view.animateWater?.(mesh);
         waterMeshes.push(mesh);
       }
-      brushGroup.add(mesh);
+      brushGroupFor(surfaces.get(key)?.layerId || 'default').add(mesh);
     }
     if (edges.length) {
       const buffer = new THREE.BufferGeometry();
@@ -3000,6 +3034,9 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
       // designs is the surface that moves in play.
       // The editor's frame has a clock too: without it a light's fade never advances, which is
       // why a lamp added while the 3D view was open stayed black.
+      // Before the frame is drawn, so a brush on a parallax layer is never a frame behind the
+      // objects standing on it.
+      applyBrushLayerOffsets();
       view.render(state, dt);
       canvas.dataset.camera = camera.position.toArray().map(value => value.toFixed(2)).join(',');
       canvas.dataset.flySpeed = String(Math.round(speed));
@@ -3094,6 +3131,10 @@ export async function createSceneEditor(canvas, project, callbacks, pose) {
      * worked and a screenshot only says "something moved".
      */
     spritePositions: () => view.spritePositions?.() || [],
+    /** Where each brush layer was drawn, after its offset. This view owns those groups, not `view`. */
+    brushPositions: () => [...brushLayerGroups.values()].map(group => ({ layer: group.userData.brushLayerId,
+      x: Math.round(group.position.x * 100) / 100, y: Math.round(group.position.y * 100) / 100,
+      z: Math.round(group.position.z * 100) / 100 })),
     dispose() {
       marqueeOverlay.hidden = true;
       endExternalDrag();

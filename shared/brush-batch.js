@@ -107,6 +107,8 @@ export function brushSurfaceKey(brush, entry, { referenceWater = null } = {}) {
  */
 export function batchBrushes(brushes, { includeHidden = false, referenceWaterFor = () => null } = {}) {
   if (typeof referenceWaterFor !== 'function') throw new TypeError('referenceWaterFor must be a function');
+  // A batch is one material *and* one world layer: a layer's parallax moves its brushes as a group,
+  // so two brushes of the same material on different layers must not share a mesh.
   const batches = new Map(), surfaces = new Map();
   const edges = [];
   let faces = 0;
@@ -128,7 +130,8 @@ export function batchBrushes(brushes, { includeHidden = false, referenceWaterFor
       faces++;
       const surface = brushSurfaceKey(brush, entry, { referenceWater });
       if (referenceWater) surface.frame = record.frame;
-      const key = surface.key;
+      surface.layerId = brush.layerId || 'default';
+      const key = `${surface.key}\u0000${surface.layerId}`;
       if (!surfaces.has(key)) surfaces.set(key, surface);
       let batch = batches.get(key);
       if (!batch) batches.set(key, batch = []);
