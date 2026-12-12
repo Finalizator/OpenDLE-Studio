@@ -4379,7 +4379,11 @@ function eventsSignature() {
     JSON.stringify(project.eventSheets || []), JSON.stringify(project.eventGroups || []),
     // The function strip is part of the sheet, so a declaration change has to redraw it.
     JSON.stringify(project.functions || []),
-    Object.keys(project.variables).length, assetListSignature(),
+    // The shape of the variables, not only how many: the Event variables box shows each one's
+    // type and whether it is a constant, so changing a type from the Environment tab (or the
+    // constant flag) has to redraw the sheet's own list — a count is blind to both.
+    JSON.stringify(Object.entries(project.variables || {}).map(([name, value]) => [name, typeof value])),
+    JSON.stringify(project.constants || []), assetListSignature(),
     JSON.stringify(project.map.entities.map(entity => [entity.id, entity.name, entity.type])),
     project.map.walls.length, (project.map.sectors || []).length,
     JSON.stringify(project.spriteClips || []), JSON.stringify(project.hud?.elements?.map(element => [element.id, element.name]) || []),
