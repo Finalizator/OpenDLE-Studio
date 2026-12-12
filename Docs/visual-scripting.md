@@ -428,6 +428,10 @@ sheet stops running in its own place, so its rules run once rather than twice. T
 include a third — that third runs twice, which is what an include means — but a sheet that
 reaches itself is refused when the project is validated.
 
+A row is a pointer, not a rule: it carries no conditions and no actions of its own, and validation
+refuses either, so a guard belongs in a rule inside the included sheet. The two switches a row does
+have are honoured — **Enabled** off includes nothing, and **Once** includes the sheet there once.
+
 ### Bringing back what the level placed
 
 `recreateInitialObjects` puts back every object the *level* placed that is no longer there, where it
