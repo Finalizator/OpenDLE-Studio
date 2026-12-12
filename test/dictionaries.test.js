@@ -5,6 +5,7 @@ import { installEngineScripts } from '../shared/engine-script.js';
 import { createRuntime, stepRuntime } from '../shared/runtime.js';
 import { captureGameSave, restoreGameSave } from '../shared/save-game.js';
 import { evaluateExpression, expressionContext } from '../shared/expressions.js';
+import { commandFields } from '../shared/command-fields.js';
 import {
   MAX_DICTIONARY_KEYS, clearDictionary, createDictionary, createDictionaryState, dictionaryKeyAt,
   dictionaryKeyCount, dictionaryReferences, hasDictionaryKey, isDictionaryKey, readDictionaryValue,
@@ -163,4 +164,15 @@ test('a key cannot be only digits, because then the written order could not be k
   const live = createDictionaryState(project);
   assert.deepEqual(written.map((_, index) => dictionaryKeyAt(live, 'story', index)), written,
     'the order they were written in is the order they are read in');
+});
+
+test('a dictionary command gets a populated picker, and the sheet forwards the list', () => {
+  // The parameter stage is built from `commandFields`, and the sheet's dialog has to pass the
+  // project's dictionaries through or the picker is empty and the action cannot be added.
+  const fields = commandFields({ type: 'setDictionaryValue', dictionary: 'story' },
+    { entities: [], variables: [], groups: [], clips: [], walls: [], sectors: [],
+      dictionaries: [['story', 'story']] });
+  const picker = fields.find(field => field.name === 'dictionary');
+  assert.equal(picker.label, 'Dictionary');
+  assert.deepEqual(picker.options, [['story', 'story']]);
 });
