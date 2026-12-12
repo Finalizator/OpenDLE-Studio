@@ -283,6 +283,13 @@ does not stop the game — asks with `dictionaryhaskey("story", "seen_intro")`, 
 `dictionaryKeyCount` are the conditions, and a save carries the running dictionary with the rest of
 the game.
 
+**Colours are text** in this engine — `#rrggbb`, or `#rrggbbaa` when one carries alpha — so
+Construct's colour helpers are the text that composes and takes them apart: `rgb(255, 136, 51)` is
+`"#ff8833"`, `rgba(r, g, b, a)` adds the alpha (0-1 or 0-255), `colorr`/`colorg`/`colorb`/`colora`
+read one channel back out (0-255), and `colorlerp(from, to, t)` mixes two colours with a `t`
+between 0 and 1. `#rgb`, `#rrggbb` and `#rrggbbaa` are all accepted, with or without the hash, and a
+value that is not a colour is refused rather than read as black.
+
 **JSON** text is read one path at a time, with no object to create: `jsonget("{"hp":9}", "hp")` is
 `9`, and the path `"shop.stock.0.price"` walks an object key, an array index and another key. A path
 with no `"."` is a top-level key, `""` is the whole document, `jsonhas(text, path)` asks whether one

@@ -229,3 +229,27 @@ test('Regular expressions find, count and replace', () => {
   assert.equal(evaluate('regexsearch("abc", "a", "")'), 0);
   assert.throws(() => validateExpression(expr('regexsearch("abc", "(", "")'), context), /Invalid regular expression/);
 });
+
+// ---- Colours, which are `#rrggbb` text here ----------------------------------------------------
+
+test('colour helpers compose and take apart the text a colour field holds', () => {
+  const context = expressionContext(createProject(), {});
+  const value = source => evaluateExpression({ expr: source }, context);
+  assert.equal(value('rgb(255, 136, 51)'), '#ff8833');
+  assert.equal(value('rgba(255, 136, 51, 0.5)'), '#ff883380', 'alpha is taken as 0-1 or 0-255');
+  assert.equal(value('rgba(0, 0, 0, 128)'), '#00000080');
+  assert.equal(value('colorr("#ff8833")'), 255);
+  assert.equal(value('colorg("ff8833")'), 136, 'the hash is optional');
+  assert.equal(value('colorb("#f83")'), 51, 'three digits expand the way CSS does');
+  assert.equal(value('colora("#ff8833")'), 255);
+  assert.equal(value('colorlerp("#000000", "#ffffff", .5)'), '#808080');
+  assert.equal(value('colorlerp("#00000080", "#ffffff80", .5)'), '#80808080');
+});
+
+test('a colour helper refuses what is not a colour instead of answering a wrong number', () => {
+  const context = expressionContext(createProject(), {});
+  assert.throws(() => evaluateExpression({ expr: 'rgb(300, 0, 0)' }, context), /0-255/);
+  assert.throws(() => evaluateExpression({ expr: 'colorr("nope")' }, context), /Not a colour/);
+  assert.throws(() => evaluateExpression({ expr: 'colorg("#12345")' }, context), /Not a colour/);
+  assert.throws(() => evaluateExpression({ expr: 'colorlerp("#000000", "#ffffff", 2)' }, context), /between 0 and 1/);
+});

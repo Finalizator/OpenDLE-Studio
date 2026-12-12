@@ -46,7 +46,7 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | --- | --- |
 | Maths (trigonometry, interpolation, bits, rounding, distance, choose) | done, plus `LoopIndex`. Trigonometry stays in **radians** and `find` stays case-sensitive (`findci` is the insensitive one) — changing either would silently change existing projects |
 | Text (`left`/`right`/`mid`, search, tokens, `zeropad`, `stringsub`, URL encoding, `regex*`) | done |
-| Type/value conversions (`str`, `number`, `float`, `int`, `rgb*`, `HexColor`, `ColorToHexString`) | partial — colours are `#rrggbb` text here, so the numeric-colour helpers have no counterpart |
+| Type/value conversions (`str`, `number`, `float`, `int`, colours) | done in this engine's own representation — colours are `#rrggbb` text, so `rgb`/`rgba` build one, `colorr`/`colorg`/`colorb`/`colora` read a channel and `colorlerp` mixes two. Construct's packed-number colour helpers (`HexColor`, `ColorToHexString`) have no counterpart because there is no packed number here |
 | Time (`dt`, `time`, `fps`, `tickcount`, `timescale`, `wallclock*`) | done |
 | Layer expressions (`LayerScale`, `LayerOpacity`, parallax, scroll, elevation) | done — `layerscale`, `layeropacity`, `layerparallaxx`, `layerparallaxy`, `layerscrollx`, `layerscrolly`, `layerelevation`, each taking a layer id or name and refusing an unknown one in the editor |
 | Layout/viewport expressions (`ScrollX`, `ViewportWidth`, `LayerToCanvasX`, …) | not done — a 2D level exists (orthogonal camera following the player, `shared/level-view.js`) but the viewport size is the renderer's and is not published to the runtime yet |

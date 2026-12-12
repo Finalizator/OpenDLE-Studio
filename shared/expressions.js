@@ -16,7 +16,7 @@ const forbidden = new Set(['__proto__', 'prototype', 'constructor',
 /** The actor values `acsactor(tid, "…")` can read: the ones the ACS opcodes read. */
 export const ACTOR_VALUE_KINDS = ['x', 'y', 'z', 'floorZ', 'ceilingZ', 'angle', 'pitch', 'light'];
 
-export const EXPRESSION_HELP = 'Use = before an expression in event fields. References: global("score"), local("speed"), object("id","name"), property("$self","x"), property("enemy","health"), count("enemy"), player("health"), parameter("amount"), Functions.MyFunction(args), dictionary("name","key"), dictionaryhaskey("name","key"), dictionarykeycount("name"), dictionarykeyat("name", index), jsonget(text, "path"), jsonhas(text, "path"), jsoncount(text, "path"), jsonkeys(text, "path"), jsonvalid(text), acsvar("map", 2), acsarray("script", 1, 0), array("grid", 2, 1), arrayrows("grid"), arraycolumns("grid"), acsflat("map", 3), acsactor(3, "z"), acsactorproperty(3, 0), acssectorz(7, 0, 0, "floor"), time, dt, pi, timescale, wallclocktime, wallclockdt, tickcount, fps. Math: abs, min, max, clamp, lerp, floor, ceil, round, sqrt, pow, sin, cos, tan, atan2, distance, random, LoopIndex, LoopIndex(name). Angles in degrees: angle, anglediff, anglelerp, anglerotate. Curves: unlerp, qarp, cosp, cubic. Bits and rounding: getbit, setbit, togglebit, roundtodp, ln, log10, distance3d, choose, chooseindex. Layers: layerparallaxx, layerparallaxy, layeropacity, layerscale, layerscrollx, layerscrolly, layerelevation (each taking a layer id or name). Text: str, number, concat, upper, lower, trim, len, left, right, mid, replace, contains, find, findci, findcase, tokencount, tokenat, zeropad, stringsub, urlencode, urldecode, float, int, regexmatchcount, regexmatchat, regexsearch, regexreplace, newline. Operators: + - * / % ^ & == != < <= > >= && || ! and condition ? yes : no. Trigonometry uses radians; text indexes start at zero.';
+export const EXPRESSION_HELP = 'Use = before an expression in event fields. References: global("score"), local("speed"), object("id","name"), property("$self","x"), property("enemy","health"), count("enemy"), player("health"), parameter("amount"), Functions.MyFunction(args), dictionary("name","key"), dictionaryhaskey("name","key"), dictionarykeycount("name"), dictionarykeyat("name", index), jsonget(text, "path"), jsonhas(text, "path"), jsoncount(text, "path"), jsonkeys(text, "path"), jsonvalid(text), acsvar("map", 2), acsarray("script", 1, 0), array("grid", 2, 1), arrayrows("grid"), arraycolumns("grid"), acsflat("map", 3), acsactor(3, "z"), acsactorproperty(3, 0), acssectorz(7, 0, 0, "floor"), time, dt, pi, timescale, wallclocktime, wallclockdt, tickcount, fps. Math: abs, min, max, clamp, lerp, floor, ceil, round, sqrt, pow, sin, cos, tan, atan2, distance, random, LoopIndex, LoopIndex(name). Angles in degrees: angle, anglediff, anglelerp, anglerotate. Curves: unlerp, qarp, cosp, cubic. Bits and rounding: getbit, setbit, togglebit, roundtodp, ln, log10, distance3d, choose, chooseindex. Layers: layerparallaxx, layerparallaxy, layeropacity, layerscale, layerscrollx, layerscrolly, layerelevation (each taking a layer id or name). Colours (#rrggbb text): rgb, rgba, colorr, colorg, colorb, colora, colorlerp. Text: str, number, concat, upper, lower, trim, len, left, right, mid, replace, contains, find, findci, findcase, tokencount, tokenat, zeropad, stringsub, urlencode, urldecode, float, int, regexmatchcount, regexmatchat, regexsearch, regexreplace, newline. Operators: + - * / % ^ & == != < <= > >= && || ! and condition ? yes : no. Trigonometry uses radians; text indexes start at zero.';
 /** Does `text` match a regular expression? Shared with the "text matches a regular expression"
  *  condition, so a rule and an expression compile their patterns the same way. */
 export function matchesRegex(text, pattern, flags = '') {
@@ -108,6 +108,33 @@ const numeric = value => { if (typeof value !== 'number') throw new Error('Expre
 const toDegrees = radians => radians * 180 / Math.PI;
 /** The shortest signed way round from 0 to `value`, in [-180, 180]. */
 const wrapDegrees = value => { const wrapped = ((value % 360) + 540) % 360 - 180; return wrapped === -180 ? 180 : wrapped; };
+/** One colour channel as 0-255, refusing what a picture cannot hold rather than wrapping it. */
+const channel = value => {
+  const number = Math.round(numeric(value));
+  if (number < 0 || number > 255) throw new Error('A colour channel is 0-255');
+  return number;
+};
+const alphaChannel = value => {
+  const number = numeric(value);
+  // Alpha is accepted as 0-1 (the inspector's own range) or 0-255, which is what Construct takes.
+  const scaled = number <= 1 ? number * 255 : number;
+  if (!(scaled >= 0 && scaled <= 255)) throw new Error('A colour alpha is 0-1 or 0-255');
+  return Math.round(scaled);
+};
+const hexPair = value => Math.min(255, Math.max(0, Math.round(value))).toString(16).padStart(2, '0');
+/** A colour as text: six digits, and the alpha pair only when it is not fully opaque. */
+const colourText = channels => `#${(channels.length === 4 && channels[3] === 255 ? channels.slice(0, 3) : channels)
+  .map(hexPair).join('')}`;
+/** `#rgb`, `#rrggbb` and `#rrggbbaa`, with or without the `#`, are all a colour here. */
+function colourChannels(value) {
+  const source = text(value).trim().replace(/^#/, '');
+  if (!/^(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(source))
+    throw new Error(`Not a colour: ${value}`);
+  const full = source.length === 3 ? source.split('').map(character => character + character).join('') : source;
+  const channels = [0, 2, 4].map(at => parseInt(full.slice(at, at + 2), 16));
+  channels.push(full.length === 8 ? parseInt(full.slice(6, 8), 16) : 255);
+  return channels;
+}
 const bitIndex = n => { const index = Math.trunc(Number(n)); return index >= 0 && index < 32 ? index : -1; };
 /** Compiled regular expressions, keyed by source and flags: a rule that tests text every frame
  *  must not recompile its pattern every frame. */
@@ -251,6 +278,20 @@ const textFunctions = {
     regex.lastIndex = 0;
     const found = regex.exec(text(s));
     return found ? found.index : -1;
+  }],
+  // Colours are `#rrggbb` (or `#rrggbbaa`) text here, not packed numbers, so Construct's colour
+  // helpers are the text that composes and takes them apart. `rgb(255, 136, 51)` is the engine's
+  // own `#ff8833`, which is what a field like a light's colour already holds.
+  rgb: [3, 3, (r, g, b) => colourText([channel(r), channel(g), channel(b)])],
+  rgba: [4, 4, (r, g, b, a) => colourText([channel(r), channel(g), channel(b), alphaChannel(a)])],
+  colorr: [1, 1, c => colourChannels(c)[0]],
+  colorg: [1, 1, c => colourChannels(c)[1]],
+  colorb: [1, 1, c => colourChannels(c)[2]],
+  colora: [1, 1, c => colourChannels(c)[3]],
+  colorlerp: [3, 3, (from, to, t) => {
+    const a = colourChannels(from), b = colourChannels(to), x = numeric(t);
+    if (x < 0 || x > 1) throw new Error('colorlerp needs a mix between 0 and 1');
+    return colourText(a.map((channel, index) => channel + (b[index] - channel) * x));
   }],
   regexreplace: [4, 4, (s, pattern, flags, replacement) => {
     const regex = compileRegex(pattern, withGlobal(flags));
