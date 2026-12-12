@@ -78,7 +78,8 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | Event sheet **includes** | done — an include row runs another sheet's rules at its own position; cycles are refused, a diamond runs the shared sheet twice |
 | **Functions** (parameters, return values, `Set return value`) | done — `project.functions`, a call action, `parameter("name")` and `setReturnValue`; calls pass up to four arguments positionally and store the result in a named variable, which is this engine's shape rather than Construct's dotted expression call. **Copy picked** and **Asynchronous** are not implemented |
 | Breakpoints / debugger | n/a — no debugger in this editor |
-| Multiple sheet views, bookmarks list | not done |
+| Bookmarks list | done — the **Bookmarks** box in the sheet's chrome names every bookmarked rule of the sheet being shown, jumps to one on a click and removes a mark with its `×`. Marks are per rule id in `localStorage`, so a mark whose rule lives in another sheet stays stored and is listed where that rule is drawn |
+| Multiple sheet views | not done — one sheet view at a time |
 
 ## 2D levels
 

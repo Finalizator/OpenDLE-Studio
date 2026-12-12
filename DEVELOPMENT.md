@@ -6511,8 +6511,9 @@ the rows, `Left` returns to the selected rule and `Right` steps into its conditi
 `Ctrl+Left`/`Ctrl+Right` indent and de-indent it, and the editing keys are `C` add condition,
 `A` add action, `S` sub-event, `E` event, `G` group, `Q` comment, `D` disable, `I` invert,
 `Y` toggle OR, `X` Else, `Enter` edit, `Delete` delete. `F2` bookmarks the selected rule (with
-`Ctrl+F2`/`Shift+F2` for the next and previous), `Ctrl+F` opens find and `Enter` walks the
-matches, and `Ctrl`+wheel or `Ctrl`+`+`/`-` sets the sheet's text size. The shortcuts press the
+`Ctrl+F2`/`Shift+F2` for the next and previous) and the **Bookmarks** box lists every mark of the
+sheet being shown, with a click to jump and a `×` to remove, `Ctrl+F` opens find and `Enter` walks
+the matches, and `Ctrl`+wheel or `Ctrl`+`+`/`-` sets the sheet's text size. The shortcuts press the
 controls the sheet already shows rather than re-implementing them, so a shortcut and a click do
 the same thing. Selection, bookmarks and text size are editor state in `localStorage`, never
 project data, and the selection is found again by rule id after each edit re-renders the sheet.

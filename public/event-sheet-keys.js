@@ -83,7 +83,60 @@ export function installEventSheetKeys(deps) {
   function decorateBookmarks() {
     for (const card of sheet().querySelectorAll('.event-card'))
       card.classList.toggle('bookmarked', bookmarks.has(card.dataset.eventId));
+    renderBookmarks();
     restoreSelection();
+  }
+
+  /**
+   * The list of bookmarks, kept in the sheet's chrome.
+   *
+   * `F2` marks a rule and `Ctrl+F2` walks the marks, but a flat walk has no overview, so the list
+   * names every bookmarked rule of the sheet being shown and jumps to one on a click. It is built
+   * from the cards the sheet has just rendered, which means a bookmark of a rule in another sheet
+   * stays stored — the ids are per project, and a rule is only listed where it is drawn.
+   */
+  function renderBookmarks() {
+    const box = panel.querySelector('#event-bookmarks');
+    if (!box) return;
+    const showing = [...sheet().querySelectorAll('.event-card')].filter(card => bookmarks.has(card.dataset.eventId));
+    box.querySelector('summary').textContent = `Bookmarks (${showing.length})`;
+    const list = box.querySelector('.bookmark-list');
+    list.textContent = '';
+    if (!showing.length) {
+      const empty = document.createElement('p');
+      empty.className = 'bookmark-empty';
+      empty.textContent = 'Nothing bookmarked here — select a rule and press F2.';
+      list.append(empty);
+      return;
+    }
+    for (const card of showing) {
+      const row = document.createElement('div');
+      row.className = 'bookmark-row';
+      const jump = document.createElement('button');
+      jump.type = 'button';
+      jump.className = 'bookmark-jump';
+      // The rule's own name is in its options, which may be collapsed; the input still exists.
+      const name = [...card.querySelectorAll('label')]
+        .find(label => label.textContent.trim().startsWith('Rule name'))?.querySelector('input')?.value;
+      // The summary's first span is the drag grip, so the rule's number and scope is the last one.
+      const label = [...card.querySelectorAll('summary span')].at(-1)?.textContent.trim() || 'Rule';
+      jump.textContent = `${label}${name ? ` · ${name}` : ''}`;
+      jump.addEventListener('click', () => { select(card); card.open = false; });
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'bookmark-remove';
+      remove.textContent = '×';
+      remove.title = 'Remove this bookmark';
+      remove.setAttribute('aria-label', 'Remove this bookmark');
+      remove.addEventListener('click', () => {
+        bookmarks.delete(card.dataset.eventId);
+        localStorage.setItem(BOOKMARKS_KEY, JSON.stringify([...bookmarks]));
+        decorateBookmarks();
+        status('Bookmark removed');
+      });
+      row.append(jump, remove);
+      list.append(row);
+    }
   }
   /** Puts the selection back on the row a re-render replaced. */
   function restoreSelection() {
@@ -327,7 +380,16 @@ export function installEventSheetKeys(deps) {
     if (key.key === 'Escape') { key.preventDefault(); find(''); findField.hidden = true; }
   });
   panel.prepend(findField);
+  const bookmarkBox = document.createElement('details');
+  bookmarkBox.id = 'event-bookmarks';
+  bookmarkBox.open = true;
+  const bookmarkSummary = document.createElement('summary');
+  bookmarkSummary.textContent = 'Bookmarks (0)';
+  const bookmarkList = document.createElement('div');
+  bookmarkList.className = 'bookmark-list';
+  bookmarkBox.append(bookmarkSummary, bookmarkList);
+  findField.after(bookmarkBox);
 
   applyScale();
-  return { decorateBookmarks, select, rows };
+  return { decorateBookmarks, renderBookmarks, select, rows };
 }

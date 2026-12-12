@@ -380,6 +380,14 @@ sheet stops running in its own place, so its rules run once rather than twice. T
 include a third — that third runs twice, which is what an include means — but a sheet that
 reaches itself is refused when the project is validated.
 
+### Finding your way round a sheet
+
+`Ctrl+F` searches the sheet and `Enter` walks the matches. `F2` bookmarks the selected rule,
+`Ctrl+F2`/`Shift+F2` step through the marks, and the **Bookmarks** box above the sheet names every
+marked rule of the sheet on screen — click one to jump to it, `×` to drop the mark. Marks are
+editor state in `localStorage` keyed by rule id, so they survive a reload and are never written into
+a project.
+
 ### Loops and Else
 
 A rule whose **first condition** is a loop repeats itself — its other conditions, its actions and
