@@ -477,3 +477,48 @@ test('a wait cannot be given a negative number of seconds', () => {
   rule(project, 'ev_wait', { type: 'always' }, [{ type: 'wait', seconds: -5 }]);
   assert.throws(() => validateProject(project), /seconds must be between 0 and 3600/);
 });
+
+// ---- An include row is a pointer, and validation must not accept what it ignores ----------------
+
+test('an include row has no conditions or actions of its own, and validation says so', () => {
+  const project = fixture();
+  project.variables.total = 0;
+  project.eventSheets.push({ id: 'shared', name: 'Shared', section: 'game', phase: 'beforePhysics', enabled: true });
+  project.events.push({ id: 'body', name: 'body', sheetId: 'shared', enabled: true, once: false,
+    condition: { type: 'always' }, actions: [{ type: 'addVariable', variable: 'total', value: 1 }] });
+  const row = { id: 'inc', name: 'include', sheetId: sheet(project), enabled: true, once: false,
+    includes: 'shared', condition: { type: 'always' }, conditions: [], actions: [] };
+  project.events.push(row);
+  validateProject(project);
+  assert.equal(run(project, 2).total, 2, 'the row itself is accepted in the shape the editor writes');
+
+  row.conditions = [{ type: 'variableCompare', variable: 'total', operator: '>', value: 100 }];
+  assert.throws(() => validateProject(project), /An include row has no conditions of its own/);
+  row.conditions = [];
+  row.condition = { type: 'always', inverted: true };
+  assert.throws(() => validateProject(project), /An include row has no conditions of its own/);
+  row.condition = { type: 'always' };
+  row.actions = [{ type: 'addVariable', variable: 'total', value: 1 }];
+  assert.throws(() => validateProject(project), /An include row has no actions of its own/);
+});
+
+test('a disabled include row includes nothing, and a Once row includes the sheet once', () => {
+  const project = fixture();
+  project.variables.total = 0;
+  project.eventSheets.push({ id: 'shared', name: 'Shared', section: 'game', phase: 'beforePhysics', enabled: true });
+  project.events.push({ id: 'body', name: 'body', sheetId: 'shared', enabled: true, once: false,
+    condition: { type: 'always' }, actions: [{ type: 'addVariable', variable: 'total', value: 1 }] });
+  const row = { id: 'inc', name: 'include', sheetId: sheet(project), enabled: false, once: false,
+    includes: 'shared', condition: { type: 'always' }, conditions: [], actions: [] };
+  project.events.push(row);
+  validateProject(project);
+  const state = createRuntime(project);
+  for (let frame = 0; frame < 3; frame++) stepRuntime(project, state, 1 / 60, new Set());
+  assert.equal(state.variables.total, 0, 'a disabled row is not a rule that still runs');
+
+  row.enabled = true;
+  row.once = true;
+  const onceState = createRuntime(project);
+  for (let frame = 0; frame < 3; frame++) stepRuntime(project, onceState, 1 / 60, new Set());
+  assert.equal(onceState.variables.total, 1, 'and Once means the sheet runs there once');
+});

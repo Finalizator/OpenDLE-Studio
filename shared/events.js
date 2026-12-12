@@ -212,6 +212,17 @@ export function validateEventStructure(project, assert) {
       assert(typeof event.includes === 'string' && event.includes.length <= 80, 'Include must name a sheet id');
       assert(sheets.has(event.includes), `Include names an unknown event sheet: ${event.includes}`);
       assert(event.parentId === undefined, 'An include is not a sub-event');
+      // The row is a pointer, not a rule: it runs the named sheet's rules where it sits, and
+      // nothing of its own is read. Validation used to accept a condition or an action on one and
+      // the runtime then ignored it — a rule that is disabled or guarded and still runs is worse
+      // than a refusal. The single `always` condition is the row's own shape, the one the editor
+      // writes when it inserts one.
+      const trivial = event.condition?.type === 'always' && !event.condition.inverted;
+      assert(trivial && !(event.conditions || []).length && (event.conditionMode || 'and') === 'and',
+        'An include row has no conditions of its own; guard the rule in the included sheet instead');
+      assert(!(event.actions || []).length, 'An include row has no actions of its own; put them in the included sheet');
+      assert(event.forEachType === undefined && event.ownerId === undefined && event.rails === undefined,
+        'An include row has no object context of its own');
       // A sheet runs in one phase, and an include runs inside the including sheet's pass, so the
       // two have to agree — otherwise the included rules would either never run or run at a
       // different point in the frame than the sheet they were copied into claims.

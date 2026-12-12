@@ -1749,6 +1749,16 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
       // An include row runs another sheet's rules at this point, in this sheet's phase. The
       // included sheet is skipped by the phase pass (`includedSheets`), so it runs once — here.
       if (source.includes) {
+        // A disabled include row includes nothing, which is what disabling a rule means. The row
+        // carries no conditions of its own (validation refuses them), so there is nothing else to
+        // ask before running the sheet it names.
+        if (!source.enabled) return false;
+        // The row's own Once flag is the manual's "include this sheet once" among the only two
+        // switches it has: an include is a pointer, but it is still a row of the sheet.
+        if (source.once) {
+          if (state.fired.has(source.id)) return false;
+          state.fired.add(source.id);
+        }
         const roots = (tree.phases.get(phase) || []).filter(root => root.sheetId === source.includes);
         if (!roots.length) return false;
         let previous = null, ran = false;
