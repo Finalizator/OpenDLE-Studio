@@ -107,13 +107,17 @@ Done: the fields and their clamping (`setWorldLayer`), validation (`shared/proje
 applying the offset to sprites and models through one lookup per node that is skipped entirely when
 no layer asks for a transform.
 
-Still open:
+Verified in the running view: `npm run automation:layers` reads the positions the 3D view actually
+drew, moves the camera twice, and holds an object on the world layer still while an object on a
+`parallaxX: 0` layer tracks the camera and lands at the same place in view. That check found the
+offset's sign inverted — the drawn position is the authored position **plus**
+`(1 - parallax) × camera`, because an object appears at `world - camera` — so a half-parallax
+backdrop had been moving half again faster than the world instead of drifting behind it.
 
-1. **Walls, sectors and brushes on a layer.** Only sprites, sprite planes and models go through
-   `layerTransform`; the geometry builder places walls and floors in the level's own space, because
-   its surfaces are merged into shared static buffers.
-2. Verification to add: a node's world position read back through the CDP harness with the camera
-   moved, rather than a screenshot.
+Still open: **walls, sectors and brushes on a layer.** Only sprites, sprite planes and models go
+through `layerTransform`; the geometry builder places walls and floors in the level's own space,
+because its surfaces are merged into shared static buffers. It is an extension rather than parity —
+in Construct a layer only ever carries objects.
 
 Opacity is applied now: a sprite on a faded layer gets a copy of its material and the layer's
 opacity multiplies its own, so fading a background does not fade the characters on it.
@@ -130,6 +134,3 @@ opacity multiplies its own, so fading a background does not fade the characters 
    know a rule is suspended rather than a list being parked, which is the same rewrite async
    functions want.
 3. **More than one sheet view** — the editor side of the sheet, not the semantics.
-4. The standing verification to add: a node's world position read back through the CDP harness
-   with the camera moved, rather than a screenshot, to prove the layer transform in the running
-   view.
