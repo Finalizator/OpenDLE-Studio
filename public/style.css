@@ -325,6 +325,17 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 10px/1.6 "Segoe UI",
 .find-hit .command-description { background: #4a4a35; }
 #event-find { width: 100%; margin: 6px 0; padding: 4px 6px; font: inherit; font-size: calc(11px * var(--event-scale, 1)); background: #2f2f2f; color: #dfe3e6; border: 1px solid #555; border-radius: 3px; }
 #event-find::placeholder { color: #8a8a8a; }
+/* The second, read-only view of another sheet: rule names and their shape, with a jump. */
+#second-sheet-view { margin: 6px 0 10px; font-size: calc(11px * var(--event-scale, 1)); }
+#second-sheet-view summary { cursor: pointer; padding: 4px 0; color: #9fb4bd; }
+#second-sheet-view label { display: inline-flex; gap: 6px; align-items: center; margin: 4px 0 8px; color: #cfd4d8; }
+.second-sheet-row { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
+.second-sheet-row .second-sheet-rule { flex: 1; text-align: left; padding: 3px 6px; font: inherit;
+  background: #3b4046; color: #dfe3e6; border: 1px solid #4c5257; border-radius: 3px; cursor: pointer; }
+.second-sheet-row .second-sheet-rule:hover { background: #474d54; }
+.second-sheet-row .second-sheet-count { color: #8a8a8a; min-width: 60px; text-align: right; }
+.second-sheet-empty { margin: 2px 0 6px; color: #8a8a8a; font-style: italic; }
+.second-sheet-note { margin: 4px 0; color: #8a8a8a; }
 /* The list of bookmarked rules: an overview of the marks F2 leaves in the sheet. */
 #event-bookmarks { margin: 4px 0 8px; font-size: calc(11px * var(--event-scale, 1)); }
 #event-bookmarks summary { cursor: pointer; padding: 4px 0; color: #9fb4bd; }

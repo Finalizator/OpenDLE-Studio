@@ -81,7 +81,7 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | **Functions** (parameters, return values, `Set return value`) | done — `project.functions`, a call action, `parameter("name")` and `setReturnValue`; calls pass up to four arguments positionally and store the result in a named variable, which is this engine's shape rather than Construct's dotted expression call. **Copy picked** and **Asynchronous** are not implemented |
 | Breakpoints / debugger | n/a — no debugger in this editor |
 | Bookmarks list | done — the **Bookmarks** box in the sheet's chrome names every bookmarked rule of the sheet being shown, jumps to one on a click and removes a mark with its `×`. Marks are per rule id in `localStorage`, so a mark whose rule lives in another sheet stays stored and is listed where that rule is drawn |
-| Multiple sheet views | not done — one sheet view at a time |
+| Multiple sheet views | partial — a second **read-only** view lists another sheet's rules in order and opens one in the main view; there is still only one editable sheet on screen |
 
 ## 2D levels
 
@@ -135,5 +135,7 @@ opacity multiplies its own, so fading a background does not fade the characters 
 1. **An imported level's geometry on a layer.** Brush levels are covered; a `.map`/WAD level's
    walls and sectors are merged into shared static buffers with no per-layer source, and a sector
    bounded by several walls does not belong to one layer — a design question, not a missing hook.
-2. **More than one sheet view** — the editor side of the sheet, not the semantics.
+2. **A second editable sheet view.** One sheet is editable at a time; the second view is read-only,
+   because the sheet is a single rendered list and a second editor would mean parameterising all of
+   it.
 

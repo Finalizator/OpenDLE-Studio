@@ -4520,6 +4520,7 @@ function renderEvents() {
   $('script-count').textContent = `${count} events`;
   renderFunctions();
   renderEventVariables();
+  renderSecondSheetView();
   if (!count) appendEmptySheetHint(parent, owner, currentSheet);
   project.events.forEach((event, index) => {
     if (!matchesScope(event)) return;
@@ -5382,6 +5383,69 @@ function renderDictionaries(parent) {
     edit(next => { createDictionary(next, name); }, `Dictionary ${name} created`);
   }));
   parent.append(row, make('p', 'Dictionaries reset on Play. Each key holds a number or text, so one dictionary can count in one key and name something in the next. Deleting one that a rule still reads is refused.', 'muted'));
+}
+
+/**
+ * A second, read-only view of another sheet, beside the one being edited.
+ *
+ * The manual lets a sheet be open twice; this engine's sheet is one rendered list, so the second
+ * view is the *shape* of another sheet rather than a second editor: its rules in order with the
+ * number of conditions and actions each carries, and a click that switches the main view to that
+ * sheet and selects the rule. It costs one pass over the project's rules, and nothing about the
+ * editor's selection or editing model changes.
+ */
+const SECOND_SHEET_KEY = 'opendle.events.second-sheet';
+function renderSecondSheetView() {
+  const box = $('second-sheet-view'), select = $('second-sheet-scope'), list = $('second-sheet-list');
+  if (!box || !select || !list) return;
+  const scopes = [['$scene', 'Scene events'], ...sheetOptions(), ...entityOptions()];
+  const stored = localStorage.getItem(SECOND_SHEET_KEY) || '';
+  // The scope that is being edited is not a useful second view, so it is named but not offered.
+  const options = scopes.filter(([id]) => id !== scriptScope && id !== '$all');
+  const chosen = options.some(([id]) => id === stored) ? stored : options[0]?.[0] || '';
+  select.replaceChildren(...options.map(([id, name]) => {
+    const option = make('option', name); option.value = id; return option;
+  }));
+  select.value = chosen;
+  select.onchange = () => {
+    localStorage.setItem(SECOND_SHEET_KEY, select.value);
+    renderSecondSheetView();
+  };
+  if (!chosen) {
+    list.replaceChildren(make('p', 'There is no second sheet to show yet.', 'second-sheet-empty'));
+    return;
+  }
+  const scopeSheet = chosen.startsWith('$sheet:') ? project.eventSheets?.find(sheet => sheet.id === chosen.slice('$sheet:'.length)) : null;
+  const matches = event => scopeSheet ? event.sheetId === scopeSheet.id
+    : chosen === '$scene' ? event.ownerId === undefined && !event.forEachType && !event.sheetId
+      : event.ownerId === chosen;
+  const rules = (project.events || []).filter(matches);
+  list.replaceChildren();
+  if (!rules.length) {
+    list.append(make('p', 'That sheet has no rules yet.', 'second-sheet-empty'));
+    return;
+  }
+  rules.forEach((rule, index) => {
+    const row = make('div', undefined, 'second-sheet-row');
+    const jump = button(`${String(index + 1).padStart(2, '0')}  ${rule.name || rule.id}`, () => {
+      openScript(chosen);
+      // The main list is rebuilt by `openScript`, so the rule is found after that render rather
+      // than before it: the card has to exist to be selected.
+      requestAnimationFrame(() => {
+        const card = [...document.querySelectorAll('#event-list .event-card')]
+          .find(item => item.dataset.eventId === rule.id);
+        if (!card) return;
+        card.querySelector('summary')?.click();
+        card.scrollIntoView({ block: 'nearest' });
+      });
+    }, 'second-sheet-rule');
+    jump.title = rule.includes ? 'Includes: a row that runs another sheet here'
+      : rule.functionId ? 'A function body' : 'Show this rule in its sheet';
+    const conditions = (rule.condition ? 1 : 0) + (rule.conditions || []).length;
+    row.append(jump, make('span', `${conditions} / ${(rule.actions || []).length}`, 'second-sheet-count'));
+    list.append(row);
+  });
+  list.append(make('p', 'Read-only: click a rule to open its sheet there. Editing happens in the sheet being shown above.', 'second-sheet-note'));
 }
 
 function renderVariables(parent, variables, change) {

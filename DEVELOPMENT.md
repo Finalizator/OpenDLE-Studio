@@ -6539,8 +6539,9 @@ controls the sheet already shows rather than re-implementing them, so a shortcut
 the same thing. Selection, bookmarks and text size are editor state in `localStorage`, never
 project data, and the selection is found again by rule id after each edit re-renders the sheet.
 
-Still to build, tracked in [construct-parity.md](./Docs/construct-parity.md): level geometry on a
-world layer, per-object time scale, and a bookmarks list with more than one sheet view. The
+Still to build, tracked in [construct-parity.md](./Docs/construct-parity.md): a second *editable*
+sheet view (the second view that ships is read-only) and per-layer geometry on an imported `.map`
+level. The
 three-step add dialog (`public/event-sheet.js`) matches the
 manual: pick the object, pick the command, then fill the parameters beside the expressions
 dictionary.

@@ -449,6 +449,11 @@ marked rule of the sheet on screen — click one to jump to it, `×` to drop the
 editor state in `localStorage` keyed by rule id, so they survive a reload and are never written into
 a project.
 
+**Another sheet, read-only** sits under the variables box: pick one of the project's other sheets
+and its rules are listed in order with how many conditions and actions each carries. A click opens
+that sheet in the main view with the rule selected, so a rule in another sheet can be found without
+losing your place — the second view is a map of the sheet, and editing stays in the sheet above it.
+
 ### Trigger once, anywhere in a rule
 
 The rule's **Once** option fires a rule one time for the whole level. `triggerOnce` is the manual's
