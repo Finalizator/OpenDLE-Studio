@@ -1102,6 +1102,15 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
     for (const key of ['Mouse0', 'Mouse2']) { keys.delete(key); pressed.delete(key); }
   }
   dt = Math.max(0, Math.min(0.05, dt));
+  // The manual's time scale: everything the game does runs on the scaled clock, while the wall
+  // clock keeps counting for `wallclocktime` and the frame rate. A scale of 0 freezes the game
+  // without pausing the browser — the same thing Construct's 0 does.
+  const wallDt = dt;
+  state.wallTime = (state.wallTime || 0) + wallDt;
+  state.wallDt = wallDt;
+  state.ticks = (state.ticks || 0) + 1;
+  const timeScale = Number.isFinite(state.timeScale) ? Math.max(0, Math.min(10, state.timeScale)) : 1;
+  dt *= timeScale;
   // Sight is asked several times per object per frame; it only ever lives for one frame,
   // because the geometry it depends on (a door that opens) can change between them.
   state.sightMemo?.clear();
@@ -2443,6 +2452,9 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
           const action = PICK_ACTIONS.has(sourceAction.type) ? sourceAction : resolveCommand(sourceAction);
           switch (action.type) {
             case 'emitSignal': emitSignal(state, resolveEntityId(event, action.entityId), action.signal, action.value); break;
+            case 'setTimeScale':
+              state.timeScale = Math.max(0, Math.min(10, Number(action.value) || 0));
+              break;
             case 'stopLoop': {
               // A named stop only ends that loop; an unnamed one ends the innermost, which is the
               // loop the rule is written inside.

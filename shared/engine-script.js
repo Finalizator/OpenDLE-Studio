@@ -662,6 +662,8 @@ export const ENGINE_ACTIONS = [
     fields: [numeric('row', 0, 0, 255), numeric('column', 0, 0, 255), { name: 'value', value: 0, kind: 'value', expression: true }] },
   { type: 'addToArrayCell', label: 'Array: add to a cell (numeric arrays)', array: true,
     fields: [numeric('row', 0, 0, 255), numeric('column', 0, 0, 255), { name: 'value', value: 1, kind: 'value', expression: true }] },
+  { type: 'setTimeScale', label: 'System: set the time scale (1 is normal, 0 freezes)', fields: [
+    { name: 'value', kind: 'value', value: 1 }] },
   { type: 'stopLoop', label: 'System: stop the loop', fields: [ { name: 'name', kind: 'text', value: '', allowEmpty: true } ] },
   { type: 'setGroupActive', label: 'System: set group active', fields: [choice('active', 'yes', ['yes', 'no'])], group: true },
   { type: 'movePlayer', label: 'Player: add local movement', fields: [numeric('forward', PLAYER_SPEED.walk, -4096, 4096), numeric('strafe', 0, -4096, 4096)] },

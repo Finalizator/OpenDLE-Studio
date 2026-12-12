@@ -88,7 +88,11 @@ const omitted = new Set(['physics', 'scripts', 'saveSlots', 'saveStatus', 'pendi
   // `removeLiveActor` leaves `actorRemovals` set on the state after a boss cube lands, and a key
   // the validator does not know makes every save taken afterwards unloadable. It records a moment
   // inside one frame, not the game.
-  'actorRemovals']);
+  'actorRemovals',
+  // The frame's own measurements: how long this step took and how many steps have run are facts
+  // about the session, not the game, and restoring them would make a save claim a history it
+  // did not have.
+  'wallDt', 'ticks']);
 const legacyDiscarded = new Set(['rendererStatus']);
 // Imported actors run their own tic clocks and weapon machine, so these fields only
 // exist once a game with an actor table has been played.
@@ -106,6 +110,9 @@ const optional = new Set(['areaEntries', 'intervals', 'decalCounter', 'lastShot'
   'droppedItems',
   'scriptState', 'scriptWarning', 'damageAcc', 'musicRequest', 'musicScale', 'skyRequest', 'gravity', 'airControl', 'scriptLog',
   'messageCount', 'buttons', 'prevButtons', 'actorClock', 'thrustClock', 'crushClock', 'weaponClock', 'weaponSlot', 'weaponReady', 'playerMorph', 'cameraTextures',
+  // The unscaled clock and the time scale: a save taken in slow motion comes back in slow motion,
+  // and the wall clock keeps the timeline the level has been running for.
+  'wallTime', 'timeScale',
   // A script's screen fade and the things' fall clock outlive a single frame.
   'screenFade', 'screenFadeFrom', 'screenFadeNow', 'fadeClock',
   // Teleport lines are derived from the map, but they are cached on the state on first use.

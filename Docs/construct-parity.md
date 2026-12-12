@@ -18,8 +18,8 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | System: loops | done | `repeat`, `forLoop`, `repeatWhile`, `stopLoop`, `LoopIndex()` / `LoopIndex(name)` |
 | System: Else | done | `elseEvent`, including chains and sub-event positions |
 | System: variables | done | `setVariable`, `addVariable`, `subtractVariable`; object variables via `setObjectVariable` / `addObjectVariable` |
-| System: time | partial | `everySeconds` (Construct's Every X seconds) and `oncePerTic` exist; there is no runtime **time scale**, so `Set time scale`, `Set object time scale` and the `timescale` / `wallclock*` expressions are absent |
-| System: Wait / Wait for signal | partial | `emitSignal` / `onSignal` deliver signals; there is no action scheduler, so `Wait` and `Wait for previous actions to complete` are absent |
+| System: time | partial | `everySeconds` and `oncePerTic` exist, and `setTimeScale` scales the game clock (0 freezes it) with `timescale`, `wallclocktime`, `wallclockdt`, `tickcount` and `fps` reading the clocks; per-object time scale is absent |
+| System: Wait / Wait for signal | partial — `emitSignal` / `onSignal` deliver signals, but `Wait` needs an action scheduler that can resume a rule mid-list, so `Wait` and `Wait for previous actions to complete` are absent |
 | System: Trigger once while true | partial | the rule's **Once** flag does it at event level; the manual's version can sit mid-chain |
 | System: groups | done | `eventGroups` + `setGroupActive` + `groupActive` |
 | System: layers | n/a | there are no layers; objects live in one 3D world |
@@ -44,7 +44,7 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | Maths (trigonometry, interpolation, bits, rounding, distance, choose) | done, plus `LoopIndex`. Trigonometry stays in **radians** and `find` stays case-sensitive (`findci` is the insensitive one) — changing either would silently change existing projects |
 | Text (`left`/`right`/`mid`, search, tokens, `zeropad`, `stringsub`, URL encoding, `regex*`) | done |
 | Type/value conversions (`str`, `number`, `float`, `int`, `rgb*`, `HexColor`, `ColorToHexString`) | partial — colours are `#rrggbb` text here, so the numeric-colour helpers have no counterpart |
-| Time (`dt`, `time`, `fps`, `tickcount`, `timescale`, `wallclock*`) | partial — `dt` and `time` only |
+| Time (`dt`, `time`, `fps`, `tickcount`, `timescale`, `wallclock*`) | done |
 | Layout/layer expressions (`ScrollX`, `LayerToCanvasX`, `ViewportWidth`, …) | n/a — no layers or 2D canvas coords |
 | System (`LoopIndex`, `ObjectCount`, `ProjectName`) | partial — `LoopIndex` and `count(type)`; no project metadata expressions |
 | Save/loader/memory (`SaveStateJSON`, `LoadingProgress`, `ImageMemoryUsage`) | n/a |

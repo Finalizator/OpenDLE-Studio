@@ -224,3 +224,36 @@ test('a per-instance rule can ask to be visited in an order', () => {
     { forEachType: 'enemy' });
   assert.equal(run(project).trace, '30,20,10,');
 });
+
+// ---- The clock -----------------------------------------------------------------------------
+
+test('the time scale slows the game clock and leaves the wall clock alone', () => {
+  const project = fixture();
+  project.variables.read = 0;
+  const state = createRuntime(project);
+  for (let step = 0; step < 10; step++) stepRuntime(project, state, 0.02, new Set());
+  assert.equal(state.time.toFixed(2), '0.20');
+  assert.equal(state.wallTime.toFixed(2), '0.20');
+  state.timeScale = 0.5;
+  const game = state.time, wall = state.wallTime;
+  for (let step = 0; step < 10; step++) stepRuntime(project, state, 0.02, new Set());
+  assert.equal((state.time - game).toFixed(2), '0.10', 'the game clock ran at half speed');
+  assert.equal((state.wallTime - wall).toFixed(2), '0.20', 'the wall clock did not');
+  state.timeScale = 0;
+  const frozen = state.time;
+  stepRuntime(project, state, 0.02, new Set());
+  assert.equal(state.time, frozen, 'a scale of zero freezes the game');
+  assert.ok(state.ticks > 20, 'while the browser keeps ticking');
+});
+
+test('the scale action and its expressions agree within one action list', () => {
+  const project = fixture();
+  project.variables.read = 0;
+  rule(project, 'ev_scale', { type: 'always' },
+    [{ type: 'setTimeScale', value: { expr: '0.25' } },
+      { type: 'setVariable', variable: 'read', value: { expr: 'timescale' } }]);
+  const state = createRuntime(project);
+  stepRuntime(project, state, 0.02, new Set());
+  assert.equal(state.timeScale, 0.25);
+  assert.equal(state.variables.read, 0.25, 'a rule that sets the scale can read it in the same list');
+});

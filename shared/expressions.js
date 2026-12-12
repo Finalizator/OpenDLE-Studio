@@ -8,11 +8,12 @@ import { arrayShape, readArrayCell } from './arrays.js';
 // variable called `time` could be written and then never read — the expression answered the clock
 // and nothing said why. Refusing the name is honest; silently shadowing the variable was not.
 const forbidden = new Set(['__proto__', 'prototype', 'constructor',
-  'time', 'dt', 'pi', 'e', 'true', 'false', 'newline']);
+  'time', 'dt', 'pi', 'e', 'true', 'false', 'newline',
+  'wallclocktime', 'wallclockdt', 'timescale', 'tickcount', 'fps']);
 /** The actor values `acsactor(tid, "…")` can read: the ones the ACS opcodes read. */
 export const ACTOR_VALUE_KINDS = ['x', 'y', 'z', 'floorZ', 'ceilingZ', 'angle', 'pitch', 'light'];
 
-export const EXPRESSION_HELP = 'Use = before an expression in event fields. References: global("score"), local("speed"), object("id","name"), property("$self","x"), property("enemy","health"), count("enemy"), player("health"), acsvar("map", 2), acsarray("script", 1, 0), array("grid", 2, 1), arrayrows("grid"), arraycolumns("grid"), acsflat("map", 3), acsactor(3, "z"), acsactorproperty(3, 0), acssectorz(7, 0, 0, "floor"), time, dt, pi. Math: abs, min, max, clamp, lerp, floor, ceil, round, sqrt, pow, sin, cos, tan, atan2, distance, random, LoopIndex, LoopIndex(name). Angles in degrees: angle, anglediff, anglelerp, anglerotate. Curves: unlerp, qarp, cosp, cubic. Bits and rounding: getbit, setbit, togglebit, roundtodp, ln, log10, distance3d, choose, chooseindex. Text: str, number, concat, upper, lower, trim, len, left, right, mid, replace, contains, find, findci, findcase, tokencount, tokenat, zeropad, stringsub, urlencode, urldecode, float, int, regexmatchcount, regexmatchat, regexsearch, regexreplace, newline. Operators: + - * / % ^ & == != < <= > >= && || ! and condition ? yes : no. Trigonometry uses radians; text indexes start at zero.';
+export const EXPRESSION_HELP = 'Use = before an expression in event fields. References: global("score"), local("speed"), object("id","name"), property("$self","x"), property("enemy","health"), count("enemy"), player("health"), acsvar("map", 2), acsarray("script", 1, 0), array("grid", 2, 1), arrayrows("grid"), arraycolumns("grid"), acsflat("map", 3), acsactor(3, "z"), acsactorproperty(3, 0), acssectorz(7, 0, 0, "floor"), time, dt, pi, timescale, wallclocktime, wallclockdt, tickcount, fps. Math: abs, min, max, clamp, lerp, floor, ceil, round, sqrt, pow, sin, cos, tan, atan2, distance, random, LoopIndex, LoopIndex(name). Angles in degrees: angle, anglediff, anglelerp, anglerotate. Curves: unlerp, qarp, cosp, cubic. Bits and rounding: getbit, setbit, togglebit, roundtodp, ln, log10, distance3d, choose, chooseindex. Text: str, number, concat, upper, lower, trim, len, left, right, mid, replace, contains, find, findci, findcase, tokencount, tokenat, zeropad, stringsub, urlencode, urldecode, float, int, regexmatchcount, regexmatchat, regexsearch, regexreplace, newline. Operators: + - * / % ^ & == != < <= > >= && || ! and condition ? yes : no. Trigonometry uses radians; text indexes start at zero.';
 /** Does `text` match a regular expression? Shared with the "text matches a regular expression"
  *  condition, so a rule and an expression compile their patterns the same way. */
 export function matchesRegex(text, pattern, flags = '') {
@@ -301,6 +302,13 @@ export function expressionContext(project, event, state, dt = 0, { selection } =
   }
   return {
     time: state?.time ?? 0, dt,
+    // The clock reads that ignore the time scale: what the browser measured, not what the game ran.
+    // These are getters because an action earlier in the same list can change the scale: a rule
+    // that sets it and then reads it must see the value it just set.
+    get wallclocktime() { return state?.wallTime ?? 0; },
+    get wallclockdt() { return state?.wallDt ?? dt; },
+    get timescale() { return Number.isFinite(state?.timeScale) ? state.timeScale : 1; },
+    get tickcount() { return state?.ticks ?? 0; },
     /** The counter of the loop being iterated; 0 outside any loop. */
     loopIndex(name) {
       const stack = state?.loopStack || [];
@@ -466,7 +474,8 @@ export function validateExpression(value, context) {
   function visit(node) {
     if (node.op === 'literal') return;
     if (node.op === 'symbol') {
-      if (!['time', 'dt', 'pi', 'e', 'true', 'false', 'newline'].includes(node.name))
+      if (!['time', 'dt', 'pi', 'e', 'true', 'false', 'newline', 'wallclocktime', 'wallclockdt',
+        'timescale', 'tickcount', 'fps'].includes(node.name))
         throw new Error(`Unknown expression symbol: ${node.name}`);
     } else if (node.op === 'call') {
       checkCall(node); node.args.forEach(visit);
@@ -482,10 +491,15 @@ export function evaluateExpression(value, context) {
     let result;
     if (node.op === 'literal') result = node.value;
     else if (node.op === 'symbol') {
-      if (!Object.hasOwn({ time: 0, dt: 0, pi: 0, e: 0, true: 0, false: 0, newline: 0 }, node.name))
+      if (!Object.hasOwn({ time: 0, dt: 0, pi: 0, e: 0, true: 0, false: 0, newline: 0,
+        wallclocktime: 0, wallclockdt: 0, timescale: 0, tickcount: 0, fps: 0 }, node.name))
         throw new Error(`Unknown expression symbol: ${node.name}`);
       result = { time: context.time, dt: context.dt, pi: Math.PI, e: Math.E, true: true, false: false,
-        newline: '\n' }[node.name];
+        newline: '\n', wallclocktime: context.wallclocktime, wallclockdt: context.wallclockdt,
+        timescale: context.timescale, tickcount: context.tickcount,
+        // The frame rate the browser is actually delivering, which no scale changes.
+        fps: context.wallclockdt > 0 ? Math.round(1 / context.wallclockdt) : 0 }[node.name];
+      if (node.name === 'fps') result = context.wallclockdt > 0 ? Math.round(1 / context.wallclockdt) : 0;
     } else if (node.op === 'call') {
       checkCall(node);
       const args = node.args.map(evaluate);

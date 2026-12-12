@@ -1113,6 +1113,7 @@ keep their existing global-variable output.
 | addVariable | `addVariable` | — | — |
 | subtractVariable | `subtractVariable` | — | — |
 | stop the loop | `stopLoop` | — | name |
+| set the time scale (1 normal, 0 freezes) | `setTimeScale` | — | value |
 | teleport | `teleport` | — | — |
 | removeEntity | `removeEntity` | yes | — |
 | setEntityPosition | `setEntityPosition` | yes | — |
