@@ -35,7 +35,7 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | Common plugin conditions/actions (destroy, spawn, position, angle, size, opacity, visibility) | done | the entity and instance-property commands cover them |
 | Sprite / Text / Sprite font expressions | partial | expression reads exist through `property(id, name)`; the per-plugin expression lists are not mirrored one-to-one |
 | Array / Dictionary | done | project arrays with `array()`, `arrayrows`, `arraycolumns`, `setArrayCell`, `addToArrayCell`, and project dictionaries with `dictionary()`, `dictionaryhaskey`, `dictionarykeycount`, `dictionarykeyat`, the three Dictionary actions and the two conditions — both authored in the Environment tab and carried by a save |
-| JSON | not done | no `JSON.Parse` / `JSON.Get`; a dictionary covers the named-value case, and a JSON path reader is the remaining piece |
+| JSON | done for reading | `jsonget`, `jsonhas`, `jsoncount`, `jsonkeys`, `jsonvalid` over any JSON text, with a bounded parse cache and a literal document checked in the editor. Writing JSON, and loading a document from a file, have no counterpart |
 | Audio | partial | `playSound`, `playAssetSound`, volume settings; no per-channel bus model |
 | Keyboard / Mouse / Touch / Gamepad | done | `keyPressed`, `keyHeld`, `mouseMoved`, pad conditions and the gamepad settings |
 | Browser / storage plugins | n/a | the game runs in Electron and its own store |

@@ -5,6 +5,7 @@ import { readAcsVariable, readAcsString, readAcsArray } from './acs-state.js';
 import { arrayShape, readArrayCell } from './arrays.js';
 import { LAYER_DEFAULTS } from './layer-settings.js';
 import { dictionaryKeyAt, dictionaryKeyCount, hasDictionaryKey, readDictionaryValue } from './dictionaries.js';
+import { isValidJson, jsonPathCount, jsonPathGet, jsonPathHas, jsonPathKeys, parseJsonDocument } from './json.js';
 
 // Names an expression reads as something else. `time` in a rule means the level clock, so a
 // variable called `time` could be written and then never read — the expression answered the clock
@@ -15,7 +16,7 @@ const forbidden = new Set(['__proto__', 'prototype', 'constructor',
 /** The actor values `acsactor(tid, "…")` can read: the ones the ACS opcodes read. */
 export const ACTOR_VALUE_KINDS = ['x', 'y', 'z', 'floorZ', 'ceilingZ', 'angle', 'pitch', 'light'];
 
-export const EXPRESSION_HELP = 'Use = before an expression in event fields. References: global("score"), local("speed"), object("id","name"), property("$self","x"), property("enemy","health"), count("enemy"), player("health"), parameter("amount"), Functions.MyFunction(args), dictionary("name","key"), dictionaryhaskey("name","key"), dictionarykeycount("name"), dictionarykeyat("name", index), acsvar("map", 2), acsarray("script", 1, 0), array("grid", 2, 1), arrayrows("grid"), arraycolumns("grid"), acsflat("map", 3), acsactor(3, "z"), acsactorproperty(3, 0), acssectorz(7, 0, 0, "floor"), time, dt, pi, timescale, wallclocktime, wallclockdt, tickcount, fps. Math: abs, min, max, clamp, lerp, floor, ceil, round, sqrt, pow, sin, cos, tan, atan2, distance, random, LoopIndex, LoopIndex(name). Angles in degrees: angle, anglediff, anglelerp, anglerotate. Curves: unlerp, qarp, cosp, cubic. Bits and rounding: getbit, setbit, togglebit, roundtodp, ln, log10, distance3d, choose, chooseindex. Layers: layerparallaxx, layerparallaxy, layeropacity, layerscale, layerscrollx, layerscrolly, layerelevation (each taking a layer id or name). Text: str, number, concat, upper, lower, trim, len, left, right, mid, replace, contains, find, findci, findcase, tokencount, tokenat, zeropad, stringsub, urlencode, urldecode, float, int, regexmatchcount, regexmatchat, regexsearch, regexreplace, newline. Operators: + - * / % ^ & == != < <= > >= && || ! and condition ? yes : no. Trigonometry uses radians; text indexes start at zero.';
+export const EXPRESSION_HELP = 'Use = before an expression in event fields. References: global("score"), local("speed"), object("id","name"), property("$self","x"), property("enemy","health"), count("enemy"), player("health"), parameter("amount"), Functions.MyFunction(args), dictionary("name","key"), dictionaryhaskey("name","key"), dictionarykeycount("name"), dictionarykeyat("name", index), jsonget(text, "path"), jsonhas(text, "path"), jsoncount(text, "path"), jsonkeys(text, "path"), jsonvalid(text), acsvar("map", 2), acsarray("script", 1, 0), array("grid", 2, 1), arrayrows("grid"), arraycolumns("grid"), acsflat("map", 3), acsactor(3, "z"), acsactorproperty(3, 0), acssectorz(7, 0, 0, "floor"), time, dt, pi, timescale, wallclocktime, wallclockdt, tickcount, fps. Math: abs, min, max, clamp, lerp, floor, ceil, round, sqrt, pow, sin, cos, tan, atan2, distance, random, LoopIndex, LoopIndex(name). Angles in degrees: angle, anglediff, anglelerp, anglerotate. Curves: unlerp, qarp, cosp, cubic. Bits and rounding: getbit, setbit, togglebit, roundtodp, ln, log10, distance3d, choose, chooseindex. Layers: layerparallaxx, layerparallaxy, layeropacity, layerscale, layerscrollx, layerscrolly, layerelevation (each taking a layer id or name). Text: str, number, concat, upper, lower, trim, len, left, right, mid, replace, contains, find, findci, findcase, tokencount, tokenat, zeropad, stringsub, urlencode, urldecode, float, int, regexmatchcount, regexmatchat, regexsearch, regexreplace, newline. Operators: + - * / % ^ & == != < <= > >= && || ! and condition ? yes : no. Trigonometry uses radians; text indexes start at zero.';
 /** Does `text` match a regular expression? Shared with the "text matches a regular expression"
  *  condition, so a rule and an expression compile their patterns the same way. */
 export function matchesRegex(text, pattern, flags = '') {
@@ -268,7 +269,10 @@ const references = { global: 1, local: 1, object: 2, property: 2, player: 1, set
   layerscrollx: 1, layerscrolly: 1, layerelevation: 1,
   // A dictionary's value by key, and the questions a rule asks about it. A missing key reads as
   // an empty string, which is the manual's answer.
-  dictionary: 2, dictionaryhaskey: 2, dictionarykeycount: 1, dictionarykeyat: 2 };
+  dictionary: 2, dictionaryhaskey: 2, dictionarykeycount: 1, dictionarykeyat: 2,
+  // JSON text, read at a path. The text may be any expression — a variable holding a document a
+  // level loaded — so only the call shapes are checked here.
+  jsonget: 2, jsonhas: 2, jsoncount: 2, jsonkeys: 2, jsonvalid: 1 };
 /**
  * Reads that ask the running level a question, the way a compiled script's `GetActorZ`,
  * `GetActorProperty` and `GetSectorFloorZ` do. Their name argument is a literal (a property,
@@ -349,6 +353,15 @@ export function expressionContext(project, event, state, dt = 0, { selection } =
     if (kind === 'dictionaryhaskey') return hasDictionaryKey(dictionaries, name, String(args[1]));
     return readDictionaryValue(dictionaries, name, String(args[1]));
   }
+  /** A JSON document read at a path, parsed once per distinct string by `shared/json.js`. */
+  function jsonValue(kind, args) {
+    if (kind === 'jsonvalid') return isValidJson(String(args[0]));
+    const document = parseJsonDocument(String(args[0]));
+    if (kind === 'jsonhas') return jsonPathHas(document, args[1]);
+    if (kind === 'jsoncount') return jsonPathCount(document, args[1]);
+    if (kind === 'jsonkeys') return jsonPathKeys(document, args[1]);
+    return jsonPathGet(document, args[1]);
+  }
   function authoredDictionaries() {
     return Object.fromEntries(Object.entries(project.dictionaries || {})
       .map(([name, dictionary]) => [name, dictionary.entries || {}]));
@@ -428,6 +441,7 @@ export function expressionContext(project, event, state, dt = 0, { selection } =
       }
       if (kind.startsWith('layer')) return layerValue(kind, args[0]);
       if (kind.startsWith('dictionary')) return dictionaryValue(kind, args);
+      if (kind.startsWith('json')) return jsonValue(kind, args);
       if (kind === 'acsvar') return readAcsVariable(state, args[0], Number(args[1]) || 0);
       if (kind === 'acsflat') return readAcsString(state, args[0], Number(args[1]) || 0);
       if (kind === 'acsarray') return readAcsArray(state, args[0], Number(args[1]) || 0, Number(args[2]) || 0);
@@ -532,6 +546,15 @@ function checkCall(node, context) {
   if (node.name === 'array') {
     if (node.args[0]?.op !== 'literal' || typeof node.args[0].value !== 'string')
       throw new Error('array needs a literal quoted array name');
+    return;
+  }
+  // A JSON read whose document is a literal is parsed while the rule is written: a broken document
+  // in the sheet is a typo to report now, not a game that stops the first time the rule runs.
+  if (['jsonget', 'jsonhas', 'jsoncount', 'jsonkeys', 'jsonvalid'].includes(node.name)) {
+    if (node.args[0]?.op === 'literal' && typeof node.args[0].value === 'string') {
+      if (node.name === 'jsonvalid') isValidJson(node.args[0].value);
+      else parseJsonDocument(node.args[0].value);
+    }
     return;
   }
   // A dictionary is named literally; its key may be computed, because building a key from a

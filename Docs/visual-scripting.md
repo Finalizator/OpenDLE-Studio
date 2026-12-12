@@ -283,6 +283,17 @@ does not stop the game — asks with `dictionaryhaskey("story", "seen_intro")`, 
 `dictionaryKeyCount` are the conditions, and a save carries the running dictionary with the rest of
 the game.
 
+**JSON** text is read one path at a time, with no object to create: `jsonget("{"hp":9}", "hp")` is
+`9`, and the path `"shop.stock.0.price"` walks an object key, an array index and another key. A path
+with no `"."` is a top-level key, `""` is the whole document, `jsonhas(text, path)` asks whether one
+is there, `jsoncount(text, path)` gives an array's length or an object's key count, `jsonkeys(text,
+path)` lists an object's keys one per line (so `tokencount`/`tokenat` walk them) and
+`jsonvalid(text)` says whether the text parses at all. A number, text and boolean read as
+themselves; `null`, an object, an array and a missing path read as `""`. The document may be any
+expression — a variable a level loaded — and the text is parsed once per distinct string, so a rule
+that reads a field every frame does not re-parse it. A document written as a literal is parsed while
+the rule is being written, so a typo is reported in the editor rather than stopping the game.
+
 Exponentiation precedes a leading sign (`-2 ^ 2` is `-4`). Text slice counts
 and offsets truncate fractional values; replacement text is literal, including `$`.
 

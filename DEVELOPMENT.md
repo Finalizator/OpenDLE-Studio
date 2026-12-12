@@ -6491,6 +6491,11 @@ Environment tab, read from expressions (`array(...)`, `dictionary(...)`) and wri
 validated in `shared/project.js`, and carried by a save — the arrays and dictionaries reset on Play
 and their running copies live on the runtime state.
 
+JSON is read, never authored: `shared/json.js` parses a document once per distinct string (a bounded
+cache, so a rule that reads a field every frame is not re-parsing) and answers `jsonget`, `jsonhas`,
+`jsoncount` and `jsonkeys` at a dotted path — an empty path is the whole document, and a number, a
+text and a boolean come back as themselves while `null`, an object and a missing path all read `""`.
+
 The System object's general predicates are conditions like any other: `evaluateExpression`,
 `betweenValues`, `betweenAngles`, `clockwiseFrom`, `withinAngle`, `valueIsType`, `testRegex` and
 `timeCompare`, plus the `subtractVariable` action that completes set/add/subtract.
