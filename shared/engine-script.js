@@ -677,7 +677,7 @@ export const ENGINE_ACTIONS = [
   { type: 'wait', label: 'System: wait N seconds (the rest of this action list continues after)', fields: [
     { name: 'seconds', kind: 'value', value: 1 }] },
   { type: 'waitForSignal', label: 'System: wait for a signal (the rest of this action list continues when it arrives)', fields: [
-    { name: 'signal', kind: 'string', value: '' }] },
+    { name: 'signal', kind: 'text', value: 'submitted' }] },
   { type: 'setTimeScale', label: 'System: set the time scale (1 is normal, 0 freezes)', fields: [
     { name: 'value', kind: 'value', value: 1 }] },
   { type: 'stopLoop', label: 'System: stop the loop', fields: [ { name: 'name', kind: 'text', value: '', allowEmpty: true } ] },
