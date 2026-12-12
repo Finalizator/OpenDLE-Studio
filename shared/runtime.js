@@ -1,4 +1,5 @@
 import { CAMERA_DEFAULTS, eventConditions, resolveEntityId } from './project.js';
+import { LIMITS } from './limits.js';
 import { compareInstanceProperty, readInstanceProperty } from './instance-properties.js';
 import { floorHeightAt } from './three-d-floors.js';
 import { entitySector, sectorAt, sectorGeometry } from './sectors.js';
@@ -144,18 +145,27 @@ const COLLISION_CONDITIONS = new Set(['collisionStarted', 'collisionEnded', 'isT
  * what LoopIndex() reports during the first iteration.
  */
 function loopPlan(condition, event) {
-  const limit = value => Math.max(0, Math.min(LOOP_LIMIT, Math.trunc(Number(value) || 0)));
+  // A count above the budget used to be clamped without a word: a rule that asked for 5,000
+  // iterations did 1,000 and nothing anywhere said so. The budget is for runaway loops, not a
+  // silent edit of what the author asked for.
+  const budget = (asked, what) => {
+    if (asked > LOOP_LIMIT)
+      throw new Error(`Event "${event.name || event.id}" ${what} ${asked} times, more than one rule may run in a frame (${LOOP_LIMIT}); split it up or use a repeat while loop`);
+    return Math.max(0, asked);
+  };
   if (condition.type === 'repeat') {
-    const count = limit(condition.count);
+    const count = budget(Math.trunc(Number(condition.count) || 0), 'repeats');
     return { kind: 'repeat', name: null, count, first: 0, step: 1 };
   }
   if (condition.type === 'forLoop') {
     const from = Number(condition.from) || 0, to = Number(condition.to) || 0;
-    const step = Number(condition.step) || 1;
+    // `Number(step) || 1` turned a step of 0 into a step of 1 and the rule then walked its counter
+    // one at a time — the guard below could never fire.
+    const step = condition.step === undefined ? 1 : Number(condition.step);
     if (!Number.isFinite(from) || !Number.isFinite(to) || !Number.isFinite(step))
       throw new Error(`Event "${event.name || event.id}": a for loop needs a finite from, to and step`);
     if (step === 0) throw new Error(`Event "${event.name || event.id}": a for loop cannot step by zero`);
-    const count = limit(Math.floor((to - from) / step) + 1);
+    const count = budget(Math.floor((to - from) / step) + 1, 'runs a for loop');
     return { kind: 'forLoop', name: String(condition.name || 'i'), count, first: from, step };
   }
   return { kind: 'repeatWhile', name: null, count: LOOP_LIMIT, first: 0, step: 1 };
@@ -177,7 +187,7 @@ const wrapAngle = degrees => { const wrapped = ((degrees % 360) + 540) % 360 - 1
 /** Conditions the runtime turns into repetition instead of a yes/no answer. */
 const LOOP_CONDITIONS = new Set(['repeat', 'forLoop', 'repeatWhile']);
 /** A runaway loop is a hung tab: one iteration budget for every loop of one frame's event. */
-const LOOP_LIMIT = 1000;
+const LOOP_LIMIT = LIMITS.loopIterations;
 
 const EDGE_CONDITIONS = new Set(['everySeconds', 'playerEnteredArea', 'playerEnteredZone', 'entityDamaged', 'hudStatChanged']);
 const DOUBLE_AMMO_DIFFICULTIES = new Set([1, 5]);
@@ -1037,7 +1047,7 @@ const dictionariesOf = (state, project) => state.dictionaries ||= createDictiona
  * level needs (a thousand-iteration loop may legitimately park a wait per iteration) and reports
  * the rule that did it, the way the signal queue does.
  */
-export const WAIT_LIMIT = 1024;
+export const WAIT_LIMIT = LIMITS.pendingWaits;
 
 /** Commands with no expressions in them, so the scan happens once per command. */
 const expressionFree = new WeakSet();

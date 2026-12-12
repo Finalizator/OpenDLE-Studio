@@ -686,7 +686,7 @@ export const ENGINE_ACTIONS = [
   { type: 'setReturnValue', label: 'Functions: set the return value', fields: [
     { name: 'value', kind: 'value', value: 0 }] },
   { type: 'wait', label: 'System: wait N seconds (the rest of this action list continues after)', fields: [
-    { name: 'seconds', kind: 'value', value: 1 }] },
+    numeric('seconds', 1, 0, 3600)] },
   { type: 'waitForSignal', label: 'System: wait for a signal (the rest of this action list continues when it arrives)', fields: [
     { name: 'signal', kind: 'text', value: 'submitted' }] },
   { type: 'setTimeScale', label: 'System: set the time scale (1 is normal, 0 freezes)', fields: [

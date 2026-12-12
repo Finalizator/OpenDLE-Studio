@@ -466,6 +466,11 @@ frame they become true, stays quiet while they hold, and runs again the next tim
 It has no fields and can sit anywhere in the list — it is answered after the rest of them, because
 "became true" is a question about them.
 
+A loop is bounded: one rule may run at most 1000 iterations in a frame, because a runaway loop is a
+hung tab. A count written as a number above that is refused while the rule is written, and a count
+computed at run time is reported in play with the rule's name — it is not silently shortened. A
+`for` loop's step may not be zero.
+
 ### Loops and Else
 
 A rule whose **first condition** is a loop repeats itself — its other conditions, its actions and

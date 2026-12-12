@@ -1969,7 +1969,7 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
       const definition = engineCommand(command.type, project);
       if (!definition) return;
       for (const field of definition.fields) {
-        if (field.optional && command[field.name] === undefined) continue;
+        if ((field.optional || field.allowEmpty) && command[field.name] === undefined) continue;
         // A field the catalogue marks as an expression takes `=…` text even when it is a name:
         // a flat the script kept in a variable is `acsflat("map", 12)`, not a literal.
         if (isExpression(command[field.name]) &&
@@ -2032,6 +2032,20 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
         assert(project.dictionaries?.[command.dictionary], 'Command references an unknown dictionary');
         if (command.key !== undefined) assert(isDictionaryKey(command.key), 'Dictionary keys are 1-80 characters');
         if (command.value !== undefined && isExpression(command.value)) expression(command.value);
+      }
+      // A loop that asks for more iterations than a frame allows is refused here rather than
+      // silently truncated at run time.
+      if (command.type === 'forLoop' && typeof command.step === 'number' && command.step === 0)
+        assert(false, 'A for loop step cannot be zero');
+      if (['repeat', 'forLoop'].includes(command.type)) {
+        const literal = value => typeof value === 'number' && Number.isFinite(value);
+        let asked = null;
+        if (command.type === 'repeat' && literal(command.count)) asked = Math.trunc(command.count);
+        if (command.type === 'forLoop' && [command.from, command.to, command.step].every(literal) &&
+          (Number(command.step) || 0) !== 0)
+          asked = Math.floor((command.to - command.from) / command.step) + 1;
+        assert(asked === null || asked <= LIMITS.loopIterations,
+          `A rule may run at most ${LIMITS.loopIterations} iterations in a frame; this loop asks for ${asked}`);
       }
       if (command.type === 'waitForSignal') {
         // A wait names the signal it is waiting for, and that name is the only thing it carries:

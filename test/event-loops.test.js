@@ -442,3 +442,38 @@ test('a trigger-once latch is dropped with the instance it belonged to', () => {
   assert.equal([...(state.onceLatch || [])].some(key => key.endsWith(':spawned_a')), false,
     'and its latch went with it rather than staying for the session');
 });
+
+// ---- Boundaries the hunt found unguarded --------------------------------------------------------
+
+test('a loop that asks for more iterations than a frame allows says so instead of running fewer', () => {
+  const project = fixture();
+  project.variables.total = 0;
+  rule(project, 'ev_many', { type: 'repeat', count: 5000 }, [add(1)]);
+  assert.throws(() => validateProject(project), /A rule may run at most 1000 iterations in a frame; this loop asks for 5000/);
+
+  // A count computed at run time is reported there, with the rule that did it.
+  project.events = [];
+  project.variables.runs = 5000;
+  rule(project, 'ev_computed', { type: 'repeat', count: { expr: 'global("runs")' } }, [add(1)]);
+  validateProject(project);
+  const state = createRuntime(project);
+  assert.throws(() => stepRuntime(project, state, 1 / 60, new Set()), /ev_computed" repeats 5000 times/);
+});
+
+test('a for loop that steps by zero is refused rather than walking one at a time', () => {
+  const project = fixture();
+  project.variables.total = 0;
+  rule(project, 'ev_step', { type: 'forLoop', name: 'i', from: 1, to: 10, step: 0 }, [add(1)]);
+  assert.throws(() => validateProject(project), /step cannot be zero/);
+  project.events[0].condition.step = { expr: 'global("zero")' };
+  project.variables.zero = 0;
+  validateProject(project);
+  const state = createRuntime(project);
+  assert.throws(() => stepRuntime(project, state, 1 / 60, new Set()), /a for loop cannot step by zero/);
+});
+
+test('a wait cannot be given a negative number of seconds', () => {
+  const project = fixture();
+  rule(project, 'ev_wait', { type: 'always' }, [{ type: 'wait', seconds: -5 }]);
+  assert.throws(() => validateProject(project), /seconds must be between 0 and 3600/);
+});

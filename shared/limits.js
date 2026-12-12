@@ -48,6 +48,12 @@ export const LIMITS = Object.freeze({
   events: 16384,
   soundAliases: 50000,
   languageKeys: 50000,
+  // One rule may not loop more than this in a frame: a runaway loop is a hung tab. Shared here so
+  // the sheet refuses a literal count above it while the rule is written, and the runtime can
+  // report a count computed at play time, instead of both sides clamping silently.
+  loopIterations: 1000,
+  // How many action lists may be waiting at once (see `wait` in the runtime).
+  pendingWaits: 1024,
 });
 
 export const MiB_BYTES = MiB;
