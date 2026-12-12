@@ -43,6 +43,7 @@ import { fullscreenWithEscapeLock } from '/shared/escape-lock.js';
 import { formDrag } from '/shared/gizmo-math.js';
 import { commandRow, openCommandDialog, openNodeEventSheet } from './event-sheet.js';
 import { TRIGGER_CONDITIONS } from '/shared/events.js';
+import { installEventSheetKeys } from './event-sheet-keys.js';
 import { WATER_SHADER_NAME, effectStarter, shadertoyFromDownload as readShadertoyJson, shadertoyStarter, waterDefaults, waterShaderId } from '/shared/shaders.js';
 import { libraryShader, libraryShadersOfKind, setShaderLibrary, shaderFromLibrary } from '/shared/shader-library.js';
 import { projectIds } from '/shared/project-ids.js';
@@ -4640,7 +4641,33 @@ function renderEvents() {
     parent.append(card);
   });
   renderEventGroups(parent, currentSheet, matchesScope);
+  // Bookmarks and the selection are editor state, applied once the rows they belong to exist.
+  eventSheetKeys?.decorateBookmarks();
 }
+/** `X` (and the manual's Else): a rule that runs when the rule above it did not. */
+function addElseEvent(afterId) {
+  edit(next => {
+    const after = next.events.find(item => item.id === afterId);
+    if (!after) throw new Error('Select a rule first');
+    const event = { id: newId('event'), name: 'Else', enabled: true, once: false,
+      condition: { type: 'elseEvent' }, conditions: [], actions: [] };
+    for (const key of ['sheetId', 'groupId', 'ownerId', 'forEachType', 'parentId']) if (after[key] !== undefined) event[key] = after[key];
+    const branch = eventBranch(next.events, afterId);
+    next.events.splice(next.events.findLastIndex(item => branch.has(item.id)) + 1, 0, event);
+  }, 'Else rule added');
+}
+
+/** `I`: invert one condition of a rule, the way the manual's red invert icon does. */
+function invertConditionAt(eventId, index) {
+  edit(next => {
+    const event = next.events.find(item => item.id === eventId);
+    if (!event) throw new Error('Select a rule first');
+    const condition = index === 0 ? event.condition : event.conditions?.[index - 1];
+    if (!condition) throw new Error('Select a condition first');
+    condition.inverted = !condition.inverted;
+  }, 'Condition inverted');
+}
+
 function addScriptEvent(parentEvent) {
   const template = { id: newId('event'), enabled: true, once: false, actions: [] };
   if (parentEvent) {
@@ -9942,6 +9969,9 @@ assetDropTarget.addEventListener('drop', guard(async event => {
   await dropAssets(event);
 }));
 $('add-event').addEventListener('click', () => addScriptEvent());
+const eventSheetKeys = installEventSheetKeys({
+  panel: $('events-panel'), edit, render: renderEvents, addElseEvent, invertConditionAt,
+});
 $('add-group').addEventListener('click', guard(() => {
   const group = { id: newId('group'), name: 'New group', enabled: true };
   if (scriptScope.startsWith('$sheet:')) group.sheetId = scriptScope.slice(7);

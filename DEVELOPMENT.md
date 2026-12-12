@@ -6473,14 +6473,22 @@ highest/lowest picking are small additions to the pick conditions; the sheet's k
 shortcuts, bookmarks and find need a row-selection model; and the layer, HTML-element,
 memory-management and save-slot chapters describe a 2D layout engine this one does not have.
 
-From the manual's event-sheet chapter, the interaction still to build is tracked in
-[construct-parity.md](./Docs/construct-parity.md): single-key editing (`C` add condition, `A` add
-action, `S` sub-event, `E`/`Shift+E` event below/above, `G` group, `Q` comment, `D` disable,
-`I` invert, `Y` toggle OR, `X` Else, `V` variable, `Delete`), arrow-key row selection with
-`Ctrl+Left`/`Ctrl+Right` indent, `F2` bookmarks, `Ctrl+F` find, `Ctrl`+wheel text size, per group
-and per comment colours, and `Ctrl`+drag duplication. The three-step add dialog
-(`public/event-sheet.js`) already matches the manual: pick the object, pick the command, then fill
-the parameters beside the expressions dictionary.
+The event sheet's keyboard layer (`public/event-sheet-keys.js`) is the manual's: `Up`/`Down` walk
+the rows, `Left` returns to the selected rule and `Right` steps into its conditions,
+`Ctrl+Left`/`Ctrl+Right` indent and de-indent it, and the editing keys are `C` add condition,
+`A` add action, `S` sub-event, `E` event, `G` group, `Q` comment, `D` disable, `I` invert,
+`Y` toggle OR, `X` Else, `Enter` edit, `Delete` delete. `F2` bookmarks the selected rule (with
+`Ctrl+F2`/`Shift+F2` for the next and previous), `Ctrl+F` opens find and `Enter` walks the
+matches, and `Ctrl`+wheel or `Ctrl`+`+`/`-` sets the sheet's text size. The shortcuts press the
+controls the sheet already shows rather than re-implementing them, so a shortcut and a click do
+the same thing. Selection, bookmarks and text size are editor state in `localStorage`, never
+project data, and the selection is found again by rule id after each edit re-renders the sheet.
+
+Still to build, tracked in [construct-parity.md](./Docs/construct-parity.md): `Ctrl`+drag
+duplication, `V` for an event variable (there is no event-variable UI), per group and per comment
+colours, and BBCode in comments. The three-step add dialog (`public/event-sheet.js`) matches the
+manual: pick the object, pick the command, then fill the parameters beside the expressions
+dictionary.
 
 ### What a turn costs, and how it is kept small
 

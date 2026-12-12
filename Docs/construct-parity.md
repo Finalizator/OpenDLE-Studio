@@ -62,9 +62,13 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | Drag to reorder rules, conditions and actions | done (with a grip) |
 | **Else** event | done (as the `elseEvent` condition) |
 | **Loops** in the sheet | done (`repeat`, `forLoop`, `repeatWhile`) |
-| Keyboard: `C`/`A`/`S`/`E`/`G`/`Q`/`D`/`I`/`Y`/`X`/`V` shortcuts | not done |
-| Keyboard: arrow-key row selection, `Ctrl+Left`/`Ctrl+Right` indent | not done |
-| Keyboard: `F2` bookmarks, `Ctrl+F` find, `Ctrl`+wheel text size, `Ctrl`+drag duplicate | not done |
+| Row selection: click a rule, condition, comment or group | done |
+| Keyboard: arrow-key row selection (`Up`/`Down` between rows, `Left` back to the rule, `Right` into its conditions) | done |
+| Keyboard: `Ctrl+Left`/`Ctrl+Right` indent and de-indent the selected rule | done |
+| Keyboard: `C` add condition, `A` add action, `S` sub-event, `E` event, `G` group, `Q` comment, `D` disable, `I` invert, `Y` OR, `X` Else, `Enter` edit, `Delete` delete | done |
+| Keyboard: `F2` bookmark, `Ctrl+F2`/`Shift+F2` next/previous, `Ctrl+F` find with `Enter` for the next match, `Ctrl`+wheel text size | done |
+| Keyboard: `Ctrl`+drag duplicate, `V` add variable | not done — duplicate needs the drag layer extended; there is no event-variable UI to add one into |
+| Selection survives an edit | done — the sheet re-renders on every edit, so the row is found again by id |
 | Group colours, comment colours, BBCode in comments | not done |
 | Event sheet **includes** | not done |
 | **Functions** (parameters, return values, `Set return value`, Copy picked) | not done |
@@ -73,9 +77,11 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 
 ## Suggested order for what is left
 
-1. `Ctrl+F` find and arrow-key selection — the two that make a large imported sheet navigable.
-2. The keyboard shortcut set next to them, since it rides the same selection model.
-3. Ordering and the remaining pick conditions (`Pick Nth instance`, highest/lowest, last created).
-4. Event sheet includes, then functions — both change the project structure and the tool
-   catalogue, so they come after the interaction work.
-5. Colours for groups and comments, then BBCode.
+1. The remaining pick conditions and ordered `For each` — small additions to `matchCondition`, and
+   they finish the picking model.
+2. `Ctrl`+drag duplication, then **event sheet includes** — includes change the project structure
+   and the tool catalogue, so the sheet has to be able to talk about another sheet first.
+3. **Functions** (parameters, return values, `Set return value`, Copy picked), the largest
+   remaining feature.
+4. Group and comment colours, then BBCode in comments.
+5. `Wait` and a time scale, if the scheduler and the clock are wanted for anything else.
