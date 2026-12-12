@@ -1737,6 +1737,9 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
     unique(group, 'Event group'); text(group.name, 'Group name', 100);
     assert(typeof group.enabled === 'boolean', 'Group enabled must be boolean');
     if (group.description !== undefined) assert(typeof group.description === 'string' && group.description.length <= 2000, 'Group description must be text up to 2000 characters');
+    // Colours the manual lets a creator set on a group header. Absent means the sheet's own.
+    if (group.color !== undefined) assert(colorPattern.test(group.color), 'Group colour must be #rrggbb');
+    if (group.textColor !== undefined) assert(colorPattern.test(group.textColor), 'Group text colour must be #rrggbb');
   }
   array(project.events, 'Events', LIMITS.events);
   validateEventStructure(project, assert);
@@ -1791,6 +1794,7 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
     unique(event, 'Event');
     if (event.name !== undefined) text(event.name, 'Event name', 100);
     if (event.comment !== undefined) assert(typeof event.comment === 'string' && event.comment.length <= 2000, 'Event comment must be text up to 2000 characters');
+    if (event.commentColor !== undefined) assert(colorPattern.test(event.commentColor), 'Comment colour must be #rrggbb');
     if (event.conditionMode !== undefined) assert(['and', 'or'].includes(event.conditionMode), 'Condition mode must be and/or');
     if (event.sheetId !== undefined) assert(sheetIds.has(event.sheetId), 'Event references an unknown sheet');
     assert(typeof event.enabled === 'boolean' && typeof event.once === 'boolean', 'Event enabled/once must be boolean');

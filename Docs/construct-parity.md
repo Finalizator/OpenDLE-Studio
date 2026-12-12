@@ -67,9 +67,12 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | Keyboard: `Ctrl+Left`/`Ctrl+Right` indent and de-indent the selected rule | done |
 | Keyboard: `C` add condition, `A` add action, `S` sub-event, `E` event, `G` group, `Q` comment, `D` disable, `I` invert, `Y` OR, `X` Else, `Enter` edit, `Delete` delete | done |
 | Keyboard: `F2` bookmark, `Ctrl+F2`/`Shift+F2` next/previous, `Ctrl+F` find with `Enter` for the next match, `Ctrl`+wheel text size | done |
-| Keyboard: `Ctrl`+drag duplicate, `V` add variable | not done — duplicate needs the drag layer extended; there is no event-variable UI to add one into |
+| `Ctrl`+drag duplication of a rule, condition or action | done — a rule brings its sub-events with new ids |
+| `V` add variable | not done — there is no event-variable UI to add one into |
 | Selection survives an edit | done — the sheet re-renders on every edit, so the row is found again by id |
-| Group colours, comment colours, BBCode in comments | not done |
+| Group colours (background and text) | done — two colour fields in the group dialog |
+| Comment colours | done — a colour field on each rule |
+| BBCode in comments and group descriptions | done — `[b]`/`[i]`/`[u]`/`[s]`/`[code]`/`[h1]`-`[h4]`/`[small]`/`[mark]`/`[sub]`/`[sup]`/`[item]`, rendered as DOM so a pasted tag stays text |
 | Event sheet **includes** | not done |
 | **Functions** (parameters, return values, `Set return value`, Copy picked) | not done |
 | Breakpoints / debugger | n/a — no debugger in this editor |

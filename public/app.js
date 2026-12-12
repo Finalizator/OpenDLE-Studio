@@ -44,6 +44,7 @@ import { formDrag } from '/shared/gizmo-math.js';
 import { commandRow, openCommandDialog, openNodeEventSheet } from './event-sheet.js';
 import { TRIGGER_CONDITIONS } from '/shared/events.js';
 import { installEventSheetKeys } from './event-sheet-keys.js';
+import { appendFormattedComment, commentText } from './comment-format.js';
 import { WATER_SHADER_NAME, effectStarter, shadertoyFromDownload as readShadertoyJson, shadertoyStarter, waterDefaults, waterShaderId } from '/shared/shaders.js';
 import { libraryShader, libraryShadersOfKind, setShaderLibrary, shaderFromLibrary } from '/shared/shader-library.js';
 import { projectIds } from '/shared/project-ids.js';
@@ -361,9 +362,34 @@ const splitters = installSplitters({
 // Construct-style reordering: drag a rule by its grip to change execution order,
 // drop onto the middle of another rule to make it a sub-event, and drag conditions or
 // actions inside a rule the same way.
+/** A rule and its sub-events with fresh ids, ready to be inserted somewhere else. */
+function duplicateEventBranch(events, sourceId) {
+  const ids = eventBranch(events, sourceId);
+  const originals = events.filter(item => ids.has(item.id));
+  const mapping = new Map(originals.map(item => [item.id, newId('event')]));
+  return originals.map(item => {
+    const copy = structuredClone(item);
+    copy.id = mapping.get(item.id);
+    if (copy.parentId && mapping.has(copy.parentId)) copy.parentId = mapping.get(copy.parentId);
+    if (copy.name) copy.name = `${copy.name} copy`;
+    return copy;
+  });
+}
+
 installRowDrag($('event-list'), {
   onDrop: (source, target, position) => {
     if (source.kind === 'event') {
+      if (source.duplicate) {
+        edit(next => {
+          const copies = duplicateEventBranch(next.events, source.id);
+          const targetBranch = eventBranch(next.events, target.id);
+          const at = position === 'before' ? next.events.findIndex(item => item.id === target.id)
+            : next.events.findLastIndex(item => targetBranch.has(item.id)) + 1;
+          if (position === 'inside') copies[0].parentId = target.id;
+          next.events.splice(at, 0, ...copies);
+        }, 'Rule duplicated');
+        return;
+      }
       edit(next => {
         if (position === 'inside') setEventParent(next, source.id, target.id);
         else moveEventBranchBeside(next, source.id, target.id, position);
@@ -372,9 +398,25 @@ installRowDrag($('event-list'), {
     }
     edit(next => {
       const event = next.events.find(item => item.id === source.id);
+      if (source.duplicate) {
+        // A copied condition or action lands next to the one it was dropped on. Conditions live as
+        // the rule's first one plus the rest, so the copy is placed in that one list and written
+        // back — which also keeps "first condition" meaningful when the copy lands at the top.
+        const at = position === 'before' ? target.index : target.index + 1;
+        if (source.kind === 'condition') {
+          const list = eventConditions(event);
+          list.splice(at, 0, structuredClone(list[source.index]));
+          event.condition = list[0];
+          event.conditions = list.slice(1);
+        } else {
+          event.actions.splice(at, 0, structuredClone(event.actions[source.index]));
+        }
+        return;
+      }
       if (source.kind === 'condition') moveCondition(event, source.index, target.index);
       else moveAction(event, source.index, target.index);
-    }, source.kind === 'condition' ? 'Condition order changed' : 'Action order changed');
+    }, source.duplicate ? `${source.kind === 'condition' ? 'Condition' : 'Action'} duplicated`
+      : source.kind === 'condition' ? 'Condition order changed' : 'Action order changed');
   },
   onError: error => status(error.message, true),
 });
@@ -4510,6 +4552,8 @@ function renderEvents() {
         }
       })));
     field(meta, 'Comment', input(event.comment || '', 'text', value => modify(item => { item.comment = value; })));
+    field(meta, 'Comment colour', input(event.commentColor || '#a0a6aa', 'color',
+      value => modify(item => { item.commentColor = value; })));
     field(meta, 'Condition logic', select([['and', 'All conditions (AND)'], ['or', 'Any condition (OR)']], event.conditionMode || 'and',
       value => modify(item => { item.conditionMode = value; })));
     field(meta, 'For each', select([['', 'None'], ...INSTANCE_PICKABLE_TYPES], event.forEachType || '', value => edit(next =>
@@ -4621,9 +4665,14 @@ function renderEvents() {
       ancestor = project.events.find(item => item.id === ancestor.parentId);
     }
     if (event.comment || event.name) {
-      const comment = make('p', event.comment || event.name.replaceAll('_', ' '), 'event-comment');
+      const comment = make('p', undefined, 'event-comment');
+      // The manual's comments take a small BBCode subset; the formatter builds DOM rather than
+      // assigning innerHTML, so a pasted tag is text and not markup.
+      appendFormattedComment(comment, event.comment || event.name.replaceAll('_', ' '));
+      if (event.commentColor) comment.style.color = event.commentColor;
       comment.dataset.eventId = event.id;
       comment.title = 'Click to edit this comment';
+      comment.dataset.plain = commentText(event.comment || event.name || '');
       comment.hidden = card.hidden; comment.style.marginLeft = `${depth * 22 + 32}px`;
       comment.addEventListener('click', () => {
         // Start from the text that is on screen: a rule without a comment shows its
@@ -4709,9 +4758,16 @@ function renderEventGroups(parent, currentSheet, matchesScope) {
     bar.append(toggle, checkbox('Active', group.enabled, value => edit(next => {
       next.eventGroups.find(item => item.id === group.id).enabled = value;
     })), button('Edit group', () => editEventGroup(group)));
+    // The manual's group colours: a background and a text colour, chosen per group.
+    if (group.color) bar.style.background = group.color;
+    if (group.textColor) bar.style.color = group.textColor;
     section.classList.toggle('disabled', !group.enabled);
     section.append(bar);
-    if (group.description) section.append(make('p', group.description, 'event-comment'));
+    if (group.description) {
+      const description = make('p', undefined, 'event-comment');
+      appendFormattedComment(description, group.description);
+      section.append(description);
+    }
     section.append(body); parent.append(section);
     return body;
   }
@@ -4733,15 +4789,18 @@ function renderEventGroups(parent, currentSheet, matchesScope) {
 function editEventGroup(group) {
   const dialog = make('dialog'); dialog.className = 'command-dialog'; dialog.setAttribute('aria-label', 'Edit event group');
   let name = group.name, description = group.description || '';
+  let color = group.color || '#626262', textColor = group.textColor || '#dfe3e6';
   dialog.append(make('h2', 'Edit event group'));
   field(dialog, 'Name', input(name, 'text', value => { name = value; }));
   field(dialog, 'Description', input(description, 'text', value => { description = value; }));
+  field(dialog, 'Background', input(color, 'color', value => { color = value; }));
+  field(dialog, 'Text colour', input(textColor, 'color', value => { textColor = value; }));
   const error = make('p', '', 'error'); error.setAttribute('role', 'alert');
   const apply = fn => {
     try { fn(); dialog.close(); } catch (failure) { error.textContent = failure.message; }
   };
   dialog.append(error, button('Done', () => apply(() => edit(next => {
-    Object.assign(next.eventGroups.find(item => item.id === group.id), { name, description });
+    Object.assign(next.eventGroups.find(item => item.id === group.id), { name, description, color, textColor });
   }))), button('Cancel', () => dialog.close()), button('Delete group, keep events', () => apply(() => edit(next => {
     if (next.events.some(event => [...eventConditions(event), ...event.actions].some(command => command.groupId === group.id))) {
       throw new Error('Group is referenced by event commands. Remove those references first.');

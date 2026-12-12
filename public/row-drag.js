@@ -36,8 +36,11 @@ export function installRowDrag(container, { onDrop, onError = () => {} } = {}) {
     const info = rowInfo(row);
     if (!info) return;
     event.preventDefault();
-    drag = { ...info, startY: event.clientY, moved: false, pointerId: event.pointerId };
-    container.setPointerCapture?.(event.pointerId);
+    // Holding Control turns the drag into a copy: the manual duplicates the dragged row, and a
+    // mapper who drags a rule they meant to keep has no way back if it only moved.
+    drag = { ...info, startY: event.clientY, moved: false, pointerId: event.pointerId,
+      duplicate: event.ctrlKey || event.metaKey };
+    try { container.setPointerCapture?.(event.pointerId); } catch { /* a synthetic pointer has no capture */ }
     document.body.classList.add('row-dragging');
   });
   function targetUnder(event) {
@@ -78,7 +81,7 @@ export function installRowDrag(container, { onDrop, onError = () => {} } = {}) {
     setTimeout(() => { suppressClick = false; }, 0);
     if (!finished.target) return;
     try {
-      onDrop({ id: finished.id, kind: finished.kind, index: finished.index },
+      onDrop({ id: finished.id, kind: finished.kind, index: finished.index, duplicate: finished.duplicate },
         { id: finished.target.id, kind: finished.target.kind, index: finished.target.index }, finished.position);
     } catch (error) { onError(error); }
   });
