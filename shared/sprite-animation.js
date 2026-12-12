@@ -1,5 +1,6 @@
 import { SPRITE_ANIMATIONS } from './vanilla-animations.js';
 import { actorModelFor } from './model-import.js';
+import { entityClock } from './entity-clock.js';
 
 const deathFrames = {
   POSS: 'HIJKL', SPOS: 'HIJKL', CPOS: 'HIJKLMN', TROO: 'IJKLM', SARG: 'IJKLMN',
@@ -67,7 +68,8 @@ export function createSpriteIndex(project) {
     const clipId = animation?.clipId || entity.spriteStates?.stand;
     let assetId = entity.spriteAsset;
     if (clipId) {
-      const current = frame(clipId, animation ? state.time - animation.start : state.time);
+      // The instance's own clock, so an object given a time scale replays its clip at that speed.
+      const current = frame(clipId, animation ? entityClock(state, entity) - animation.start : entityClock(state, entity));
       if (current.assetId) assetId = current.assetId;
     }
     const rotations = assetById.get(assetId)?.rotations;
@@ -98,16 +100,16 @@ export function setSpriteState(project, state, entity, name, restart = false) {
   const index = spriteIndex(project);
   const current = state.spriteAnimations.get(entity.id);
   if (current?.name === name && !restart) return;
-  if (current && !restart && !['death', 'pain'].includes(name) && !index.frame(current.clipId, state.time - current.start).finished &&
+  if (current && !restart && !['death', 'pain'].includes(name) && !index.frame(current.clipId, entityClock(state, entity) - current.start).finished &&
     !index.clip(current.clipId)?.loop) return;
-  state.spriteAnimations.set(entity.id, { clipId, name, start: state.time });
+  state.spriteAnimations.set(entity.id, { clipId, name, start: entityClock(state, entity) });
 }
 
 export function spriteAsset(project, state, entity) {
   const index = spriteIndex(project);
   const animation = state.spriteAnimations.get(entity.id);
   const clipId = animation?.clipId || entity.spriteStates?.stand;
-  return (clipId ? index.frame(clipId, animation ? state.time - animation.start : state.time).assetId : null) || entity.spriteAsset;
+  return (clipId ? index.frame(clipId, animation ? entityClock(state, entity) - animation.start : entityClock(state, entity)).assetId : null) || entity.spriteAsset;
 }
 
 export function spriteView(project, state, entity, viewer = state.player) {

@@ -98,6 +98,9 @@ const omitted = new Set(['physics', 'scripts', 'saveSlots', 'saveStatus', 'pendi
   // would be in.
   'waits',
   'expressionFunctions',
+  // The instance clocks. A save is taken at a point in the world's time; an object's own clock is
+  // an offset from it that lasts as long as the effect that set it, so it is not carried across.
+  'entityClocks',
   // A function call is a stack of scopes that exists while the call runs, and the phase's own
   // visitor and caller are functions the loader could not encode: all three are rebuilt.
   'functionStack', 'runNestedRule', 'callFunction']);
@@ -578,6 +581,15 @@ export function captureGameSave(project, state, identity) {
   if (typeof identity !== 'string' || !identity.length) fail('missing game identity');
   if (!state.hasGame || !(state.playerStats?.health > 0) || state.intermission) fail('only a living game outside intermission can be saved');
   const portable = Object.fromEntries(Object.entries(state).filter(([key]) => !omitted.has(key)));
+  // An instance's own time scale is an offset from the world clock, not a fact about the save, and
+  // the entity shape check would refuse the field it does not know.
+  if (Array.isArray(portable.entities) && portable.entities.some(entity => entity?.timeScale !== undefined)) {
+    portable.entities = portable.entities.map(entity => {
+      if (!entity || entity.timeScale === undefined) return entity;
+      const { timeScale, ...rest } = entity;
+      return rest;
+    });
+  }
   const scriptState = state.scriptState;
   if (scriptState !== null && scriptState !== undefined) portable.scriptState = scriptState;
   portable.gameScreen = 'playing';

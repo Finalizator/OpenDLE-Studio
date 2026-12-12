@@ -380,6 +380,17 @@ sheet stops running in its own place, so its rules run once rather than twice. T
 include a third — that third runs twice, which is what an include means — but a sheet that
 reaches itself is refused when the project is validated.
 
+### One object's own speed
+
+`setPickedTimeScale` gives the picked instances a clock of their own: `1` is normal, `0` stops
+them, and `2` runs them at double. The instance's sprite animation and its scripted movement follow
+that clock, so a slowed boss telegraphs, walks and animates slowly while the rest of the world runs
+at the sheet's `setTimeScale` speed — the two compose, and `property("enemy", "timeScale")` reads
+which one an instance is on. Bodies simulated by Rapier and glTF model animations still run on the
+world clock, because the physics world has one step and the model mixers are advanced by the
+renderer; a save drops the field, since an instance clock is an offset from the world's, not a fact
+about the moment the save was taken.
+
 ### Finding your way round a sheet
 
 `Ctrl+F` searches the sheet and `Enter` walks the matches. `F2` bookmarks the selected rule,
@@ -1070,6 +1081,7 @@ keep their existing global-variable output.
 | move picked instances by an offset | `movePicked` | — | objectType, dx, dy, dz |
 | set facing angle of picked instances | `setPickedAngle` | — | objectType, angle |
 | set visual scale of picked instances | `scalePicked` | — | objectType, scale |
+| give picked instances a clock of their own | `setPickedTimeScale` | — | objectType, value |
 | play a sprite state on picked instances | `setPickedSpriteState` | — | objectType, state, restart |
 | remove picked instances | `removePicked` | — | objectType |
 | rumble the controller | `rumbleController` | — | strength, seconds |

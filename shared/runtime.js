@@ -111,6 +111,7 @@ import { gameSettings, changeSetting, setGameScreen } from './game-settings.js';
 import { createLevelStatistics, updateLevelStatistics, recordRemovedEntity, beginIntermission, continueIntermission } from './intermission.js';
 import { registerSpawnedEntity } from './level-tally.js';
 import { emitSignal, signalBatch, hasSignalCondition, SIGNAL_LIMIT } from './signals.js';
+import { DEFAULT_TIME_SCALE, MAX_TIME_SCALE, advanceEntityClocks, timeScaleOf } from './entity-clock.js';
 import { normalizeSkybox, applySkyAction, currentSkyFrame, advanceSky } from './skybox.js';
 import {
   PLAYER_VIEW, ACTIVE_VIEW, activeCamera, advanceCameras, buildCamera, requireCamera, startCameraMove, switchView, viewFov,
@@ -1163,6 +1164,8 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
   }
   state.worldTriggers.shoot = new Set();
   state.time += dt;
+  // An instance that asked for its own time scale keeps its own count of the seconds that pass.
+  advanceEntityClocks(state, dt);
   // The flashlight's key is read here, once per frame, so it works on every map in every game that
   // carries one. A sheet that switches the beam itself owns the key — the scripted torch is the
   // feature, and pressing the key would otherwise toggle it twice in one frame.
@@ -1947,6 +1950,9 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
         resolveForInstance(command, entity, apply);
       }
     }
+    // One frame of world time, as this instance counts it: a slowed object moves and animates at
+    // its own speed, which is what Construct's object time scale is for.
+    const entityDt = entity => frame.dt * timeScaleOf(entity);
     function resolveForInstance(command, entity, apply) {
       const outer = state.picks;
       state.picks = ownPick(picks, command.objectType, entity.id);
@@ -2745,7 +2751,23 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
               state.worldRevision++;
               break;
             }
-            case 'scalePicked': {
+            case 'setPickedTimeScale': {
+        // Construct's "Set object time scale": the picked instances get a clock of their own, from
+        // the frame after this one, so the action cannot re-time the frame it is running in.
+        forPicked(action, (entity, resolved) => {
+          const scale = Math.min(MAX_TIME_SCALE, Math.max(0, Number(resolved.value) || 0));
+          if (scale === DEFAULT_TIME_SCALE) {
+            delete entity.timeScale;
+            state.entityClocks?.delete(entity.id);
+            return;
+          }
+          state.entityClocks ||= new Map();
+          if (!state.entityClocks.has(entity.id)) state.entityClocks.set(entity.id, state.time);
+          entity.timeScale = scale;
+        });
+        break;
+      }
+      case 'scalePicked': {
               forPicked(action, (entity, resolved) => setVisualScale(entity, resolved.scale));
               state.worldRevision++;
               break;
@@ -3230,12 +3252,12 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
             }
             case 'moveEnemy': {
               const entity = findTarget(action.entityId);
-              if (entity && !actorStateBusy(entity)) moveEnemy(state, entity, action.speed, frame.dt);
+              if (entity && !actorStateBusy(entity)) moveEnemy(state, entity, action.speed, entityDt(entity));
               break;
             }
             case 'moveEnemyTarget': {
               const entity = findTarget(action.entityId);
-              if (entity && !actorStateBusy(entity)) moveEnemy(state, entity, action.speed, frame.dt, actorTarget(state, entity));
+              if (entity && !actorStateBusy(entity)) moveEnemy(state, entity, action.speed, entityDt(entity), actorTarget(state, entity));
               break;
             }
             case 'runActorAI': {
@@ -3307,7 +3329,7 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
               const target = wanted === '$player' ? state.player : state.entities.find(item => item.id === wanted);
               // An explicit destination overrides the direction a chase had committed to: Doom's
               // AI keeps walking the way it chose until the step runs out, which would ignore this.
-              if (target) { state.enemyMoves.delete(entity.id); moveEnemy(state, entity, Number(action.speed) || 80, frame.dt, target); }
+              if (target) { state.enemyMoves.delete(entity.id); moveEnemy(state, entity, Number(action.speed) || 80, entityDt(entity), target); }
               break;
             }
             case 'moveEnemyAway': {
@@ -3319,7 +3341,7 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
               // A point as far behind the monster as its target is in front: `moveEnemy` walks at
               // whatever it is given, so backing away is one reflected point rather than a new
               // movement model.
-              moveEnemy(state, entity, Number(action.speed) || 80, frame.dt,
+              moveEnemy(state, entity, Number(action.speed) || 80, entityDt(entity),
                 { x: entity.x * 2 - target.x, y: entity.y * 2 - target.y });
               break;
             }

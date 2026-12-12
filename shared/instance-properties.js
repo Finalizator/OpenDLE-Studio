@@ -15,6 +15,7 @@ import { momentumSpeed } from './player-motion.js';
 import { floorHeightAt } from './three-d-floors.js';
 import { PLAYER_CYLINDER } from './gravity.js';
 import { modelOrientation, modelPoseFromOrientation } from './entity-visuals.js';
+import { entityClock, timeScaleOf } from './entity-clock.js';
 
 /** Horizontal FOV, pitch and eye height above the camera object's position. */
 // A camera's defaults: the three fields the editor always had, plus the ones a Camera3D exposes
@@ -68,6 +69,7 @@ export const INSTANCE_PROPERTIES = Object.freeze([
   { name: 'animation', label: 'Sprite state name (stand, walk, attack, …)', kind: 'text' },
   { name: 'animationClip', label: 'Sprite clip id playing', kind: 'text' },
   { name: 'animationTime', label: 'Seconds into the current clip', kind: 'number', state: true },
+  { name: 'timeScale', label: 'The instance time scale (1 normal)', kind: 'number', state: true },
   { name: 'animationFrame', label: 'Frame index in the current clip', kind: 'number', state: true },
   // How it is moving.
   { name: 'speed', label: 'Speed (units per second)', kind: 'number', state: true },
@@ -120,7 +122,7 @@ function animationFor(project, state, entity) {
   const animation = state?.spriteAnimations?.get(entity.id);
   const clipId = animation?.clipId ?? entity.spriteStates?.stand;
   const clip = project.spriteClips?.find(candidate => candidate.id === clipId);
-  const elapsed = state && clip ? Math.max(0, state.time - (animation?.start ?? 0)) : 0;
+  const elapsed = state && clip ? Math.max(0, entityClock(state, entity) - (animation?.start ?? 0)) : 0;
   const duration = clip ? clip.frames.length * clip.seconds : 0;
   const frame = duration > 0
     ? Math.min(clip.frames.length - 1, Math.floor((clip.loop ? elapsed % duration : Math.min(elapsed, duration)) / clip.seconds)) : 0;
@@ -179,6 +181,7 @@ function numberFor(project, state, entity, name) {
     case 'health': return isPlayer ? state?.playerStats?.health ?? entity.health ?? 100 : entity.health ?? 20;
     case 'alive': return numberFor(project, state, entity, 'health') > 0 ? 1 : 0;
     case 'animationTime': return animationFor(project, state, entity).elapsed;
+    case 'timeScale': return timeScaleOf(entity);
     case 'animationFrame': return animationFor(project, state, entity).frame;
     case 'speed': {
       const velocity = velocityFor(state, entity);

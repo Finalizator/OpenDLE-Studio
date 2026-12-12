@@ -18,7 +18,7 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | System: loops | done | `repeat`, `forLoop`, `repeatWhile`, `stopLoop`, `LoopIndex()` / `LoopIndex(name)` |
 | System: Else | done | `elseEvent`, including chains and sub-event positions |
 | System: variables | done | `setVariable`, `addVariable`, `subtractVariable`; object variables via `setObjectVariable` / `addObjectVariable`; the sheet's **Event variables** box adds, edits and removes project variables |
-| System: time | partial | `everySeconds` and `oncePerTic` exist, and `setTimeScale` scales the game clock (0 freezes it) with `timescale`, `wallclocktime`, `wallclockdt`, `tickcount` and `fps` reading the clocks; per-object time scale is absent |
+| System: time | done — `everySeconds` and `oncePerTic`, `setTimeScale` for the game clock (0 freezes it) with `timescale`, `wallclocktime`, `wallclockdt`, `tickcount` and `fps` reading the clocks, and `setPickedTimeScale` for one object's own clock, which its sprite animation and scripted movement follow, readable as `property(id, "timeScale")`. Rapier bodies and glTF model mixers still run on the world clock |
 | System: Wait | done for actions — `wait` seconds parks the rest of the action list on `state.waits` and the phase that owns the rule resumes it as a condition-less rule with the same owner and picks. Sub-events are **not** deferred (Construct defers them too, but only because its scheduler owns the whole rule), and a `wait` in an untriggered rule restarts every tick exactly as Construct's does — the usual guard is the rule's **Once** flag or a loop |
 | System: Wait for signal / Wait for previous actions | partial — `emitSignal` / `onSignal` deliver signals; there is no "wait until signal" action and no async-completion barrier |
 | System: Trigger once while true | partial | the rule's **Once** flag does it at event level; the manual's version can sit mid-chain |
@@ -122,14 +122,14 @@ opacity multiplies its own, so fading a background does not fade the characters 
 
 1. **Walls, sectors and brushes on a layer.** The last real gap in the layer stack: their surfaces
    are merged into shared static buffers, so a per-layer parallax has nowhere to go. It needs the
-   geometry builder to keep a batch per layer, or a per-vertex layer id the shader offsets by.
-2. **Per-object time scale** (`Set object time scale`): the game clock already scales; an
-   instance's own clock would have to reach the animation advance and the behaviour step.
-3. **`Wait` for a signal and "wait for previous actions to complete"**: both need the scheduler to
+   geometry builder to keep a batch per layer, or a per-vertex layer id the shader offsets by — and
+   a design answer for sectors, which several brushes bound and so do not belong to one layer. Note
+   that this is an extension, not parity: in Construct a layer only ever carries objects, and the
+   object half of the layer stack is done.
+2. **`Wait` for a signal and "wait for previous actions to complete"**: both need the scheduler to
    know a rule is suspended rather than a list being parked, which is the same rewrite async
    functions want.
-4. **A bookmarks list and more than one sheet view** — the editor side of the sheet, not the
-   semantics.
-5. The standing verification to add: a node's world position read back through the CDP harness
+3. **More than one sheet view** — the editor side of the sheet, not the semantics.
+4. The standing verification to add: a node's world position read back through the CDP harness
    with the camera moved, rather than a screenshot, to prove the layer transform in the running
    view.

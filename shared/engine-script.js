@@ -465,6 +465,8 @@ export const ENGINE_ACTIONS = [
     objectType(), numeric('angle', 0, -3600, 3600)] },
   { type: 'scalePicked', label: 'Object: set visual scale of picked instances', fields: [
     objectType(), numeric('scale', 1, .01, 20)] },
+  { type: 'setPickedTimeScale', label: 'Object: set time scale of picked instances (1 normal, 0 stopped)',
+    fields: [objectType(), numeric('value', 1, 0, 10)] },
   { type: 'setPickedSpriteState', label: 'Object: play a sprite state on picked instances', fields: [
     objectType(), choice('state', 'walk', ['stand', 'walk', 'attack', 'pain', 'death']),
     choice('restart', 'no', ['yes', 'no'])] },
