@@ -786,6 +786,11 @@ function forgetEntity(state, id) {
   for (const key of state.timers.keys()) if (key.startsWith(`${id}:`)) state.timers.delete(key);
   state.pathMotions.delete(id);
   state.enemyMoves.delete(id);
+  // A clock is an offset that only means something while its object exists, and a trigger-once
+  // latch is keyed by the rule *and* the instance: a level that spawns and removes monsters grew
+  // both maps for the whole session, one entry per instance.
+  state.entityClocks?.delete(id);
+  if (state.onceLatch?.size) for (const key of [...state.onceLatch]) if (key.endsWith(`:${id}`)) state.onceLatch.delete(key);
   // A monster that is gone must not stay in the "boxed in" set: levels that spawn and remove
   // monsters would grow it for the whole session, one id per monster.
   state.enemyBlocked?.delete(id);
@@ -1021,6 +1026,18 @@ export function settleGroundActors(state) {
 
 /** The live dictionaries. A state built before dictionaries existed gets them from the project. */
 const dictionariesOf = (state, project) => state.dictionaries ||= createDictionaryState(project);
+
+/**
+ * How many action lists may be waiting at once.
+ *
+ * A `wait` in a rule that runs every frame parks a fresh list every frame — the manual's own
+ * footgun, and the reason a wait belongs in a triggered rule or a loop's body. Construct lets that
+ * happen silently; here the pending list is a copy of the remaining actions, so an unwatched rule
+ * grew the state by one copy a frame for as long as the game ran. The cap is well above anything a
+ * level needs (a thousand-iteration loop may legitimately park a wait per iteration) and reports
+ * the rule that did it, the way the signal queue does.
+ */
+export const WAIT_LIMIT = 1024;
 
 /** Commands with no expressions in them, so the scan happens once per command. */
 const expressionFree = new WeakSet();
@@ -1975,6 +1992,14 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
     // One frame of world time, as this instance counts it: a slowed object moves and animates at
     // its own speed, which is what Construct's object time scale is for.
     const entityDt = entity => frame.dt * timeScaleOf(entity);
+    /** Parks the rest of an action list, keeping the pending list bounded (see WAIT_LIMIT). */
+    const parkWait = (parkedEvent, wait) => {
+      state.waits ||= [];
+      if (state.waits.length >= WAIT_LIMIT)
+        throw new Error(`Event "${parkedEvent.name || parkedEvent.id}" has ${WAIT_LIMIT} waits pending; ` +
+          'a wait in a rule that runs every frame parks another list on every frame, so put it behind a trigger or in a loop');
+      state.waits.push(wait);
+    };
     function resolveForInstance(command, entity, apply) {
       const outer = state.picks;
       state.picks = ownPick(picks, command.objectType, entity.id);
@@ -2622,15 +2647,17 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
               // the phase that owns the rules, because only the phase can visit one.
               const seconds = Math.max(0, Math.min(3600, Number(action.seconds) || 0));
               const rest = event.actions.slice(actionIndex + 1);
-              if (rest.length) (state.waits ||= []).push({
-                actions: rest.map(item => structuredClone(item)),
-                ownerId: event.ownerId, picks: picks ? new Map(picks) : null,
-                // A function that waits is the manual's asynchronous function: the rest of its body
-                // must still see its parameters, so the scope it was running in travels with the
-                // parked list rather than being popped when the caller continues.
-                functionScope: state.functionStack?.at(-1) ?? null,
-                resumeAt: state.time + seconds, phase, key: event.id,
-              });
+              if (rest.length) {
+                parkWait(event, {
+                  actions: rest.map(item => structuredClone(item)),
+                  ownerId: event.ownerId, picks: picks ? new Map(picks) : null,
+                  // A function that waits is the manual's asynchronous function: the rest of its body
+                  // must still see its parameters, so the scope it was running in travels with the
+                  // parked list rather than being popped when the caller continues.
+                  functionScope: state.functionStack?.at(-1) ?? null,
+                  resumeAt: state.time + seconds, phase, key: event.id,
+                });
+              }
               paused = true;
               break;
             }
@@ -2640,12 +2667,14 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
               // is the pairing the signal model already implies.
               const rest = event.actions.slice(actionIndex + 1);
               const signal = String(action.signal || '');
-              if (rest.length) (state.waits ||= []).push({
-                actions: rest.map(item => structuredClone(item)),
-                ownerId: event.ownerId, picks: picks ? new Map(picks) : null,
-                functionScope: state.functionStack?.at(-1) ?? null,
-                signal, since: state.time, phase, key: event.id,
-              });
+              if (rest.length) {
+                parkWait(event, {
+                  actions: rest.map(item => structuredClone(item)),
+                  ownerId: event.ownerId, picks: picks ? new Map(picks) : null,
+                  functionScope: state.functionStack?.at(-1) ?? null,
+                  signal, since: state.time, phase, key: event.id,
+                });
+              }
               paused = true;
               break;
             }

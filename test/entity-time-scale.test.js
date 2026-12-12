@@ -71,3 +71,16 @@ test('a save taken while an object runs on its own clock is still readable', () 
   assert.equal(written.includes('timeScale'), false, 'the field the loader does not know is not written');
   assert.equal(written.includes('entityClocks'), false);
 });
+
+test('an instance clock is dropped with the instance, not kept for the session', () => {
+  const project = fixture();
+  rule(project, 'ev_slow', { type: 'pickByProperty', objectType: 'enemy', property: 'x', operator: '=', value: 0 },
+    [{ type: 'setPickedTimeScale', objectType: 'enemy', value: .5 }], { once: true });
+  rule(project, 'ev_kill', { type: 'timeCompare', operator: '>', seconds: .1 },
+    [{ type: 'removePicked', objectType: 'enemy' }],
+    { once: true, conditions: [{ type: 'pickByProperty', objectType: 'enemy', property: 'x', operator: '=', value: 0 }] });
+  validateProject(project);
+  const state = play(project, 20);
+  assert.equal(state.entities.some(entity => entity.id === 'enemy_0'), false, 'the slowed one was removed');
+  assert.equal(state.entityClocks.size, 0, 'and its clock was cleaned up with it');
+});

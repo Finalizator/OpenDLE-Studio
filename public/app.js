@@ -4732,7 +4732,8 @@ function openFunctionDialog(existing = null) {
   const dialog = make('dialog'); dialog.className = 'command-dialog';
   dialog.setAttribute('aria-label', existing ? 'Edit function' : 'Add function');
   dialog.append(make('h2', existing ? 'Edit function' : 'Add function'));
-  let name = existing?.name || 'My function';
+  // The name is what an expression calls, so it has to be one identifier.
+  let name = existing?.name || 'MyFunction';
   let returnType = existing?.returnType || 'none';
   let asynchronous = Boolean(existing?.asynchronous);
   let parameters = (existing?.parameters || [{ name: 'amount', type: 'number', initial: 0 }]).map(parameter => ({ ...parameter }));

@@ -455,3 +455,14 @@ test('a game-wide rule cannot change a name another level declares constant', ()
     condition: { type: 'always' }, actions: [{ type: 'setVariable', variable: 'score', value: 1 }] });
   assert.throws(() => validateProject(project), /score is a constant on one of the game's levels/);
 });
+
+test('restart level is refused while the project has no campaign to restart', () => {
+  const project = level(10);
+  project.events.push({ id: 'ev_restart', name: 'restart', sheetId: project.eventSheets[0].id, enabled: true,
+    once: false, condition: { type: 'always' }, actions: [{ type: 'restartLevel' }] });
+  assert.throws(() => validateProject(project), /Restart level needs a game with levels/);
+  const campaign = game();
+  campaign.events.push({ id: 'ev_restart', name: 'restart', sheetId: campaign.eventSheets[0].id, enabled: true,
+    once: false, condition: { type: 'always' }, actions: [{ type: 'restartLevel' }] });
+  validateProject(campaign);
+});

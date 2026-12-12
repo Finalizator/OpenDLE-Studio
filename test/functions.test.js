@@ -33,11 +33,11 @@ const run = project => {
 
 test('a function runs with its arguments in scope and returns a value', () => {
   const project = fixture();
-  project.functions = [{ id: 'fn_score', name: 'Score by', returnType: 'number',
+  project.functions = [{ id: 'fn_score', name: 'ScoreBy', returnType: 'number',
     parameters: [{ name: 'amount', type: 'number', initial: 1 }] }];
   body(project, [{ type: 'addVariable', variable: 'side', value: { expr: 'parameter("amount")' } },
     { type: 'setReturnValue', value: { expr: 'parameter("amount") * 2' } }]);
-  caller(project, { type: 'callFunction', function: 'Score by', storeIn: 'result', arg1: { expr: '5' } });
+  caller(project, { type: 'callFunction', function: 'ScoreBy', storeIn: 'result', arg1: { expr: '5' } });
   const state = run(project);
   assert.equal(state.variables.side, 5, 'the body ran with the argument');
   assert.equal(state.variables.result, 10, 'and its result landed in the caller\'s variable');
@@ -54,11 +54,11 @@ test('a function is not run until it is called', () => {
 
 test('a parameter the caller leaves out takes its initial value', () => {
   const project = fixture();
-  project.functions = [{ id: 'fn_default', name: 'With default', returnType: 'number',
+  project.functions = [{ id: 'fn_default', name: 'WithDefault', returnType: 'number',
     parameters: [{ name: 'amount', type: 'number', initial: 7 }, { name: 'label', type: 'text', initial: 'hi' }] }];
   body(project, [{ type: 'setReturnValue', value: { expr: 'parameter("amount")' } },
     { type: 'setVariable', variable: 'side', value: { expr: 'len(parameter("label"))' } }]);
-  caller(project, { type: 'callFunction', function: 'With default', storeIn: 'result' });
+  caller(project, { type: 'callFunction', function: 'WithDefault', storeIn: 'result' });
   const state = run(project);
   assert.equal(state.variables.result, 7);
   assert.equal(state.variables.side, 2, 'text defaults travel too');
@@ -181,4 +181,18 @@ test('an asynchronous function has no result, and the sheet says so', () => {
   project.functions[0] = { id: 'fn_later', name: 'Later', returnType: 'number', asynchronous: true, parameters: [] };
   project.events = [];
   assert.throws(() => validateProject(project), /asynchronous function returns nothing/);
+});
+
+test('an asynchronous function cannot set a return value, and its name is an identifier', () => {
+  const project = fixture();
+  project.functions = [{ id: 'fn_a', name: 'Later', returnType: 'none', asynchronous: true, parameters: [] }];
+  body(project, [{ type: 'setReturnValue', value: 1 }]);
+  assert.throws(() => validateProject(project), /Later is asynchronous and has no caller to return to/);
+
+  // The name is what an expression calls, so it has to parse as one: `MyFunction`, not `My function`.
+  const named = fixture();
+  named.functions = [{ id: 'fn_b', name: 'My function', returnType: 'number', parameters: [] }];
+  assert.throws(() => validateProject(named), /Function names start with a letter or underscore and use letters, digits and underscores/);
+  named.functions[0].name = 'MyFunction';
+  validateProject(named);
 });

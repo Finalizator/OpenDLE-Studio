@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createProject, validateProject } from '../shared/project.js';
 import { installEngineScripts } from '../shared/engine-script.js';
-import { createRuntime, stepRuntime } from '../shared/runtime.js';
+import { createRuntime, stepRuntime, WAIT_LIMIT } from '../shared/runtime.js';
 
 /**
  * Loops are Construct's, not a new idea: a rule whose first condition is a loop repeats itself —
@@ -406,4 +406,39 @@ test('trigger once fires again when the conditions stop being true and start aga
   frames(1, 0);
   frames(2, 1);
   assert.equal(state.variables.lit, 2, 'closed and opened again, so it fired again');
+});
+
+// ---- Guards the hunt added ---------------------------------------------------------------------
+
+test('a wait in a rule that runs every frame is stopped at the pending-list cap', () => {
+  const project = fixture();
+  project.variables.late = 0;
+  // The wait has to have something left to hold, or there is no parked list at all.
+  rule(project, 'ev_every_frame', { type: 'always' },
+    [{ type: 'wait', seconds: 3600 }, { type: 'addVariable', variable: 'late', value: 1 }]);
+  validateProject(project);
+  const state = createRuntime(project);
+  let thrown = null;
+  for (let frame = 0; frame < WAIT_LIMIT + 10; frame++) {
+    try { stepRuntime(project, state, 1 / 60, new Set()); } catch (error) { thrown = error.message; break; }
+  }
+  assert.ok(thrown, 'the runaway rule is reported instead of growing the state for the session');
+  assert.match(thrown, /ev_every_frame"? has 1024 waits pending/);
+  assert.match(thrown, /put it behind a trigger or in a loop/);
+});
+
+test('a trigger-once latch is dropped with the instance it belonged to', () => {
+  const project = fixture();
+  project.map.entities.push({ id: 'spawned_a', name: 'A', type: 'enemy', x: 0, y: 0, angle: 0, health: 20,
+    elevation: 0, variables: {} });
+  project.events.push({ id: 'ev_each', name: 'each', sheetId: sheet(project), enabled: true, once: false,
+    condition: { type: 'always' }, conditions: [{ type: 'triggerOnce' }], forEachType: 'enemy', actions: [] });
+  rule(project, 'ev_kill', { type: 'timeCompare', operator: '>', seconds: .05 }, [{ type: 'removePicked', objectType: 'enemy' }],
+    { once: true, conditions: [{ type: 'pickAll', objectType: 'enemy' }] });
+  validateProject(project);
+  const state = createRuntime(project);
+  for (let frame = 0; frame < 20; frame++) stepRuntime(project, state, 1 / 60, new Set());
+  assert.equal(state.entities.some(entity => entity.id === 'spawned_a'), false, 'the instance is gone');
+  assert.equal([...(state.onceLatch || [])].some(key => key.endsWith(':spawned_a')), false,
+    'and its latch went with it rather than staying for the session');
 });

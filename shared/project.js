@@ -1776,7 +1776,11 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
   for (const fn of functions) {
     unique(fn, 'Function');
     text(fn.name, 'Function name', 80);
-    assert(/^[a-zA-Z_][a-zA-Z0-9_ ]{0,79}$/.test(fn.name), 'Function names start with a letter or underscore');
+    // A function is called from an expression as `Functions.Name(...)`, which is one identifier:
+    // a name with a space in it could be called by the call action and never from a field, and the
+    // dialog used to suggest exactly such a name ("My function").
+    assert(/^[a-zA-Z_][a-zA-Z0-9_]{0,79}$/.test(fn.name),
+      'Function names start with a letter or underscore and use letters, digits and underscores, because a function is also called as Functions.Name(...)');
     assert(!functionNames.has(fn.name.toLowerCase()), `Duplicate function name: ${fn.name}`);
     functionNames.add(fn.name.toLowerCase());
     assert(['none', 'number', 'text', 'any'].includes(fn.returnType || 'none'), 'Unknown function return type');
@@ -2314,7 +2318,15 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
           `${fn.name} is asynchronous and has no result to store`);
         if (action.storeIn) assert(variableExists(action.storeIn), 'A function result must be stored in an existing variable');
       }
-      if (action.type === 'setReturnValue') assert(!isExpression(action.value) || true, '');
+      if (action.type === 'setReturnValue') {
+        const fn = (project.functions || []).find(item => item.id === event.functionId);
+        assert(!fn?.asynchronous,
+          `${fn?.name || 'An asynchronous function'} is asynchronous and has no caller to return to, so it cannot set a return value`);
+      }
+      // Restarting needs a campaign: a project with one map has nothing to restart, and the action
+      // threw in play rather than at the moment it was written.
+      if (action.type === 'restartLevel')
+        assert(project.game?.levels?.length, 'Restart level needs a game with levels; this project has one map');
       if (['setVariable', 'addVariable', 'subtractVariable'].includes(action.type))
         assert(!(project.constants || []).includes(action.variable), `${action.variable} is a constant and cannot be changed`);
       if (['setVariable', 'addVariable', 'subtractVariable'].includes(action.type)) {
