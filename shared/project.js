@@ -2030,7 +2030,8 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
         // The same check on the condition side: a rule that asks about a dictionary the project
         // does not have would stop the game the first time it ran.
         assert(project.dictionaries?.[command.dictionary], 'Command references an unknown dictionary');
-        if (command.key !== undefined) assert(isDictionaryKey(command.key), 'Dictionary keys are 1-80 characters');
+        if (command.key !== undefined) assert(isDictionaryKey(command.key),
+          'Dictionary keys are 1-80 characters, and not only digits (a key that looks like a number is read first, so its order would change)');
         if (command.value !== undefined && isExpression(command.value)) expression(command.value);
       }
       // A loop that asks for more iterations than a frame allows is refused here rather than
@@ -2378,7 +2379,8 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
       }
       if (engineCommand(action.type, project)?.dictionary) {
         assert(project.dictionaries?.[action.dictionary], 'Action references an unknown dictionary');
-        if (action.key !== undefined) assert(isDictionaryKey(action.key), 'Dictionary keys are 1-80 characters');
+        if (action.key !== undefined) assert(isDictionaryKey(action.key),
+          'Dictionary keys are 1-80 characters, and not only digits (a key that looks like a number is read first, so its order would change)');
         if (action.type !== 'setDictionaryValue') { /* nothing else carries a value */ }
         else if (isExpression(action.value)) expression(action.value);
         else if (typeof action.value === 'number')

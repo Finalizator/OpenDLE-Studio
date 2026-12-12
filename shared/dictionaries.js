@@ -26,12 +26,21 @@ const prototypeKey = name => Object.hasOwn(Object.prototype, name);
 export const isDictionaryName = name => typeof name === 'string' && NAME.test(name) &&
   !forbidden.has(name) && !prototypeKey(name);
 
-/** Keys are free text short enough to write down, and never a prototype key. */
+/**
+ * Keys are free text short enough to write down, and never a prototype key.
+ *
+ * A key of nothing but digits is refused. JavaScript object keys that look like integers come back
+ * first, sorted, before every other key — so `b`, `2`, `1`, `a` would be read as `1`, `2`, `b`, `a`
+ * and neither `dictionarykeyat` nor a save could keep the order they were written in. A letter in
+ * the key keeps it in place; the alternative was promising an order the store cannot keep.
+ */
 export function isDictionaryKey(key) {
   return typeof key === 'string' && key.length >= 1 && key.length <= MAX_KEY_LENGTH &&
-    key.trim() === key && !forbidden.has(key) && !prototypeKey(key);
+    key.trim() === key && !forbidden.has(key) && !prototypeKey(key) && !/^[0-9]+$/.test(key);
 }
 const checkKey = key => {
+  if (/^[0-9]+$/.test(String(key)))
+    throw new Error('A dictionary key cannot be only digits: object keys that look like numbers are read first, so the order would change. Give it a letter, like "level_1"');
   if (!isDictionaryKey(key))
     throw new Error(`Dictionary keys are 1-${MAX_KEY_LENGTH} characters, without leading or trailing spaces`);
 };

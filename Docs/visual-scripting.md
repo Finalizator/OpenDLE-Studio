@@ -277,7 +277,9 @@ indexed by *name*, added key by key in the **Environment** tab. A rule reads one
 does not stop the game — asks with `dictionaryhaskey("story", "seen_intro")`, counts with
 `dictionarykeycount("story")` and lists a key in insertion order with
 `dictionarykeyat("story", 0)`. The dictionary name is literal; the key may be any expression, so
-`dictionary("story", "chapter_" & number(n))` reads a chapter's flag. A dictionary holds numbers
+`dictionary("story", "chapter_" & number(n))` reads a chapter's flag. Keys are kept in the order
+they were written — which is why a key cannot be only digits: a JavaScript object returns
+number-like keys first, so `"1"` would jump ahead of everything written before it. A dictionary holds numbers
 *and* text at once — one key can count and the next can name something — and the actions are
 `setDictionaryValue`, `removeDictionaryKey` and `clearDictionary`. `dictionaryHasKey` and
 `dictionaryKeyCount` are the conditions, and a save carries the running dictionary with the rest of

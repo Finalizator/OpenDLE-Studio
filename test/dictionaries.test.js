@@ -150,3 +150,17 @@ test('the limits are enforced with a reason', () => {
   assert.throws(() => validateDictionaries({ story: { entries: [] } }, throwingAssert), /must hold entries/i);
   assert.throws(() => validateDictionaries({ 'bad name': { entries: {} } }, throwingAssert), /Invalid dictionary name/i);
 });
+
+test('a key cannot be only digits, because then the written order could not be kept', () => {
+  const project = fixture();
+  // JavaScript returns number-like object keys first, sorted: `b, 2, 1, a` reads back as `1, 2, b, a`.
+  assert.equal(isDictionaryKey('1'), false);
+  assert.equal(isDictionaryKey('level_1'), true);
+  assert.throws(() => setDictionaryValue(project, 'story', '2', 1), /cannot be only digits/);
+  assert.throws(() => setDictionaryValue(project, 'story', '10', 1), /cannot be only digits/);
+  const written = ['b', 'two', 'one', 'a'];
+  for (const key of written) setDictionaryValue(project, 'story', key, 0);
+  const live = createDictionaryState(project);
+  assert.deepEqual(written.map((_, index) => dictionaryKeyAt(live, 'story', index)), written,
+    'the order they were written in is the order they are read in');
+});
