@@ -148,3 +148,84 @@ test('GLSL effects and uniforms are controlled by the same visual-script express
   const broken = structuredClone(p); broken.shaders[0].id = p.map.entities[0].id; broken.environment.shaderId = broken.shaders[0].id;
   assert.throws(() => validateProject(broken), /Duplicate ID/);
 });
+
+// ---- Construct-compatible functions -------------------------------------------------------------
+// The manual this engine follows is Construct's, so the expressions it documents have to mean the
+// same thing here. Angles in Construct are degrees with 0 facing right and clockwise positive, the
+// convention a Doom map already uses; trigonometry stays in radians.
+
+test('Angle helpers work in degrees, clockwise from east', () => {
+  assert.equal(evaluate('angle(0, 0, 10, 10)'), 45, 'a map angle, not a radian');
+  assert.equal(evaluate('angle(0, 0, 10, 0)'), 0);
+  assert.equal(evaluate('angle(0, 0, 0, 10)'), 90, 'positive Y is south, so it is 90 clockwise');
+  assert.equal(evaluate('anglediff(10, 350)'), -20, 'the shortest way round, signed');
+  assert.equal(evaluate('anglediff(350, 10)'), 20);
+  assert.equal(evaluate('anglelerp(350, 10, 0.5) % 360'), 0, 'interpolates across the seam, not back through 180');
+  assert.equal(evaluate('anglerotate(0, 90, 30)'), 30);
+  assert.equal(evaluate('anglerotate(0, 90, 200)'), 90, 'never overshoots the target');
+});
+
+test('The interpolation curves are the ones the manual documents', () => {
+  assert.equal(evaluate('lerp(0, 100, 0.25)'), 25);
+  assert.equal(evaluate('unlerp(0, 100, 25)'), 0.25, 'the inverse of lerp');
+  assert.equal(evaluate('qarp(0, 10, 20, 0.5)'), 10);
+  assert.equal(evaluate('cubic(0, 10, 20, 30, 0.5)'), 15);
+  assert.equal(evaluate('cosp(0, 100, 0.5)'), 50);
+  assert.throws(() => evaluate('unlerp(5, 5, 1)'), /two different bounds/);
+});
+
+test('Bit, rounding and 3D maths match the manual', () => {
+  assert.equal(evaluate('getbit(6, 1)'), 1);
+  assert.equal(evaluate('getbit(6, 0)'), 0);
+  assert.equal(evaluate('getbit(6, 40)'), 0, 'a bit outside a 32-bit field is not an error');
+  assert.equal(evaluate('setbit(0, 3, 1)'), 8);
+  assert.equal(evaluate('setbit(8, 3, 0)'), 0);
+  assert.equal(evaluate('togglebit(7, 0)'), 6);
+  assert.equal(evaluate('roundtodp(1.666666, 2)'), 1.67);
+  assert.equal(evaluate('roundtodp(1.5, 0)'), 2);
+  assert.equal(evaluate('log10(1000)'), 3);
+  assert.ok(Math.abs(evaluate('ln(e)') - 1) < 1e-12);
+  assert.ok(Math.abs(evaluate('distance3d(0, 0, 0, 1, 1, 1)') - Math.sqrt(3)) < 1e-12);
+});
+
+test('choose and chooseindex pick from a list that may mix text and numbers', () => {
+  // The stub RNG answers 0.25, so a list of four picks the second entry.
+  assert.equal(evaluate('choose(10, 20, 30, 40)'), 20);
+  assert.equal(evaluate('choose("a", "b", "c", "d")'), 'b', 'text is a legal choice');
+  assert.equal(evaluate('chooseindex(1, "a", "b")'), 'b');
+  assert.equal(evaluate('chooseindex(9, "a", "b")'), 'b', 'an index past the end takes the last value');
+  assert.equal(evaluate('chooseindex(-4, "a", "b")'), 'a');
+  assert.throws(() => validateExpression(expr('choose()'), context), /invalid argument count/);
+});
+
+test('The text functions the manual lists behave as documented', () => {
+  assert.equal(evaluate('findci("Hello", "LL")'), 2, 'findci ignores case');
+  assert.equal(evaluate('findcase("Hello", "ll")'), 2);
+  assert.equal(evaluate('find("Hello", "LL")'), -1, 'the original find stays case-sensitive');
+  assert.equal(evaluate('tokencount("a,b,c", ",")'), 3);
+  assert.equal(evaluate('tokenat("a,b,c", 1, ",")'), 'b');
+  assert.equal(evaluate('tokenat("a,b,c", 9, ",")'), '', 'past the end is empty, not an error');
+  assert.equal(evaluate('zeropad(42, 5)'), '00042');
+  assert.equal(evaluate('zeropad(-42, 5)'), '-00042');
+  assert.equal(evaluate('stringsub("{0} and {1}", "salt", "pepper")'), 'salt and pepper');
+  assert.equal(evaluate('stringsub("{0} and {1}", "salt")'), 'salt and {1}', 'a placeholder with no parameter is left alone');
+  assert.equal(evaluate('urlencode("a b&c")'), 'a%20b%26c');
+  assert.equal(evaluate('urldecode("a%20b")'), 'a b');
+  assert.equal(evaluate('float("3.5 units")'), 3.5);
+  assert.equal(evaluate('int("42.9")'), 42);
+  assert.equal(evaluate('len(newline)'), 1, 'newline is a real line break');
+});
+
+test('Regular expressions find, count and replace', () => {
+  assert.equal(evaluate('regexmatchcount("a1b22c", "[0-9]+", "")'), 2);
+  assert.equal(evaluate('regexmatchat("a1b22c", "[0-9]+", "", 1)'), '22');
+  assert.equal(evaluate('regexsearch("abc", "c", "")'), 2);
+  assert.equal(evaluate('regexsearch("abc", "z", "")'), -1);
+  assert.equal(evaluate('regexreplace("a1b2", "[0-9]", "", "#")'), 'a#b#', 'and it replaces every match');
+  assert.equal(evaluate('regexreplace("ABC", "[a-z]", "i", "x")'), 'xxx', 'flags are passed through');
+  // A rule that tests text every frame must not recompile the pattern, and a cached pattern must
+  // not remember where the last search stopped.
+  assert.equal(evaluate('regexsearch("abc", "a", "")'), 0);
+  assert.equal(evaluate('regexsearch("abc", "a", "")'), 0);
+  assert.throws(() => validateExpression(expr('regexsearch("abc", "(", "")'), context), /Invalid regular expression/);
+});

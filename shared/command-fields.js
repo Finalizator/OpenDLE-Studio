@@ -113,7 +113,7 @@ export function commandFields(command, { entities, zones = [], cameras = [], obj
   if (['collisionStarted', 'collisionEnded', 'isTouching'].includes(command.type)) field('otherId', false, [['$world', 'Sector geometry'], ...entities]);
   if (command.type === 'nearEntity') field('distance', true);
   if (command.type === 'showMessage') field('message');
-  if (['setVariable', 'addVariable'].includes(command.type)) { field('variable', false, variables); fields.push({ name: 'value', value: true }); }
+  if (['setVariable', 'addVariable', 'subtractVariable'].includes(command.type)) { field('variable', false, variables); fields.push({ name: 'value', value: true }); }
   if (['teleport', 'setEntityPosition', 'applyImpulse', 'applyForce', 'setVelocity'].includes(command.type)) {
     field('x', true); field('y', true); field('z', true, undefined, ['teleport', 'setEntityPosition'].includes(command.type));
   }

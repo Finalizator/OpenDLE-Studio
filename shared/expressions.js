@@ -8,11 +8,19 @@ import { arrayShape, readArrayCell } from './arrays.js';
 // variable called `time` could be written and then never read — the expression answered the clock
 // and nothing said why. Refusing the name is honest; silently shadowing the variable was not.
 const forbidden = new Set(['__proto__', 'prototype', 'constructor',
-  'time', 'dt', 'pi', 'e', 'true', 'false']);
+  'time', 'dt', 'pi', 'e', 'true', 'false', 'newline']);
 /** The actor values `acsactor(tid, "…")` can read: the ones the ACS opcodes read. */
 export const ACTOR_VALUE_KINDS = ['x', 'y', 'z', 'floorZ', 'ceilingZ', 'angle', 'pitch', 'light'];
 
-export const EXPRESSION_HELP = 'Use = before an expression in event fields. References: global("score"), local("speed"), object("id","name"), property("$self","x"), property("enemy","health"), count("enemy"), player("health"), acsvar("map", 2), acsarray("script", 1, 0), array("grid", 2, 1), arrayrows("grid"), arraycolumns("grid"), acsflat("map", 3), acsactor(3, "z"), acsactorproperty(3, 0), acssectorz(7, 0, 0, "floor"), time, dt, pi. Math: abs, min, max, clamp, lerp, floor, ceil, round, sqrt, pow, sin, cos, tan, atan2, distance, random. Text: str, number, concat, upper, lower, trim, len, left, right, mid, replace, contains, find. Operators: + - * / % ^ & == != < <= > >= && || ! and condition ? yes : no. Trigonometry uses radians; text indexes start at zero.';
+export const EXPRESSION_HELP = 'Use = before an expression in event fields. References: global("score"), local("speed"), object("id","name"), property("$self","x"), property("enemy","health"), count("enemy"), player("health"), acsvar("map", 2), acsarray("script", 1, 0), array("grid", 2, 1), arrayrows("grid"), arraycolumns("grid"), acsflat("map", 3), acsactor(3, "z"), acsactorproperty(3, 0), acssectorz(7, 0, 0, "floor"), time, dt, pi. Math: abs, min, max, clamp, lerp, floor, ceil, round, sqrt, pow, sin, cos, tan, atan2, distance, random. Angles in degrees: angle, anglediff, anglelerp, anglerotate. Curves: unlerp, qarp, cosp, cubic. Bits and rounding: getbit, setbit, togglebit, roundtodp, ln, log10, distance3d, choose, chooseindex. Text: str, number, concat, upper, lower, trim, len, left, right, mid, replace, contains, find, findci, findcase, tokencount, tokenat, zeropad, stringsub, urlencode, urldecode, float, int, regexmatchcount, regexmatchat, regexsearch, regexreplace, newline. Operators: + - * / % ^ & == != < <= > >= && || ! and condition ? yes : no. Trigonometry uses radians; text indexes start at zero.';
+/** Does `text` match a regular expression? Shared with the "text matches a regular expression"
+ *  condition, so a rule and an expression compile their patterns the same way. */
+export function matchesRegex(text, pattern, flags = '') {
+  const regex = compileRegex(pattern, flags);
+  regex.lastIndex = 0;
+  return regex.test(String(text));
+}
+
 export const isExpression = value => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 1 && typeof value.expr === 'string';
 
 export function scalar(value) {
@@ -83,6 +91,32 @@ export function parseExpression(source) {
 }
 
 const numeric = value => { if (typeof value !== 'number') throw new Error('Expression requires a number'); return value; };
+const toDegrees = radians => radians * 180 / Math.PI;
+/** The shortest signed way round from 0 to `value`, in [-180, 180]. */
+const wrapDegrees = value => { const wrapped = ((value % 360) + 540) % 360 - 180; return wrapped === -180 ? 180 : wrapped; };
+const bitIndex = n => { const index = Math.trunc(Number(n)); return index >= 0 && index < 32 ? index : -1; };
+/** Compiled regular expressions, keyed by source and flags: a rule that tests text every frame
+ *  must not recompile its pattern every frame. */
+const regexCache = new Map();
+const withoutGlobal = flags => String(flags ?? '').replace(/[gy]/g, '');
+const withGlobal = flags => {
+  const stripped = withoutGlobal(flags);
+  return stripped.includes('g') ? stripped : `${stripped}g`;
+};
+const globalRegex = (source, flags) => compileRegex(source, withGlobal(flags));
+
+function compileRegex(source, flags) {
+  const pattern = String(source), options = String(flags ?? '');
+  const key = `${options}/${pattern}`;
+  let compiled = regexCache.get(key);
+  if (!compiled) {
+    if (regexCache.size > 64) regexCache.clear();
+    try { compiled = new RegExp(pattern, options); }
+    catch (error) { throw new Error(`Invalid regular expression: ${error.message}`); }
+    regexCache.set(key, compiled);
+  }
+  return compiled;
+}
 const text = value => { if (typeof value !== 'string') throw new Error('Expression requires text'); return value; };
 const boolean = value => { if (typeof value !== 'boolean') throw new Error('Expression requires a boolean'); return value; };
 const functions = {
@@ -95,7 +129,40 @@ const functions = {
   distance: [4, 4, (x1, y1, x2, y2) => Math.hypot(x2 - x1, y2 - y1)],
   clamp: [3, 3, (v, lo, hi) => { if (lo > hi) throw new Error('clamp minimum exceeds maximum'); return Math.min(hi, Math.max(lo, v)); }],
   lerp: [3, 3, (a, b, t) => a + (b - a) * t],
+  // Angles are degrees here, 0 facing right and clockwise positive: the angle a map already uses.
+  // Trigonometry stays in radians, as it always was; these four convert on their own.
+  angle: [4, 4, (x1, y1, x2, y2) => toDegrees(Math.atan2(y2 - y1, x2 - x1))],
+  anglediff: [2, 2, (a, b) => wrapDegrees(b - a)],
+  anglelerp: [3, 3, (a, b, x) => a + wrapDegrees(b - a) * x],
+  anglerotate: [3, 3, (start, end, step) => {
+    const difference = wrapDegrees(end - start), rate = Math.abs(step);
+    return Math.abs(difference) <= rate ? end : start + Math.sign(difference) * rate;
+  }],
+  // The interpolation curves Construct ships, so a ported expression means the same thing.
+  unlerp: [3, 3, (a, b, y) => { if (a === b) throw new Error('unlerp needs two different bounds'); return (y - a) / (b - a); }],
+  qarp: [4, 4, (a, b, c, x) => {
+    const first = a + (b - a) * x, second = b + (c - b) * x;
+    return first + (second - first) * x;
+  }],
+  cosp: [3, 3, (a, b, x) => (a + b + (a - b) * Math.cos(Math.PI * Math.min(1, Math.max(0, x)))) / 2],
+  cubic: [5, 5, (a, b, c, d, x) => {
+    const lerp = (p, q, t) => p + (q - p) * t;
+    return lerp(lerp(lerp(a, b, x), lerp(b, c, x), x), lerp(lerp(b, c, x), lerp(c, d, x), x), x);
+  }],
+  distance3d: [6, 6, (x1, y1, z1, x2, y2, z2) => Math.hypot(x2 - x1, y2 - y1, z2 - z1)],
+  ln: [1, 1, Math.log], log10: [1, 1, Math.log10],
+  roundtodp: [2, 2, (value, digits) => {
+    const places = Math.trunc(Math.min(15, Math.max(0, digits))), scale = 10 ** places;
+    return Math.round(value * scale) / scale;
+  }],
+  // 32-bit bit fields, the width a compiled Doom script's bit operations use.
+  getbit: [2, 2, (value, n) => bitIndex(n) < 0 ? 0 : ((value | 0) >>> bitIndex(n)) & 1],
+  setbit: [3, 3, (value, n, b) => bitIndex(n) < 0 ? value | 0
+    : b ? (value | 0) | (1 << bitIndex(n)) : (value | 0) & ~(1 << bitIndex(n))],
+  togglebit: [2, 2, (value, n) => bitIndex(n) < 0 ? value | 0 : (value | 0) ^ (1 << bitIndex(n))],
 };
+/** Functions whose arguments are a list, or whose result may be text: dispatched, not tabled. */
+const variadic = { choose: [1, 32], chooseindex: [2, 32] };
 const textFunctions = {
   upper: [1, 1, s => text(s).toUpperCase()], lower: [1, 1, s => text(s).toLowerCase()], trim: [1, 1, s => text(s).trim()],
   str: [1, 1, value => String(value)],
@@ -122,6 +189,60 @@ const textFunctions = {
   }],
   contains: [2, 2, (s, needle) => text(s).includes(text(needle))],
   find: [2, 2, (s, needle) => text(s).indexOf(text(needle))],
+  // `find` above is indexOf, so it is case-sensitive. Construct's `find` is the insensitive one:
+  // that behaviour lives under `findci`, and `findcase` names the sensitive one outright, so an
+  // existing project's `find` keeps answering what it answered.
+  findcase: [2, 2, (s, needle) => text(s).indexOf(text(needle))],
+  findci: [2, 2, (s, needle) => text(s).toLowerCase().indexOf(text(needle).toLowerCase())],
+  tokencount: [2, 2, (s, separator) => text(s) === '' ? 0 : text(s).split(text(separator)).length],
+  tokenat: [3, 3, (s, index, separator) => {
+    const parts = text(s).split(text(separator));
+    return parts[Math.max(0, Math.trunc(numeric(index)))] ?? '';
+  }],
+  zeropad: [2, 2, (value, digits) => {
+    const width = Math.max(0, Math.min(64, Math.trunc(numeric(digits))));
+    const numericValue = Number(value);
+    if (!Number.isFinite(numericValue)) throw new Error('zeropad needs a number');
+    const body = Math.abs(numericValue).toString().padStart(width, '0');
+    return numericValue < 0 ? `-${body}` : body;
+  }],
+  // Construct's StringSub: {0}, {1} … are replaced by the parameters that follow the template.
+  stringsub: [1, 32, (template, ...values) =>
+    text(template).replace(/\{(\d+)\}/g, (match, index) => String(values[Number(index)] ?? match))],
+  urlencode: [1, 1, s => encodeURIComponent(text(s))],
+  urldecode: [1, 1, s => {
+    try { return decodeURIComponent(text(s)); }
+    catch { throw new Error('urldecode needs percent-encoded text'); }
+  }],
+  float: [1, 1, value => {
+    if (typeof value === 'number') return value;
+    const parsed = Number.parseFloat(text(value));
+    if (!Number.isFinite(parsed)) throw new Error('float needs numeric text');
+    return parsed;
+  }],
+  int: [1, 1, value => {
+    const parsed = typeof value === 'number' ? Math.trunc(value) : Number.parseInt(text(value), 10);
+    if (!Number.isFinite(parsed)) throw new Error('int needs numeric text');
+    return parsed;
+  }],
+  // Regular expressions. The flags are passed through, except that "find every match" functions
+  // add `g` themselves so a rule does not depend on remembering it.
+  regexmatchcount: [3, 3, (s, pattern, flags) => [...text(s).matchAll(globalRegex(pattern, flags))].length],
+  regexmatchat: [4, 4, (s, pattern, flags, index) => {
+    const matches = [...text(s).matchAll(globalRegex(pattern, flags))][Math.max(0, Math.trunc(numeric(index)))];
+    return matches ? (matches[0] ?? '') : '';
+  }],
+  regexsearch: [3, 3, (s, pattern, flags) => {
+    const regex = compileRegex(pattern, withoutGlobal(flags));
+    regex.lastIndex = 0;
+    const found = regex.exec(text(s));
+    return found ? found.index : -1;
+  }],
+  regexreplace: [4, 4, (s, pattern, flags, replacement) => {
+    const regex = compileRegex(pattern, withGlobal(flags));
+    regex.lastIndex = 0;
+    return text(s).replace(regex, text(replacement));
+  }],
 };
 // `acsvar("map", 2)` reads a compiled script's variable: the level's own store, not a copy.
 const references = { global: 1, local: 1, object: 2, property: 2, player: 1, setting: 1, count: 1, acsvar: 2, acsflat: 2, acsarray: 3,
@@ -251,12 +372,18 @@ export function expressionContext(project, event, state, dt = 0, { selection } =
 function checkCall(node) {
   if (forbidden.has(node.name) || !Object.hasOwn(functions, node.name) && !Object.hasOwn(textFunctions, node.name) &&
     !Object.hasOwn(references, node.name) && !Object.hasOwn(hostedReads, node.name) &&
-    node.name !== 'random') throw new Error(`Unknown expression function: ${node.name}`);
+    !Object.hasOwn(variadic, node.name) && node.name !== 'random') throw new Error(`Unknown expression function: ${node.name}`);
   const definition = functions[node.name] || textFunctions[node.name];
   const count = references[node.name] || hostedReads[node.name];
-  const min = count || (node.name === 'random' ? 2 : definition?.[0]);
-  const max = count || (node.name === 'random' ? 2 : definition?.[1]);
+  // `random(x)` and `random(a,b)` take one or two; `choose` and `chooseindex` take as many as the
+  // author likes, because their point is a list.
+  const min = count || (node.name === 'random' ? 1 : variadic[node.name]?.[0] ?? definition?.[0]);
+  const max = count || (node.name === 'random' ? 2 : variadic[node.name]?.[1] ?? definition?.[1]);
   if (min === undefined || node.args.length < min || node.args.length > max) throw new Error(`Unknown function or invalid argument count: ${node.name}`);
+  // A regular expression written as a literal is checked when the rule is validated, so a typo is
+  // reported in the editor instead of throwing on the first frame the rule runs.
+  if (node.name.startsWith('regex') && node.args[1]?.op === 'literal' && typeof node.args[1].value === 'string')
+    compileRegex(node.args[1].value, node.args[2]?.op === 'literal' ? node.args[2].value : '');
   // `acsactorproperty(tid, index)` takes two numbers: the property is an index, not a name, so it
   // is not one of the reads whose last argument is a literal.
   if (hostedReads[node.name] && node.name !== 'acsactorproperty') {
@@ -332,7 +459,8 @@ export function validateExpression(value, context) {
   function visit(node) {
     if (node.op === 'literal') return;
     if (node.op === 'symbol') {
-      if (!['time', 'dt', 'pi', 'e', 'true', 'false'].includes(node.name)) throw new Error(`Unknown expression symbol: ${node.name}`);
+      if (!['time', 'dt', 'pi', 'e', 'true', 'false', 'newline'].includes(node.name))
+        throw new Error(`Unknown expression symbol: ${node.name}`);
     } else if (node.op === 'call') {
       checkCall(node); node.args.forEach(visit);
       if (references[node.name]) context.reference(node.name, node.args.map(arg => arg.value));
@@ -347,15 +475,33 @@ export function evaluateExpression(value, context) {
     let result;
     if (node.op === 'literal') result = node.value;
     else if (node.op === 'symbol') {
-      if (!Object.hasOwn({ time: 0, dt: 0, pi: 0, e: 0, true: 0, false: 0 }, node.name)) throw new Error(`Unknown expression symbol: ${node.name}`);
-      result = { time: context.time, dt: context.dt, pi: Math.PI, e: Math.E, true: true, false: false }[node.name];
+      if (!Object.hasOwn({ time: 0, dt: 0, pi: 0, e: 0, true: 0, false: 0, newline: 0 }, node.name))
+        throw new Error(`Unknown expression symbol: ${node.name}`);
+      result = { time: context.time, dt: context.dt, pi: Math.PI, e: Math.E, true: true, false: false,
+        newline: '\n' }[node.name];
     } else if (node.op === 'call') {
       checkCall(node);
       const args = node.args.map(evaluate);
       if (references[node.name] || hostedReads[node.name]) result = context.reference(node.name, args);
       else if (node.name === 'random') {
-        const [min, max] = args.map(numeric); if (min > max) throw new Error('random minimum exceeds maximum');
-        result = min + context.random() * (max - min);
+        if (args.length === 1) {
+          const limit = numeric(args[0]);
+          if (limit < 0) throw new Error('random(x) needs a positive limit');
+          result = context.random() * limit;
+        } else {
+          const [min, max] = args.map(numeric); if (min > max) throw new Error('random minimum exceeds maximum');
+          result = min + context.random() * (max - min);
+        }
+      } else if (node.name === 'choose') {
+        // A list of parameters, picked at random: numbers and text may be mixed, so the arguments
+        // are not coerced to numbers the way a maths function's are.
+        if (!args.length) throw new Error('choose needs at least one parameter');
+        result = args[Math.min(args.length - 1, Math.floor(context.random() * args.length))];
+      } else if (node.name === 'chooseindex') {
+        const [index, ...values] = args;
+        if (!values.length) throw new Error('chooseindex needs a value to choose');
+        scalar(values[Math.min(values.length - 1, Math.max(0, Math.trunc(numeric(index))))]);
+        result = values[Math.min(values.length - 1, Math.max(0, Math.trunc(numeric(index))))];
       } else {
         const definition = functions[node.name] || textFunctions[node.name];
         result = definition[2](...(functions[node.name] ? args.map(numeric) : args));

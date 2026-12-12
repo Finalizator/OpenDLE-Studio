@@ -66,7 +66,7 @@ const padButton = () => choice('button', 'cross', Object.keys(PAD_BUTTONS));
  */
 export const CORE_CONDITIONS = ['onStart', 'always', 'keyPressed', 'nearEntity', 'collisionStarted', 'collisionEnded',
   'isTouching', 'playerGrounded', 'animationFinished'];
-export const CORE_ACTIONS = ['showMessage', 'setVariable', 'addVariable', 'teleport', 'removeEntity', 'setEntityPosition',
+export const CORE_ACTIONS = ['showMessage', 'setVariable', 'addVariable', 'subtractVariable', 'teleport', 'removeEntity', 'setEntityPosition',
   'rotateEntity', 'applyImpulse', 'applyForce', 'setVelocity', 'playAnimation', 'stopAnimation'];
 
 export const ENGINE_CONDITIONS = [
@@ -87,6 +87,27 @@ export const ENGINE_CONDITIONS = [
     { name: 'left', kind: 'value', value: 0 }, comparison(), { name: 'right', kind: 'value', value: 0 }] },
   { type: 'objectVariableCompare', label: 'Object: compare local variable', target: true, fields: [
     { name: 'variable', kind: 'text', value: 'value' }, comparison(), { name: 'value', kind: 'value', value: 0 }] },
+  // The general-purpose predicates Construct's System object has, which a rule can use anywhere a
+  // condition goes: a value's truth, a range, an angle window, a type and a regular expression.
+  { type: 'evaluateExpression', label: 'System: evaluate expression (non-zero and non-empty)', fields: [
+    { name: 'value', kind: 'value', value: 0 }] },
+  { type: 'betweenValues', label: 'System: value is between two values (inclusive)', fields: [
+    { name: 'value', kind: 'value', value: 0 }, { name: 'lower', kind: 'value', value: 0 },
+    { name: 'upper', kind: 'value', value: 100 }] },
+  { type: 'betweenAngles', label: 'System: angle is between two angles (clockwise)', fields: [
+    { name: 'value', kind: 'value', value: 0 }, numeric('from', 0, -3600, 3600), numeric('to', 90, -3600, 3600)] },
+  { type: 'clockwiseFrom', label: 'System: angle is clockwise from another angle', fields: [
+    { name: 'value', kind: 'value', value: 0 }, { name: 'reference', kind: 'value', value: 0 }] },
+  { type: 'withinAngle', label: 'System: angle is within N degrees of another', fields: [
+    { name: 'value', kind: 'value', value: 0 }, { name: 'target', kind: 'value', value: 0 },
+    numeric('tolerance', 5, 0, 3600)] },
+  { type: 'valueIsType', label: 'System: value is a number or text', fields: [
+    { name: 'value', kind: 'value', value: 0 }, choice('valueType', 'number', ['number', 'text'])] },
+  { type: 'testRegex', label: 'System: text matches a regular expression', fields: [
+    { name: 'value', kind: 'value', value: '' }, { name: 'pattern', kind: 'text', value: '[0-9]+' },
+    { name: 'flags', kind: 'text', value: '', allowEmpty: true }] },
+  { type: 'timeCompare', label: 'System: compare level time in seconds', fields: [
+    comparison(), { name: 'seconds', kind: 'value', value: 0 }] },
   { type: 'playerReachesEntity', label: 'Player: overlaps pickup reach', target: true,
     fields: [numeric('distance', 36, 0, 65536), numeric('height', 112, 0, 65536), numeric('below', 32, 0, 65536),
       choice('reachOverSteps', 'yes', ['yes', 'no'])] },

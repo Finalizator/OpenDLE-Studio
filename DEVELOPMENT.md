@@ -6438,6 +6438,42 @@ A turn uses the same `applyTool` operations as MCP, including a shared system pr
 deadline, a ten-round tool limit, and a tool failure returned to the model instead
 of ending the turn.
 
+### Expressions and predicates
+
+The expression language follows Construct's manual, because the event sheet does: `shared/expressions.js`
+carries its maths (`angle`, `anglediff`, `anglelerp`, `anglerotate`, `unlerp`, `qarp`, `cosp`,
+`cubic`, `distance3d`, `ln`, `log10`, `roundtodp`, `getbit`/`setbit`/`togglebit`), its values
+(`choose`, `chooseindex`, `float`, `int`) and its text (`findci`, `findcase`, `tokencount`,
+`tokenat`, `zeropad`, `stringsub`, `urlencode`, `urldecode`, and the `regex*` family). Two
+deliberate differences are documented in the source: trigonometry stays in radians, and the
+original `find` stays case-sensitive (`findci` is the insensitive one), because changing either
+would silently change what existing projects compute. A regular expression written as a literal
+is validated when the rule is edited, not on the frame it first runs.
+
+The System object's general predicates are conditions like any other: `evaluateExpression`,
+`betweenValues`, `betweenAngles`, `clockwiseFrom`, `withinAngle`, `valueIsType`, `testRegex` and
+`timeCompare`, plus the `subtractVariable` action that completes set/add/subtract.
+
+The event sheet marks what a row does while the game runs, the way the manual's sheet does: a red
+`⟲` on an inverted condition, a green `▶` on a trigger (a condition that fires on the frame it
+becomes true rather than holding), a green `↻` on a row that repeats (per instance, or on a
+timer), and the `- or -` divider between the conditions of an OR block.
+
+Not implemented from the manual, and why: **loops** (`Repeat`, `For`, `While`, ordered
+`For each`) and the **Else** event need the runner to repeat an event together with its
+sub-events, which is a change to how `visit` descends a sheet rather than a new predicate;
+**functions** and **event sheet includes** are project-structure features; `Wait` needs an
+action scheduler; and the layer, HTML-element, memory-management and save-slot chapters describe
+a 2D layout engine this one does not have.
+
+From the manual's event-sheet chapter, the interaction still to build: single-key editing
+(`C` add condition, `A` add action, `S` sub-event, `E`/`Shift+E` event below/above, `G` group,
+`Q` comment, `D` disable, `I` invert, `Y` toggle OR, `X` Else, `V` variable, `Delete`), arrow-key
+row selection with `Ctrl+Left`/`Ctrl+Right` indent, `F2` bookmarks, `Ctrl+F` find, `Ctrl`+wheel
+text size, per group and per comment colours, and `Ctrl`+drag duplication. The three-step add
+dialog (`public/event-sheet.js`) already matches the manual: pick the object, pick the command,
+then fill the parameters beside the expressions dictionary.
+
 ### What a turn costs, and how it is kept small
 
 Every round of a turn resends the system prompt, the tool list and the conversation so far, so

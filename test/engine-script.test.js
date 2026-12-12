@@ -307,3 +307,61 @@ test('MCP/DeepSeek can install, edit and organize the same executable Engine she
   const added = applyTool(project, 'event_sheet_add', { name: 'My world rules' }).project;
   assert.equal(added.eventSheets.at(-1).section, 'game');
 });
+
+// ---- The general System predicates ---------------------------------------------------------------
+// Construct's System object answers these anywhere a condition goes: a value's truth, a range, an
+// angle window, a value's type and a regular expression. They read values the rule computed, so
+// every one of them is a resolved expression field rather than a special case elsewhere.
+
+test('the System predicates answer like the manual says', () => {
+  const project = fixture();
+  project.events = [];
+  project.variables.score = 10;
+  project.variables.label = 'imp 42';
+  const hits = [];
+  const probe = (id, condition) => {
+    hits.length = 0;
+    project.events = [];
+    rule(project, condition, [{ type: 'addVariable', variable: 'hits', value: 1 }]);
+    project.variables.hits = 0;
+    const state = createRuntime(project);
+    stepRuntime(project, state, 1 / 60, new Set());
+    return state.variables.hits === 1;
+  };
+  const value = source => ({ expr: source });
+
+  assert.equal(probe('evaluate', { type: 'evaluateExpression', value: value('global("score") - 10') }), false);
+  assert.equal(probe('evaluate2', { type: 'evaluateExpression', value: value('len(global("label"))') }), true, 'a non-empty string is true');
+  assert.equal(probe('evaluate3', { type: 'evaluateExpression', value: value('""') }), false, 'so is an empty one false');
+  assert.equal(probe('between', { type: 'betweenValues', value: value('global("score")'), lower: 10, upper: 20 }), true, 'both ends are inclusive');
+  assert.equal(probe('between2', { type: 'betweenValues', value: value('global("score")'), lower: 11, upper: 20 }), false);
+  assert.equal(probe('angles', { type: 'betweenAngles', value: value('45'), from: 0, to: 90 }), true);
+  assert.equal(probe('angles2', { type: 'betweenAngles', value: value('90'), from: 0, to: 90 }), false,
+    'the second angle is exclusive, so neighbouring windows cannot both match');
+  assert.equal(probe('angles3', { type: 'betweenAngles', value: value('350'), from: 300, to: 20 }), true, 'a window across north works');
+  assert.equal(probe('clockwise', { type: 'clockwiseFrom', value: value('45'), reference: value('0') }), true);
+  assert.equal(probe('clockwise2', { type: 'clockwiseFrom', value: value('0'), reference: value('45') }), false);
+  assert.equal(probe('within', { type: 'withinAngle', value: value('92'), target: value('90'), tolerance: 5 }), true);
+  assert.equal(probe('within2', { type: 'withinAngle', value: value('96'), target: value('90'), tolerance: 5 }), false);
+  assert.equal(probe('type', { type: 'valueIsType', value: value('global("label")'), valueType: 'text' }), true);
+  assert.equal(probe('type2', { type: 'valueIsType', value: value('global("score")'), valueType: 'number' }), true);
+  assert.equal(probe('regex', { type: 'testRegex', value: value('global("label")'), pattern: '[0-9]+', flags: '', allowEmptyFlags: true }), true);
+  assert.equal(probe('regex2', { type: 'testRegex', value: value('global("label")'), pattern: '^zombie', flags: '' }), false);
+  assert.equal(probe('time', { type: 'timeCompare', operator: '>=', seconds: 0 }), true);
+  assert.equal(probe('time2', { type: 'timeCompare', operator: '>', seconds: 60 }), false);
+});
+
+test('subtracting from a variable is the arithmetic action the manual lists', () => {
+  const project = fixture();
+  project.events = [];
+  project.variables.score = 10;
+  rule(project, { type: 'always' }, [{ type: 'subtractVariable', variable: 'score', value: 3 }]);
+  validateProject(project);
+  const state = createRuntime(project);
+  stepRuntime(project, state, 1 / 60, new Set());
+  assert.equal(state.variables.score, 7);
+  // Text cannot be subtracted, and the rule is refused before it can throw mid-level.
+  project.variables.label = 'text';
+  project.events[0].actions = [{ type: 'subtractVariable', variable: 'label', value: 1 }];
+  assert.throws(() => validateProject(project), /numeric variables|preserve its type/i);
+});

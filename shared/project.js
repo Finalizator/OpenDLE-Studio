@@ -2172,7 +2172,7 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
       assert(ACTIONS.includes(action.type) || addonDeclared.has(action.type), 'Unknown action');
       validateCommand(action);
       if (action.type === 'showMessage') isExpression(action.message) ? expression(action.message) : text(action.message, 'Message', 500);
-      if (['setVariable', 'addVariable'].includes(action.type)) {
+      if (['setVariable', 'addVariable', 'subtractVariable'].includes(action.type)) {
         assert(variableExists(action.variable),
           gameWide ? `Event "${event.name || event.id}" runs on every level, so the variable "${action.variable}" has to exist on all of them`
             : 'Action references an unknown variable');
@@ -2181,7 +2181,8 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
           scalar(action.value);
           assert(typeof action.value === typeof project.variables[action.variable], 'Variable assignment must preserve its type');
         }
-        if (action.type === 'addVariable') assert(typeof project.variables[action.variable] === 'number', 'Only numeric variables can be added');
+        if (['addVariable', 'subtractVariable'].includes(action.type))
+          assert(typeof project.variables[action.variable] === 'number', 'Only numeric variables can be added or subtracted');
       }
       if (engineCommand(action.type, project)?.array) {
         const array = project.arrays?.[action.array];

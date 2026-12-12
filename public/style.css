@@ -291,6 +291,15 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 10px/1.6 "Segoe UI",
 .command-object::before { content: ""; display: inline-block; width: 7px; height: 7px; background: #38b2d0; margin-right: 5px; }
 .command-description { padding: 5px 8px; overflow-wrap: anywhere; }
 .script-command.inverted .command-description { color: #f0aba4; }
+/* The marks the manual puts beside a row: inverted, a trigger, and a row that repeats. */
+.command-mark { align-self: center; font-size: 10px; line-height: 1; }
+.command-mark-inverted { color: #e0736a; }
+.command-mark-trigger { color: #8fd18f; }
+.command-mark-loop { color: #8fd18f; }
+.script-command:has(.command-mark) { grid-template-columns: 14px 95px minmax(0, 1fr); }
+.script-command:has(.drag-grip):has(.command-mark) { grid-template-columns: 14px 14px 95px minmax(0, 1fr); }
+/* An OR block: every condition after the first is preceded by the divider Construct draws. */
+.script-command[data-or="true"]::before { content: "- or -"; display: block; grid-column: 1 / -1; color: #9fb4bd; font-size: 10px; letter-spacing: .5px; padding: 1px 0 1px 22px; background: #3d3d3d; }
 /* Engine scriptlets: generator cards, in the same spirit as the tweaks panel. */
 .scriptlet-list { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); margin-top: 10px; }
 .scriptlet-card { background: #3a3a3a; border: 1px solid #505050; border-left: 2px solid #7f8fa6; border-radius: 3px; padding: 10px 12px; }

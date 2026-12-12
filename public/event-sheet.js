@@ -34,14 +34,32 @@ export function describeCommand(command, labels, objectName, waypointName = null
     text: `${command.inverted ? 'NOT ' : ''}${titles[command.type] || labelOf(label)}${parts.length ? '  ' + parts.join(' · ') : ''}` };
 }
 
-export function commandRow(command, labels, objectName, open, { inverted = false, or = false, waypointName = null } = {}) {
+/**
+ * One condition or action as the sheet shows it, with the marks the manual puts beside a row: a
+ * red invert glyph on a "not", a green arrow on a trigger (which fires on the frame it becomes
+ * true rather than holding), and a green ring on a row that repeats — a per-instance rule or one
+ * on a timer. An OR block marks the rows after the first with "- or -", which is exactly the
+ * divider Construct draws between them.
+ */
+export function commandRow(command, labels, objectName, open,
+  { inverted = false, or = false, waypointName = null, trigger = false, loop = '' } = {}) {
   const description = describeCommand(command, labels, objectName, waypointName);
   const row = document.createElement('button');
   row.type = 'button'; row.className = 'script-command';
   if (inverted) row.classList.add('inverted');
+  if (or) row.dataset.or = 'true';
   row.title = 'Double-click or press Enter to edit';
+  const mark = (glyph, className, title) => {
+    const span = document.createElement('span');
+    span.className = `command-mark ${className}`; span.textContent = glyph; span.title = title;
+    span.setAttribute('aria-label', title);
+    return span;
+  };
+  if (inverted) row.append(mark('⟲', 'command-mark-inverted', 'Inverted: this condition must be false'));
+  else if (trigger) row.append(mark('▶', 'command-mark-trigger', 'Trigger: runs on the frame this becomes true'));
+  if (loop) row.append(mark('↻', 'command-mark-loop', loop));
   const object = document.createElement('span'); object.className = 'command-object'; object.textContent = description.object;
-  const text = document.createElement('span'); text.className = 'command-description'; text.textContent = `${or ? 'OR  ' : ''}${description.text}`;
+  const text = document.createElement('span'); text.className = 'command-description'; text.textContent = description.text;
   row.append(object, text);
   row.addEventListener('click', () => {
     document.querySelectorAll('.script-command.selected').forEach(item => item.classList.remove('selected'));

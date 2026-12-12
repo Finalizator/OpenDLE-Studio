@@ -42,6 +42,7 @@ import { requestMouseLock } from './pointer-lock.js';
 import { fullscreenWithEscapeLock } from '/shared/escape-lock.js';
 import { formDrag } from '/shared/gizmo-math.js';
 import { commandRow, openCommandDialog, openNodeEventSheet } from './event-sheet.js';
+import { TRIGGER_CONDITIONS } from '/shared/events.js';
 import { WATER_SHADER_NAME, effectStarter, shadertoyFromDownload as readShadertoyJson, shadertoyStarter, waterDefaults, waterShaderId } from '/shared/shaders.js';
 import { libraryShader, libraryShadersOfKind, setShaderLibrary, shaderFromLibrary } from '/shared/shader-library.js';
 import { projectIds } from '/shared/project-ids.js';
@@ -4536,11 +4537,16 @@ function renderEvents() {
     const conditions = make('div', undefined, 'event-conditions');
     conditions.dataset.dragList = `${event.id}:condition`;
     eventConditions(event).forEach((condition, conditionIndex) => {
+      // The marks beside a row say what the row does while the game runs: a trigger fires on the
+      // frame it becomes true, and a row that repeats is either per instance or on a timer.
+      const repeating = event.forEachType ? `Repeats for each ${event.forEachType}`
+        : condition.type === 'everySeconds' ? 'Repeats on a timer' : '';
       const row = commandRow(condition, conditionLabelsFor(), objectName, () => editCommand('condition', condition, value => modify(item => {
         if (conditionIndex === 0) item.condition = value; else item.conditions[conditionIndex - 1] = value;
       }), eventConditions(event).length > 1 ? () => modify(item => {
         if (conditionIndex === 0) item.condition = item.conditions.shift(); else item.conditions.splice(conditionIndex - 1, 1);
-      }) : undefined), { inverted: condition.inverted, or: event.conditionMode === 'or' && conditionIndex > 0 });
+      }) : undefined), { inverted: condition.inverted, or: event.conditionMode === 'or' && conditionIndex > 0,
+        trigger: TRIGGER_CONDITIONS.has(condition.type), loop: repeating });
       row.prepend(grip());
       row.dataset.dragRow = 'condition'; row.dataset.dragId = event.id;
       row.dataset.dragKind = 'condition'; row.dataset.dragIndex = String(conditionIndex);

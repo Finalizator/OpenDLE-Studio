@@ -5,7 +5,7 @@ import { entitySector, sectorAt, sectorGeometry } from './sectors.js';
 import { pairKey } from './physics.js';
 import { compareValues, engineCommand } from './engine-script.js';
 import { acsVariableStore, readAcsArray, writeAcsArray } from './acs-state.js';
-import { isExpression, evaluateExpression, expressionContext, scalar } from './expressions.js';
+import { isExpression, evaluateExpression, expressionContext, scalar, matchesRegex } from './expressions.js';
 import { createHUDState, advanceHUD, playHUDAnimation, clearFinishedHUD, validateHUDProperty, hudScreenShown, MAIN_HUD_SCREEN } from './hud.js';
 import { createArrayState } from './arrays.js';
 import { postFxParamDefault } from './post-fx.js';
@@ -132,6 +132,9 @@ const EQUALITY_OPERATORS = new Set(['=', '!=']);
 const RESOLVED_PICK_CONDITIONS = new Set(['pickByProperty', 'pickByVariable']);
 const AREA_CONDITIONS = new Set(['playerInArea', 'playerEnteredArea', 'playerInZone', 'playerEnteredZone']);
 const COLLISION_CONDITIONS = new Set(['collisionStarted', 'collisionEnded', 'isTouching']);
+/** Degrees wrapped into (-180, 180]: the shortest signed way round, used by the angle conditions. */
+const wrapAngle = degrees => { const wrapped = ((degrees % 360) + 540) % 360 - 180; return wrapped === -180 ? 180 : wrapped; };
+
 const EDGE_CONDITIONS = new Set(['everySeconds', 'playerEnteredArea', 'playerEnteredZone', 'entityDamaged', 'hudStatChanged']);
 const DOUBLE_AMMO_DIFFICULTIES = new Set([1, 5]);
 
@@ -973,7 +976,7 @@ function resolveExpression(command, key, value, context, project, event) {
         ['pellets', 'diceSides', 'doomType'].includes(key) && !Number.isInteger(result)) throw new Error(`Invalid numeric result for ${key}`);
     } else if (field?.kind === 'string' || key === 'message') {
       if (typeof result !== 'string' || result.length > (key === 'message' ? 500 : 2000)) throw new Error(`Invalid text result for ${key}`);
-    } else if (!field && !['setVariable', 'addVariable'].includes(command.type)) {
+    } else if (!field && !['setVariable', 'addVariable', 'subtractVariable'].includes(command.type)) {
       const physics = ['applyImpulse', 'applyForce', 'setVelocity'].includes(command.type);
       const min = key === 'distance' ? 1 : key === 'speed' ? .01 : key === 'angle' ? -3600 : !physics && key === 'z' ? -32768 : physics ? -100000 : -65536;
       const max = key === 'distance' ? 4096 : key === 'speed' ? 10 : key === 'angle' ? 3600 : !physics && key === 'z' ? 32767 : physics ? 100000 : 65536;
@@ -1780,6 +1783,38 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
       if (condition.type === 'postFxParamCompare') return compare(postFxParamValue(state, condition.kind, condition.param),
         condition.operator, condition.value);
       if (condition.type === 'expressionCompare') return compare(condition.left, condition.operator, condition.right);
+      // The general predicates. Each one answers about values the rule already computed, so the
+      // rule needs no special casing elsewhere: an expression field arrives resolved.
+      if (condition.type === 'evaluateExpression') {
+        const value = condition.value;
+        if (typeof value === 'number') return value !== 0 && !Number.isNaN(value);
+        if (typeof value === 'string') return value.length > 0;
+        return Boolean(value);
+      }
+      if (condition.type === 'betweenValues') {
+        const [value, lower, upper] = [condition.value, condition.lower, condition.upper].map(Number);
+        if (![value, lower, upper].every(Number.isFinite)) throw new Error(`Event "${event.name || event.id}": between-values needs numbers`);
+        return value >= lower && value <= upper;
+      }
+      if (condition.type === 'betweenAngles') {
+        // Clockwise from `from` up to, but not including, `to`: adjacent windows then never both
+        // answer true for the angle on their shared edge.
+        const value = wrapAngle(Number(condition.value) - condition.from);
+        const span = wrapAngle(condition.to - condition.from);
+        return span > 0 ? value >= 0 && value < span : false;
+      }
+      if (condition.type === 'clockwiseFrom') {
+        const difference = wrapAngle(Number(condition.value) - Number(condition.reference));
+        return difference >= 0 && difference <= 180;
+      }
+      if (condition.type === 'withinAngle')
+        return Math.abs(wrapAngle(Number(condition.value) - Number(condition.target))) <= Math.abs(Number(condition.tolerance) || 0);
+      if (condition.type === 'valueIsType') {
+        const wanted = condition.valueType === 'text' ? 'string' : 'number';
+        return typeof condition.value === wanted;
+      }
+      if (condition.type === 'testRegex') return matchesRegex(condition.value, condition.pattern, condition.flags);
+      if (condition.type === 'timeCompare') return compareValues(state.time, condition.operator || '>', Number(condition.seconds) || 0);
       if (condition.type === 'objectVariableCompare') {
         const target = findTarget(condition.entityId);
         return target && compare(target.variables[condition.variable], condition.operator, condition.value);
@@ -3024,6 +3059,7 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
             case 'showMessage': state.message = action.message; state.messageTime = 6; break;
             case 'setVariable': assignVariable(state.variables, action.variable, action.value, false); break;
             case 'addVariable': assignVariable(state.variables, action.variable, action.value, true); break;
+            case 'subtractVariable': assignVariable(state.variables, action.variable, -action.value, true); break;
             case 'setArrayCell': {
               // A cell is written where the rule runs, so a computed row/column walks the grid.
               const array = state.arrays[action.array];

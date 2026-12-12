@@ -823,6 +823,14 @@ activate in the shot's original frame.
 | shader engine pass is on | `postFxPassEnabled` | — | kind |
 | compare a shader engine parameter | `postFxParamCompare` | — | kind, param, operator, value |
 | compare math / text expressions | `expressionCompare` | — | left, operator, right |
+| a value is true | `evaluateExpression` | — | value |
+| a value is between two values | `betweenValues` | — | value, lower, upper |
+| an angle is between two angles | `betweenAngles` | — | value, from, to |
+| an angle is clockwise from another | `clockwiseFrom` | — | value, reference |
+| an angle is within N degrees | `withinAngle` | — | value, target, tolerance |
+| a value is a number or text | `valueIsType` | — | value, valueType |
+| text matches a regular expression | `testRegex` | — | value, pattern, flags |
+| compare the level clock | `timeCompare` | — | operator, seconds |
 | compare local variable | `objectVariableCompare` | yes | variable, operator, value |
 | overlaps pickup reach | `playerReachesEntity` | yes | distance, height, below |
 | touching a surface | `playerTouchingSurface` | — | surface |
@@ -1074,6 +1082,7 @@ keep their existing global-variable output.
 | showMessage | `showMessage` | — | — |
 | setVariable | `setVariable` | — | — |
 | addVariable | `addVariable` | — | — |
+| subtractVariable | `subtractVariable` | — | — |
 | teleport | `teleport` | — | — |
 | removeEntity | `removeEntity` | yes | — |
 | setEntityPosition | `setEntityPosition` | yes | — |
