@@ -176,3 +176,18 @@ test('a dictionary command gets a populated picker, and the sheet forwards the l
   assert.equal(picker.label, 'Dictionary');
   assert.deepEqual(picker.options, [['story', 'story']]);
 });
+
+test('validation does not add fields to the document it checks', () => {
+  // A validator that writes to its input makes "are these the same document?" unanswerable, and
+  // the editor asks it: a draft identical to the saved project prompted a conflict.
+  const project = createProject();
+  project.events = [];
+  const before = Object.keys(project).sort();
+  validateProject(project);
+  assert.deepEqual(Object.keys(project).sort(), before, 'nothing was added');
+  // A project that does declare constants still has them pruned against its variables.
+  project.variables.score = 0;
+  project.constants = ['score', 'gone'];
+  validateProject(project);
+  assert.deepEqual(project.constants, ['score']);
+});

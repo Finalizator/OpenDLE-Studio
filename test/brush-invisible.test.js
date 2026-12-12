@@ -18,6 +18,9 @@ function project() {
   document.events = [];
   document.map.sectors = [];
   document.map.walls = [];
+  // A map with vertices and no walls is not a map, so the outline goes with them: the level is
+  // made of brushes and nothing else, which is what the test is about.
+  document.map.vertices = [];
   document.map.entities = [{ id: 'player', name: 'Player start', type: 'player', x: -180, y: 0, angle: 0 }];
   document.map.brushes = [];
   for (let index = 0; index < 3; index++) {

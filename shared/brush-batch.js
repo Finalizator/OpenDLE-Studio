@@ -131,7 +131,10 @@ export function batchBrushes(brushes, { includeHidden = false, referenceWaterFor
       const surface = brushSurfaceKey(brush, entry, { referenceWater });
       if (referenceWater) surface.frame = record.frame;
       surface.layerId = brush.layerId || 'default';
-      const key = `${surface.key}\u0000${surface.layerId}`;
+      // The default layer keeps the plain material key, so a level that never touched a layer
+      // produces exactly the batches it always did (and the key stays what callers saw); a brush on
+      // a named layer gets its own batch, because a layer moves as a group.
+      const key = surface.layerId === 'default' ? surface.key : `${surface.key}\u0000${surface.layerId}`;
       if (!surfaces.has(key)) surfaces.set(key, surface);
       let batch = batches.get(key);
       if (!batch) batches.set(key, batch = []);

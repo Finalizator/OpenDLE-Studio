@@ -40,5 +40,7 @@ test('every node material the renderer clones goes through the helper', () => {
   for (const direct of [/template\.clone\(\)/u, /effectTemplates\[kind\]\.clone\(\)/u, /original\.clone\(\)/u]) {
     assert.doesNotMatch(renderer, direct, 'a sprite, model or effect material was cloned without its alpha test');
   }
-  assert.equal(renderer.match(/cloneNodeMaterial\(/gu)?.length, 3, 'the three clone sites, and no more');
+  // Four sites now: the sprite template, a per-entity effect material, the effect pool and the
+  // copy a world layer takes when it fades or draws over the world.
+  assert.equal(renderer.match(/cloneNodeMaterial\(/gu)?.length, 4, 'the four clone sites, and no more');
 });

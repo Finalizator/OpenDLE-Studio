@@ -1749,7 +1749,12 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
   const constants = project.constants || [];
   array(constants, 'Constant variables', 100);
   for (const name of constants) assert(typeof name === 'string' && name.length <= 80, 'Constant variable names must be text');
-  project.constants = constants.filter(name => Object.hasOwn(project.variables || {}, name));
+  // Only a project that already declares constants is rewritten: adding an empty list to every
+  // document made a validator mutate its input, so a draft that was byte-identical to the saved
+  // project no longer compared equal and the editor asked the user to choose between two copies
+  // of the same thing. The prune itself is still wanted: a deleted variable leaves no constant.
+  if (project.constants !== undefined)
+    project.constants = constants.filter(name => Object.hasOwn(project.variables || {}, name));
   // World layers: a name, what the editor may do with them, and how they are drawn. A layer that
   // carries nonsense (a parallax of "far", an opacity of 3) would reach the renderer, so the
   // numbers are checked here like every other authored number.
