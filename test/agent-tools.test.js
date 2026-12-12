@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createProject } from '../shared/project.js';
+import { createProject, validateProject } from '../shared/project.js';
+import { installEngineScripts } from '../shared/engine-script.js';
 import { applyTool, toolDefinitions } from '../server/tools.js';
 
 /** A project with enough records to prove paging, built through the public tools. */
@@ -109,4 +110,38 @@ test('hud_query summarises the layout', () => {
   assert.ok(hud.elements.length > 0);
   const element = hud.elements[0];
   assert.ok(element.id && element.type && 'name' in element);
+});
+
+test('events_update_rule can change what events_add_rule can create', () => {
+  const project = installEngineScripts(createProject(), { includeHUD: false });
+  project.events = [];
+  project.variables.n = 0;
+  project.map.entities.push({ id: 'guard', name: 'Guard', type: 'enemy', x: 0, y: 0, angle: 0, health: 20, elevation: 0, variables: {} });
+  const sheet = project.eventSheets[0].id;
+  for (const [id, parentId] of [['a'], ['a1', 'a'], ['b']])
+    project.events.push({ id, name: id, sheetId: sheet, enabled: true, once: false,
+      condition: { type: 'always' }, actions: [], ...(parentId ? { parentId } : {}) });
+
+  // Re-parenting goes through the sheet's own helper, so the branch stays contiguous.
+  const reparented = applyTool(project, 'events_update_rule', { id: 'b', parentId: 'a' }).project;
+  validateProject(reparented);
+  assert.deepEqual(reparented.events.map(event => `${event.id}${event.parentId ? `<${event.parentId}` : ''}`),
+    ['a', 'a1<a', 'b<a'], 'the new child sits after the parent\'s whole branch');
+
+  const lifted = applyTool(project, 'events_update_rule', { id: 'a1', parentId: '' }).project;
+  validateProject(lifted);
+  assert.equal(lifted.events.find(event => event.id === 'a1').parentId, undefined, 'an empty parentId is top level');
+
+  // An object scope reaches the branch and not the siblings.
+  const owned = applyTool(project, 'events_update_rule', { id: 'a', ownerId: 'guard' }).project;
+  validateProject(owned);
+  assert.equal(owned.events.find(event => event.id === 'a1').ownerId, 'guard');
+  assert.equal(owned.events.find(event => event.id === 'b').ownerId, undefined);
+  const cleared = applyTool(owned, 'events_update_rule', { id: 'a', ownerId: '' }).project;
+  assert.equal(cleared.events.find(event => event.id === 'a').ownerId, undefined);
+
+  // A refused move leaves the document exactly as it was.
+  const before = JSON.stringify(project.events);
+  assert.throws(() => applyTool(project, 'events_update_rule', { id: 'a', parentId: 'a1' }), /inside itself/);
+  assert.equal(JSON.stringify(project.events), before);
 });

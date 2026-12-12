@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { addRoom, newId, validateProject, ENTITY_TYPES } from '../shared/project.js';
 import { ENGINE_ACTIONS, ENGINE_CONDITIONS, installEngineScripts } from '../shared/engine-script.js';
 import { installWallWalkDemo } from '../scriptlets/wall-walking.js';
-import { eventBranch } from '../shared/events.js';
+import { eventBranch, setEventObjectContext, setEventParent } from '../shared/events.js';
 import { installDefaultHUD, hudElement } from '../shared/hud.js';
 import { parseHUDCSS } from '../shared/hud-style.js';
 import { PLAYER_STATS, WEAPONS, KEYS, AMMO_TYPES } from '../shared/player-state.js';
@@ -215,11 +215,14 @@ export const toolDefinitions = [
       // A rule that belongs to a function: it runs only when a callFunction action calls it.
       functionId: z.string().max(80).optional(),
       actions: z.array(z.record(z.unknown())).max(32), once: z.boolean().default(false) } },
-  { name: 'events_update_rule', description: 'Edit existing visual rules, including Engine defaults. All references/commands are validated. Use project_replace to remove optional metadata such as an owner or sheet association.',
+  { name: 'events_update_rule', description: 'Edit an existing visual rule, including Engine defaults: any field events_add_rule accepts may be changed here, so a rule can be re-parented, re-scoped or turned into a function body without being deleted and re-added. A field you leave out keeps its value; to replace a rule\'s additional conditions outright, send conditions: []. parentId moves a rule (with its sub-events) under another, "" or null makes it top level; ownerId/forEachType change the object scope for the whole branch. All references and commands are validated.',
     shape: { id: z.string(), name: z.string().min(1).max(100).optional(), enabled: z.boolean().optional(), once: z.boolean().optional(),
-      sheetId: z.string().optional(), groupId: z.string().optional(), comment: z.string().max(2000).optional(), conditionMode: z.enum(['and', 'or']).optional(),
+      sheetId: z.string().optional(), groupId: z.string().optional(), comment: z.string().max(2000).optional(),
+      commentColor: z.string().max(40).optional(), conditionMode: z.enum(['and', 'or']).optional(),
       condition: z.record(z.unknown()).optional(), conditions: z.array(z.record(z.unknown())).max(15).optional(),
-      actions: z.array(z.record(z.unknown())).max(32).optional() } },
+      actions: z.array(z.record(z.unknown())).max(32).optional(),
+      forEachType: z.enum(INSTANCE_PICKABLE_TYPES).optional(), ownerId: z.string().optional(),
+      functionId: z.string().max(80).optional(), includes: z.string().max(80).optional(), parentId: z.string().optional() } },
   { name: 'project_replace', description: 'Replace the full project after validation. First read project_get to preserve existing content.',
     shape: { project: z.record(z.unknown()) } },
   { name: 'addons_list', description: 'List the addons installed in this project and the event actions and conditions each one adds. '
@@ -664,7 +667,21 @@ export function applyTool(project, name, args, context = {}) {
     case 'events_update_rule': {
       const event = next.events.find(event => event.id === input.id);
       if (!event) throw new Error('Event not found');
-      Object.assign(event, input);
+      // The structural fields go through the same helpers the sheet's own drag and dialog use,
+      // because assigning them in place would leave the list out of the order the runtime reads
+      // (children must follow their parent's whole branch) and the project would fail validation.
+      const { parentId, ownerId, forEachType, ...rest } = input;
+      Object.assign(event, Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)));
+      // The sheet stores "no additional conditions" as the absence of the field, so a tool call
+      // that clears the list leaves the same document an editor edit would.
+      if (Array.isArray(event.conditions) && !event.conditions.length) delete event.conditions;
+      // An empty string means "none", which is what a JSON call can send where the sheet sends null.
+      if (parentId !== undefined) setEventParent(next, input.id, parentId === '' || parentId === null ? null : parentId);
+      if (ownerId !== undefined || forEachType !== undefined) {
+        // An empty owner is "no owner": the object scope fields are what the sheet's picker sets.
+        setEventObjectContext(next, input.id,
+          { ownerId: ownerId || undefined, forEachType: forEachType || undefined });
+      }
       break;
     }
     case 'map_add_room': addRoom(next, input); break;
