@@ -1604,6 +1604,11 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
     while ((batch = signalBatch(state, phase)).length) {
       for (const signal of batch) {
         deliveredSignals.add(signal);
+        // A `waitForSignal` parked before this one resumes on it: the name and the emitter are
+        // recorded with the time they arrived, and a wait compares against its own start.
+        state.signalTimes ||= new Map();
+        state.signalTimes.set(signal.signal, state.time);
+        state.signalTimes.set(`${signal.entityId}:${signal.signal}`, state.time);
         if (deliveredSignals.size > SIGNAL_LIMIT) throw new Error(`Signal dispatch exceeded ${SIGNAL_LIMIT} emissions in one tick; check for a signal loop`);
         frame.currentSignal = signal;
         runRules(phase, true);
@@ -1856,7 +1861,12 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
     // A parked action list resumes here, in the phase it was written in, as a synthetic rule with
     // no conditions: the same actions, the same owner and the same picks it had when it waited.
     if (state.waits?.length) {
-      const due = state.waits.filter(wait => wait.phase === phase && wait.resumeAt <= state.time + 1e-9);
+      const arrived = wait => {
+        if (!wait.signal) return wait.resumeAt <= state.time + 1e-9;
+        const at = state.signalTimes?.get(wait.ownerId ? `${wait.ownerId}:${wait.signal}` : wait.signal);
+        return at !== undefined && at >= wait.since;
+      };
+      const due = state.waits.filter(wait => wait.phase === phase && arrived(wait));
       if (due.length) {
         state.waits = state.waits.filter(wait => !due.includes(wait));
         for (const wait of due) {
@@ -2577,6 +2587,20 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
                 actions: rest.map(item => structuredClone(item)),
                 ownerId: event.ownerId, picks: picks ? new Map(picks) : null,
                 resumeAt: state.time + seconds, phase, key: event.id,
+              });
+              paused = true;
+              break;
+            }
+            case 'waitForSignal': {
+              // Construct's "Wait for signal": the rest of this list continues when an object
+              // emits the named signal. A rule about one object waits for *its own* signal, which
+              // is the pairing the signal model already implies.
+              const rest = event.actions.slice(actionIndex + 1);
+              const signal = String(action.signal || '');
+              if (rest.length) (state.waits ||= []).push({
+                actions: rest.map(item => structuredClone(item)),
+                ownerId: event.ownerId, picks: picks ? new Map(picks) : null,
+                signal, since: state.time, phase, key: event.id,
               });
               paused = true;
               break;

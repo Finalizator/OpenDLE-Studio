@@ -1956,6 +1956,12 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
         assert(targetEntities(command.entityId).some(entity => entity.area !== undefined),
           'Area condition requires an object with an interaction area');
       }
+      if (command.type === 'waitForSignal') {
+        // A wait names the signal it is waiting for, and that name is the only thing it carries:
+        // the emitter is whichever object the rule is about, so there is nothing else to check.
+        assert(SIGNAL_NAME.test(command.signal),
+          'Signal names must start with a letter/underscore and contain at most 80 letters, digits or underscores');
+      }
       if (['onSignal', 'emitSignal'].includes(command.type)) {
         assert(SIGNAL_NAME.test(command.signal), 'Signal names must start with a letter/underscore and contain at most 80 letters, digits or underscores');
         assert(targetEntities(command.entityId).every(entity => nodeSignals(entity).includes(command.signal)),

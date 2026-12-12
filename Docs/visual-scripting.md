@@ -372,6 +372,10 @@ rule with no conditions and the same owner and picks, so `$self` and a narrowed 
 mean what they meant when the rule started. Sub-events are **not** deferred — they run with the
 parent as usual — so a delayed step belongs in the action list, not in a child rule.
 
+`waitForSignal` is the same parking with a different release: the rest of the list continues when
+the signal it names arrives, so a rule about an object can wait for *that object's* signal without
+a flag variable and a second rule. A signal that is not the one it names does not wake it.
+
 ### Including another sheet
 
 **Include sheet** in the sheet toolbar adds an *include row*: this sheet runs the named sheet's
@@ -1175,6 +1179,7 @@ keep their existing global-variable output.
 | stop the loop | `stopLoop` | — | name |
 | set the time scale (1 normal, 0 freezes) | `setTimeScale` | — | value |
 | wait N seconds (rest of this action list continues after) | `wait` | — | seconds |
+| wait for a signal (rest of this list continues when it arrives) | `waitForSignal` | — | signal |
 | call a function | `callFunction` | — | function, storeIn, arg1-arg4 |
 | set the return value (inside a function) | `setReturnValue` | — | value |
 | teleport | `teleport` | — | — |

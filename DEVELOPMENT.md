@@ -6504,9 +6504,10 @@ rest should be built in, is tracked in [construct-parity.md](./Docs/construct-pa
 The structural half of the sheet is in too: **functions** (`project.functions`, the `callFunction`
 action, `setReturnValue`, `parameter("name")`, and a returning function called from inside an
 expression as `Functions.Name(...)`), **event sheet includes** (`event.includes`, where an include
-row runs another sheet's rules in place and a cycle is refused while editing), **`wait`** (it parks
-the rest of its action list on `state.waits` and the phase that owns the rule resumes it as a
-condition-less rule with the same owner and picks), the in-sheet **event variables** box with
+row runs another sheet's rules in place and a cycle is refused while editing), **`wait`** and **`waitForSignal`** (they park
+the rest of their action list on `state.waits` and the phase that owns the rule resumes it as a
+condition-less rule with the same owner and picks — after the delay, or when the named signal
+arrives), the in-sheet **event variables** box with
 constants, ordered `For each` and the rest of the picking model, per-group and per-comment colours,
 and BBCode in comments. What a 2D layout engine would add — HTML elements, memory management and
 save slots — is out of scope, and the remaining gaps are listed in the tracker.

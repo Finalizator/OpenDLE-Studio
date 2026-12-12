@@ -333,3 +333,40 @@ test('a wait resumes with the picks the rule had', () => {
   const scores = state.entities.filter(entity => entity.type === 'enemy').map(entity => entity.variables.score);
   assert.deepEqual(scores, [1, 0], 'only the instance picked before the wait was still picked after it');
 });
+
+test('a wait for a signal parks the rest of the list until that signal arrives', () => {
+  const project = fixture();
+  project.variables.step = 0;
+  project.map.entities.push({ id: 'lever', name: 'Lever', type: 'light', x: 0, y: 0, angle: 0, signals: ['pulled'] });
+  rule(project, 'ev_signal', { type: 'always' },
+    [{ type: 'setVariable', variable: 'step', value: 1 }, { type: 'waitForSignal', signal: 'pulled' },
+      { type: 'setVariable', variable: 'step', value: 2 }], { once: true });
+  rule(project, 'ev_pull', { type: 'timeCompare', operator: '>', seconds: .4 },
+    [{ type: 'emitSignal', entityId: 'lever', signal: 'pulled', value: '' }], { once: true });
+  validateProject(project);
+  const state = createRuntime(project);
+  const trace = [];
+  for (let frame = 0; frame < 50; frame++) { stepRuntime(project, state, .02, new Set()); trace.push(state.variables.step); }
+  assert.equal(trace[10], 1, 'the list is parked for as long as the signal has not come');
+  assert.equal(trace[30], 2, 'and continues once it has');
+  assert.equal(state.waits.length, 0, 'nothing is left parked');
+});
+
+test('a wait for a signal only resumes on a signal; an unrelated one does not wake it', () => {
+  const project = fixture();
+  project.variables.step = 0;
+  project.map.entities.push({ id: 'lever', name: 'Lever', type: 'light', x: 0, y: 0, angle: 0, signals: ['pulled', 'pushed'] });
+  rule(project, 'ev_signal', { type: 'always' },
+    [{ type: 'waitForSignal', signal: 'pulled' }, { type: 'setVariable', variable: 'step', value: 1 }], { once: true });
+  rule(project, 'ev_push', { type: 'timeCompare', operator: '>', seconds: .2 },
+    [{ type: 'emitSignal', entityId: 'lever', signal: 'pushed', value: '' }], { once: true });
+  validateProject(project);
+  const state = createRuntime(project);
+  for (let frame = 0; frame < 30; frame++) stepRuntime(project, state, .02, new Set());
+  assert.equal(state.variables.step, 0, 'the other signal left it waiting');
+  rule(project, 'ev_pull', { type: 'timeCompare', operator: '>', seconds: .5 },
+    [{ type: 'emitSignal', entityId: 'lever', signal: 'pulled', value: '' }], { once: true });
+  validateProject(project);
+  for (let frame = 0; frame < 30; frame++) stepRuntime(project, state, .02, new Set());
+  assert.equal(state.variables.step, 1, 'and the one it names released it');
+});

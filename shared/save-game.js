@@ -101,6 +101,8 @@ const omitted = new Set(['physics', 'scripts', 'saveSlots', 'saveStatus', 'pendi
   // The instance clocks. A save is taken at a point in the world's time; an object's own clock is
   // an offset from it that lasts as long as the effect that set it, so it is not carried across.
   'entityClocks',
+  // When each signal last arrived: a fact about this tick, read by a parked `waitForSignal`.
+  'signalTimes',
   // A function call is a stack of scopes that exists while the call runs, and the phase's own
   // visitor and caller are functions the loader could not encode: all three are rebuilt.
   'functionStack', 'runNestedRule', 'callFunction']);
