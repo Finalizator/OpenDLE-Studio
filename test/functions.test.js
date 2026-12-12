@@ -210,3 +210,19 @@ test('a function read through project_overview can be written back unchanged', (
   const written = applyTool(project, 'functions_set', { functions: read }).project;
   assert.deepEqual(written.functions, project.functions);
 });
+
+test('a call with no function named, and a return value outside a function, are refused while writing', () => {
+  const project = fixture();
+  caller(project, { type: 'callFunction', function: '', storeIn: '' });
+  assert.throws(() => validateProject(project), /A function call has to name the function/);
+
+  const stray = fixture();
+  caller(stray, { type: 'setReturnValue', value: 1 });
+  assert.throws(() => validateProject(stray), /Set return value only belongs to a rule inside a function/);
+  // Inside a body it is fine, which is the shape the fixture's own `body()` writes.
+  const inside = fixture();
+  project.functions = [{ id: 'fn_x', name: 'X', returnType: 'number', parameters: [] }];
+  inside.functions = [{ id: 'fn_x', name: 'X', returnType: 'number', parameters: [] }];
+  body(inside, [{ type: 'setReturnValue', value: 1 }]);
+  validateProject(inside);
+});

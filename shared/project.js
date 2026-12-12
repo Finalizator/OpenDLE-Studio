@@ -2325,6 +2325,9 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
       if (action.type === 'showMessage') isExpression(action.message) ? expression(action.message) : text(action.message, 'Message', 500);
       // A function call names a declaration that has to exist, and may store its result in a
       // variable that does too — a typo is worth catching while the rule is still being written.
+      // A call that names nothing cannot do anything, and the runtime only found out mid-game.
+      if (action.type === 'callFunction' && String(action.function || '').trim() === '')
+        assert(false, 'A function call has to name the function; add a function first, then pick it here');
       if (action.type === 'callFunction' && String(action.function || '').trim() !== '') {
         const wanted = String(action.function || '').trim().toLowerCase();
         const fn = (project.functions || []).find(item => item.name.toLowerCase() === wanted);
@@ -2334,6 +2337,8 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
         if (action.storeIn) assert(variableExists(action.storeIn), 'A function result must be stored in an existing variable');
       }
       if (action.type === 'setReturnValue') {
+        assert(event.functionId !== undefined,
+          'Set return value only belongs to a rule inside a function; a top-level rule has no caller to return to');
         const fn = (project.functions || []).find(item => item.id === event.functionId);
         assert(!fn?.asynchronous,
           `${fn?.name || 'An asynchronous function'} is asynchronous and has no caller to return to, so it cannot set a return value`);

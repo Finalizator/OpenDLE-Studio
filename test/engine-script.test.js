@@ -112,6 +112,13 @@ test('every Engine command has shared editor defaults and validates after adding
       if (['onSignal', 'emitSignal'].includes(command.type)) project.map.entities.find(e => e.id === value.entityId).signals = ['submitted'];
       if (['setObjectVariable', 'addObjectVariable', 'objectVariableCompare'].includes(command.type)) project.map.entities.find(e => e.id === value.entityId).variables = { value: 0 };
     }
+    if (command.type === 'callFunction') {
+      project.functions = [{ id: 'fn_catalogue', name: 'Catalogue', returnType: 'none', parameters: [] }];
+      value.function = 'Catalogue';
+    }
+    if (command.type === 'setReturnValue') {
+      project.functions = [{ id: 'fn_catalogue', name: 'Catalogue', returnType: 'number', parameters: [] }];
+    }
     if (command.variable) value.variable = 'score';
     if (command.group) value.groupId = project.eventGroups[0].id;
     if (command.wall) value.wallId = project.map.walls[0].id;
@@ -204,7 +211,9 @@ test('every Engine command has shared editor defaults and validates after adding
     const aiFrame = command.type === 'actorAIFrame';
     if (aiFrame) value.entityId = '$self';
     rule(project, isCondition ? value : { type: 'always' }, isCondition ? [{ type: 'showMessage', message: 'yes' }] : [value],
-      { sheetId: project.eventSheets[0].id, ...(aiFrame ? { forEachType: 'enemy' } : {}) });
+      { sheetId: project.eventSheets[0].id, ...(aiFrame ? { forEachType: 'enemy' } : {}),
+        // `setReturnValue` belongs to a function's body, so the fixture authors the rule there.
+        ...(command.type === 'setReturnValue' ? { functionId: 'fn_catalogue' } : {}) });
     if (command.type === 'spawnEntity') { value.templateId = 'pickup'; value.x = 0; value.y = 0; }
     validateProject(project);
   }
