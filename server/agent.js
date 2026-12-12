@@ -14,6 +14,8 @@
  */
 
 import { assistantSystemPrompt } from './deepseek.js';
+import { forModel } from './payload-compact.js';
+import { catalogIndex, offeredToolNames } from './tool-catalog.js';
 import { applyTool, jsonSchemaForTool, toolDefinitions } from './tools.js';
 
 /** One provider round is a tool step; a chat turn stops here rather than looping for ever. */
@@ -34,8 +36,11 @@ const CHAT_DIRECTIVE = ' You are answering in the editor\'s Agent window, as a c
   + 'rewrite the whole document: there is no project_replace here, and project_get is not needed '
   + 'either. Read playtest logs before guessing why a level misbehaves. Changes are applied at the '
   + 'end of the turn as one undoable step, so do not ask for approval and do not describe a draft as '
-  + 'pending; say what you changed. When you are only answering a question, call no tool. Keep '
-  + 'replies short enough to read in a chat.';
+  + 'pending; say what you changed. Only the tools this message needs are loaded: search with '
+  + 'tools_search when the tool you want is not in the list, or call it by name from the index. '
+  + 'Query answers are compact — records may arrive as {$cols,$rows} tables, so read them column by '
+  + 'column, and payload_get returns any answer uncompressed. When you are only answering a '
+  + 'question, call no tool. Keep replies short enough to read in a chat.';
 
 /**
  * What travels with a message instead of the project.
@@ -65,9 +70,24 @@ export function agentContext(project) {
   };
 }
 
-/** The tool list the chat is offered: every engine tool except the ones that move whole projects. */
-export function agentTools() {
-  return toolDefinitions.filter(tool => !AGENT_EXCLUDED_TOOLS.includes(tool.name)).map(tool => ({
+/**
+ * The index that stands in for the tool schemas a turn is not handed.
+ *
+ * It is part of the system prompt because it never changes: the same bytes every request, so
+ * the provider's cache keeps it, while the schemas it replaces would be thirty-five kilobytes
+ * of record the conversation pays for again on every round.
+ */
+export function agentToolIndex() {
+  return `\n\nEngine tools this turn was not handed. Call tools_search, or call one directly by name with these arguments:\n${catalogIndex(toolDefinitions)}`;
+}
+
+/**
+ * The tool list the chat is offered: the core reads, `tools_search` and `payload_get`, plus the
+ * domains the message points at and anything a search has added. The whole-document tools stay out.
+ */
+export function agentTools({ prompt = '', activated = [] } = {}) {
+  const names = offeredToolNames(toolDefinitions, { prompt, activated, exclude: AGENT_EXCLUDED_TOOLS });
+  return toolDefinitions.filter(tool => names.includes(tool.name)).map(tool => ({
     type: 'function',
     function: { name: tool.name, description: tool.description, parameters: jsonSchemaForTool(tool) },
   }));
@@ -76,7 +96,7 @@ export function agentTools() {
 /** Bytes of the request that is not conversation: system prompt, tool schemas, project context. */
 export function agentRequestBudget({ tools = agentTools(), context = {} } = {}) {
   return {
-    systemChars: assistantSystemPrompt().length + CHAT_DIRECTIVE.length,
+    systemChars: assistantSystemPrompt().length + CHAT_DIRECTIVE.length + agentToolIndex().length,
     toolSchemaChars: JSON.stringify(tools).length,
     contextChars: JSON.stringify(context).length,
     tools: tools.length,
@@ -107,15 +127,24 @@ export async function runAgentTurn({
   let draft = structuredClone(project);
   const context = agentContext(project);
   const messages = [
-    { role: 'system', content: assistantSystemPrompt() + CHAT_DIRECTIVE },
+    { role: 'system', content: assistantSystemPrompt() + CHAT_DIRECTIVE + agentToolIndex() },
     ...history.slice(-AGENT_HISTORY_MESSAGES).map(entry => ({ role: entry.role, content: entry.content })),
     { role: 'user', content: JSON.stringify({ request: prompt, project: context }) },
   ];
-  const tools = agentTools();
+  // The offered list grows as the turn discovers tools, so it is rebuilt for every round: a tool
+  // the model found with `tools_search` is only usable from the round after the one that found it.
+  const activated = new Set();
+  let toolNames = offeredToolNames(toolDefinitions, { prompt, exclude: AGENT_EXCLUDED_TOOLS });
+  const providerTools = names => toolDefinitions.filter(tool => names.includes(tool.name)).map(tool => ({
+    type: 'function',
+    function: { name: tool.name, description: tool.description, parameters: jsonSchemaForTool(tool) },
+  }));
   // Provider-reported counts, plus the size of what the studio actually sent, so the window can
   // show the real cost of a turn instead of an estimate.
   const usage = { requests: 0, promptTokens: 0, completionTokens: 0, cachedPromptTokens: 0,
-    sentChars: messages.reduce((total, message) => total + String(message.content).length, 0) + JSON.stringify(tools).length };
+    sentChars: messages.reduce((total, message) => total + String(message.content).length, 0) + JSON.stringify(providerTools(toolNames)).length,
+    // What compression saved: characters of tool payload the model would otherwise have read.
+    payloadSaved: 0, payloadCount: 0, toolsOffered: toolNames.length };
   const runs = [];
   // Closing the Agent window closes the request too, so a discarded conversation stops costing
   // provider time; the deadline still bounds a turn whose window stays open.
@@ -125,7 +154,7 @@ export async function runAgentTurn({
     const response = await fetchImpl('https://api.deepseek.com/chat/completions', {
       method: 'POST', signal: abort,
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, messages, tools, stream: false, max_tokens: 4096 }),
+      body: JSON.stringify({ model, messages, tools: providerTools(toolNames), stream: false, max_tokens: 4096 }),
     });
     if (!response.ok) throw new Error(`DeepSeek request failed (HTTP ${response.status}). Check provider credentials, quota and availability.`);
     const body = await response.json();
@@ -140,7 +169,7 @@ export async function runAgentTurn({
       if (!reply) throw new Error('DeepSeek returned an empty response');
       return { reply, project: runs.some(run => run.changed) ? draft : null,
         changed: runs.some(run => run.changed), tools: runs, usage,
-        budget: agentRequestBudget({ tools, context }) };
+        budget: agentRequestBudget({ tools: providerTools(toolNames), context }) };
     }
     if (!Array.isArray(message.tool_calls) || message.tool_calls.length > 20) throw new Error('DeepSeek returned too many tool calls');
     messages.push(message);
@@ -148,17 +177,29 @@ export async function runAgentTurn({
       let result, changed = false;
       try {
         if (!call.id || call.type !== 'function') throw new Error('Invalid function call');
+        const name = call.function.name;
+        if (AGENT_EXCLUDED_TOOLS.includes(name))
+          throw new Error(`${name} is not available in the chat: read with project_overview and edit with the targeted tools`);
+        // A tool the catalog index named but this turn was not handed still runs, and joins the
+        // list from the next round on; refusing it would make the index a tease rather than a route.
+        if (!toolNames.includes(name) && toolDefinitions.some(tool => tool.name === name)) {
+          activated.add(name);
+          toolNames = offeredToolNames(toolDefinitions, { prompt, activated: [...activated], exclude: AGENT_EXCLUDED_TOOLS });
+        }
         const args = JSON.parse(call.function.arguments);
-        restoreAssetSources(draft, call.function.name, args);
-        const applied = applyTool(draft, call.function.name, args);
+        restoreAssetSources(draft, name, args);
+        const applied = applyTool(draft, name, args);
         if (applied.project) draft = applied.project;
         changed = Boolean(applied.changed);
         result = applied.report ?? { ok: true };
       } catch (error) {
         result = { error: error.message };
       }
+      const compacted = forModel(result, { compact: call.function.name !== 'payload_get' });
+      usage.payloadSaved += compacted.saved;
+      if (compacted.ref) usage.payloadCount += 1;
       runs.push({ name: call.function.name, ok: !result?.error, changed, detail: result?.error || '' });
-      messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
+      messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(compacted.payload) });
     }
   }
   throw new Error(`The chat reached its ${roundLimit}-round tool limit. Nothing from this turn was applied; ask for a smaller step.`);

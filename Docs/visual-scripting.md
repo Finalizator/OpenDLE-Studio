@@ -278,6 +278,13 @@ and offsets truncate fractional values; replacement text is literal, including `
 
 ## 5. Common patterns
 
+The shapes most levels need are also available as **patterns**, for the Agent chat and for MCP:
+`events_pattern_list` names them, and `events_pattern_apply` writes one in a single call
+(`{ pattern: 'pickup', params: { ownerId: 'item1', gives: 'health', amount: 25 } }`). A pattern
+produces exactly the rules written by hand below — ordinary, editable rules — so a pattern is a
+starting point, not a locked feature. The shipped set is a pickup, a damaging zone and a zone
+message; anything else is authored with `events_add_rule`.
+
 **Pickup** (object scope, `forEachType: pickup`)
 
 ```

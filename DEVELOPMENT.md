@@ -6438,6 +6438,36 @@ A turn uses the same `applyTool` operations as MCP, including a shared system pr
 deadline, a ten-round tool limit, and a tool failure returned to the model instead
 of ending the turn.
 
+### What a turn costs, and how it is kept small
+
+Every round of a turn resends the system prompt, the tool list and the conversation so far, so
+the fixed part is paid ten times over a long turn. Three files keep that number down. The
+techniques are adapted from `Ancestors/Xtremework` (the Unreal plugin), which solves the same
+problem against a much larger action catalogue; its pre-built game systems are not used, and its
+"live Blueprint generation" corresponds here to the visual-script patterns.
+
+| Concern | File | What it does |
+| --- | --- | --- |
+| Which tools travel | `server/tool-catalog.js` | A turn is offered the core reads (`project_overview`, `*_query`, `events_get`, `events_catalogue`, `script_list`, the playtest logs) plus `tools_search` and `payload_get`, then only the domains the message names. Every other tool is listed in a compact index in the system prompt: name, argument names, one clause of purpose. `tools_search` finds by what a tool does; a tool called straight from the index also runs, and joins the list from the next round on. |
+| What an answer looks like | `server/payload-compact.js` | `null` members are dropped, and a list of four or more records with identical keys becomes `{$cols, $rows}` — the keys are written once instead of once per record. The original is kept in a short-lived cache and the answer carries `$ref`; `payload_get` returns it whole or at one JSON pointer, so compression is never lossy. |
+| Script authoring | `server/script-patterns.js` | `events_pattern_list` / `events_pattern_apply` write a pickup, a damaging zone or a zone message in one call with two or three parameters, instead of a model emitting several hundred tokens of rule JSON. The rules that result are ordinary editable rules. |
+
+Measured on the real tool table (54 chat-visible tools, DeepSeek `deepseek-chat`):
+
+| | Characters per request |
+| --- | --- |
+| Before: system prompt plus every tool schema (54 tools) | 51,900 |
+| After: a vague message (core only, 12 tools) | 27,750 |
+| After: a message naming one domain (17 tools) | 32,270 |
+| `map_query` answer, 25 records | 2,116 → 1,212 (43% smaller) |
+
+On the MCP side the same compaction applies, and a write no longer answers with the whole project:
+it returns its report (or `{ ok: true, changed: true }`), which for an imported campaign is the
+difference between a few hundred bytes and several megabytes resent on every later round.
+
+Adding a tool needs no registration here: a tool without a domain is core, and a tool with a
+domain appears in the index automatically, described by the first sentence of its description.
+
 ## Lighting
 
 Doom lights a room with one number per sector, so both sides of a corner are equally bright. The

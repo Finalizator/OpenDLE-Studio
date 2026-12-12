@@ -18,6 +18,9 @@ import { INSTANCE_PICKABLE_TYPES } from '../shared/instance-properties.js';
 import { weaponScriptRules } from '../shared/weapon-script.js';
 import { normalizeLighting, lightingSummary, LIGHTING_MODES } from '../shared/lighting.js';
 import { CAMERA_PROJECTIONS, CAMERA_KEEP_ASPECT, cameraSettings, cameraSummary } from '../shared/camera-settings.js';
+import { catalogEntry, searchToolNames } from './tool-catalog.js';
+import { SCRIPT_PATTERNS, applyScriptPattern, patternCatalogue } from './script-patterns.js';
+import { retrievePayload } from './payload-compact.js';
 
 const coordinate = z.number().min(-65536).max(65536);
 const cutPointShape = z.object({ x: coordinate, y: coordinate, z: z.number().min(-32768).max(32767).optional() });
@@ -220,6 +223,24 @@ export const toolDefinitions = [
   { name: 'addons_list', description: 'List the addons installed in this project and the event actions and conditions each one adds. '
     + 'An addon command is used in events_add_rule exactly like an engine command, with its declared fields. '
     + 'A switched-off addon keeps its commands in the catalogue of the project but its actions do nothing at runtime.', shape: {} },
+  // Patterns are the authoring counterpart of the paged readers: one call with the numbers that
+  // vary, instead of a model writing several hundred tokens of rule JSON for a shape the engine
+  // already knows. Read the list first; anything not covered is still authored with events_add_rule.
+  { name: 'events_pattern_list', description: 'List the ready-made visual-script patterns and the parameters each takes. Applying one is a single small call instead of writing rule JSON, so check this before authoring a common rule by hand: pickup, zone_damage, zone_message. Rules it writes are ordinary editable rules afterwards.', shape: {} },
+  { name: 'events_pattern_apply', description: 'Apply one visual-script pattern to the active level and return the rule ids it created. params depend on the pattern: pickup{ownerId,gives,amount,maximum?,sound?}, zone_damage{zoneId,damage,everySeconds}, zone_message{zoneId,message,holdTime?}. gives is health, armor, an ammo name (bullets, shells, rockets, cells) or a weapon name. Read events_pattern_list for the current set. The rules are validated like any other and can be edited afterwards with events_update_rule.',
+    shape: { pattern: z.enum(SCRIPT_PATTERNS.map(pattern => pattern.id)), params: z.record(z.unknown()).optional() } },
+  // The two tools that keep the rest of the list out of every request: `tools_search` finds a
+  // tool by what it does, and `payload_get` reads the uncompressed original of an answer that
+  // arrived as a table (see server/payload-compact.js).
+  { name: 'tools_search', description: 'Find the engine tools this turn was not handed. Search by what the tool does ("monster speed", "hud animation", "sector light") or name a domain: events, map, world, hud, actors, game, debug. Returns tool names with their arguments and a one-line purpose; a found tool can be called immediately. Every tool is listed in the system prompt index, so search when the name is not obvious.', shape: {
+    query: z.string().max(120).optional(),
+    domain: z.enum(['events', 'map', 'world', 'hud', 'actors', 'game', 'debug', 'other']).optional(),
+    limit: z.number().int().min(1).max(20).default(8) } },
+  { name: 'payload_get', description: 'Read the original of an answer that arrived compressed. A tool result whose records were collapsed into a table ({$cols,$rows}) carries a $ref; this returns the full uncompressed payload, or one JSON pointer into it (/records/2/name), so nothing is lost to compression.', shape: {
+    ref: z.string().regex(/^p[0-9a-z]+$/),
+    path: z.string().max(200).optional(),
+    offset: z.number().int().min(0).optional(),
+    limit: z.number().int().min(1).max(20000).optional() } },
 ];
 // The full condition/action catalogue is a query, not a description: repeating it in every tool
 // payload cost about 14,000 characters per request, while a chat that authors one rule only needs
@@ -369,6 +390,24 @@ export function applyTool(project, name, args, context = {}) {
   const definition = toolDefinitions.find(tool => tool.name === name);
   if (!definition) throw new Error(`Unknown tool: ${name}`);
   const input = z.object(definition.shape).strict().parse(args);
+  // The catalog tools read the tool list and the payload cache, not the project, so they answer
+  // before the document is cloned and validated.
+  if (name === 'tools_search') {
+    const found = searchToolNames(toolDefinitions, input.query || '', { domain: input.domain || '', limit: input.limit });
+    return { report: { tools: found.map(toolName => catalogEntry(toolDefinitions.find(tool => tool.name === toolName))),
+      note: found.length ? 'Call one directly; schemas are validated by the engine.' : 'No match; the system prompt index lists every tool.' }, changed: false };
+  }
+  if (name === 'payload_get') {
+    const stored = retrievePayload(input.ref, { path: input.path, offset: input.offset, limit: input.limit });
+    // A whole read is answered as data, so the original arrives as JSON rather than as JSON
+    // encoded inside a string. A slice stays text, because half a document is not a document.
+    if (!input.path && !input.offset && !input.limit) {
+      const payload = JSON.parse(stored.text);
+      return { report: payload, changed: false };
+    }
+    return { report: stored, changed: false };
+  }
+  if (name === 'events_pattern_list') return { report: { patterns: patternCatalogue() }, changed: false };
   let next = structuredClone(project), report = null;
   switch (name) {
     case 'project_overview': return { report: projectOverview(next), changed: false };
@@ -708,6 +747,11 @@ export function applyTool(project, name, args, context = {}) {
       Object.assign(next.environment, input);
       if (Object.hasOwn(input, 'skyAsset')) delete next.environment.skybox;
       break;
+    case 'events_pattern_apply': {
+      const created = applyScriptPattern(next, input.pattern, input.params || {});
+      report = { pattern: input.pattern, created: created.map(event => event.id), rules: created.map(event => event.name) };
+      break;
+    }
     case 'events_add_rule': {
       const event = { id: newId('event'), enabled: true, ...input };
       if (event.parentId) {

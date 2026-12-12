@@ -9,6 +9,7 @@ import { ProjectStore, projectSlug } from './store.js';
 import { validateProject } from '../shared/project.js';
 import { LIMITS } from '../shared/limits.js';
 import { applyTool, toolDefinitions } from './tools.js';
+import { compactToolText } from './payload-compact.js';
 import { proposeChanges } from './deepseek.js';
 import { runAgentTurn } from './agent.js';
 import { createAiSettings } from './ai-settings.js';
@@ -758,10 +759,12 @@ export function createApp({
         try {
           const snapshot = store.snapshot();
           const result = applyTool(snapshot.project, tool.name, args, { playtestLogs });
-          const saved = result.changed ? store.update(result.project, snapshot.revision) : snapshot;
-          // Read-only tools answer with their own payload instead of the whole
-          // project, which would drown the answer in megabytes of map data.
-          return { content: [{ type: 'text', text: JSON.stringify(result.report ?? saved) }] };
+          if (result.changed) store.update(result.project, snapshot.revision);
+          // An answer is the report, never the document: a write used to hand the whole project
+          // back, which for an imported campaign is megabytes re-sent to the model on every
+          // further round of the conversation. `project_get` is the one tool that reads it.
+          const answer = result.report ?? { ok: true, changed: result.changed };
+          return { content: [{ type: 'text', text: compactToolText(answer, { compact: tool.name !== 'payload_get' }) }] };
         } catch (error) {
           return { isError: true, content: [{ type: 'text', text: error.message }] };
         }

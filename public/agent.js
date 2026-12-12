@@ -76,9 +76,11 @@ export function createAgentWindow({ api, save, apply, undo, editVersion, revisio
       `${round(usage.completionTokens)} completion`,
       `context ${round(budget?.contextChars ?? 0)} chars`,
     ];
+    if (usage.payloadSaved) parts.push(`${round(usage.payloadSaved)} chars compacted`);
     const row = node('div', 'agent-cost', parts.join(' · '));
     row.title = `Sent ${usage.sentChars.toLocaleString()} characters including ${budget?.tools ?? 0} tool schemas; `
-      + 'the project itself is never sent — the engine tools read it.';
+      + 'the project itself is never sent — the engine tools read it.'
+      + (usage.payloadSaved ? ` Tool answers were compacted by ${usage.payloadSaved.toLocaleString()} characters; payload_get still returns the originals.` : '');
     return append(row);
   };
 

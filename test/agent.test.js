@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { createApp } from '../server/index.js';
 import { ProjectStore } from '../server/store.js';
 import { createProject } from '../shared/project.js';
-import { agentContext, agentRequestBudget, agentTools, runAgentTurn, AGENT_HISTORY_MESSAGES,
+import { agentContext, agentRequestBudget, agentToolIndex, agentTools, runAgentTurn, AGENT_HISTORY_MESSAGES,
   AGENT_EXCLUDED_TOOLS } from '../server/agent.js';
 
 /** A provider that answers with the queued assistant messages and records what it was sent. */
@@ -106,18 +106,63 @@ test('a message carries a compact description, never the project', () => {
   // And the turn's request is bounded the same way, whatever the project size.
   const budget = agentRequestBudget({ tools: agentTools(), context });
   assert.ok(budget.contextChars < 4000);
-  // The fixed part is the system prompt plus the tool schemas: about 12k tokens, and DeepSeek
-  // caches that prefix, so the per-turn cost is the conversation rather than the engine manual.
-  assert.ok(budget.systemChars + budget.toolSchemaChars < 52000,
+  // The fixed part is the system prompt, the tool index and the schemas of the tools this
+  // message opened. The whole tool table is more than three times this, and it is what used to
+  // travel with every round of every turn.
+  assert.ok(budget.systemChars + budget.toolSchemaChars < 30000,
     `fixed overhead is ${budget.systemChars + budget.toolSchemaChars} characters`);
 });
 
+test('a tool the message did not open still runs when the model names it from the index', async () => {
+  // "Hello" opens no domain, so the HUD tools are not offered. A model reading the index may
+  // still call one, and that call has to work: the index is a route, not a tease.
+  const { fetchImpl, requests } = provider([
+    { role: 'assistant', content: '', tool_calls: [call('hud_install_default', {})] },
+    { role: 'assistant', content: 'Installed the HUD.' },
+  ]);
+  const result = await runAgentTurn({ project: createProject(), prompt: 'Hello', apiKey: 'key', fetchImpl });
+  assert.equal(result.changed, true);
+  assert.equal(requests[0].tools.some(tool => tool.function.name === 'hud_install_default'), false, 'not offered at first');
+  assert.equal(requests[1].tools.some(tool => tool.function.name === 'hud_install_default'), true, 'offered after it was used');
+});
+
+test('answer payloads are compressed, and the original stays retrievable', async () => {
+  const project = createProject();
+  for (let index = 0; index < 12; index++)
+    project.map.entities.push({ id: `lamp_${index}`, name: `Lamp ${index}`, type: 'light', x: index * 32, y: 0, angle: 0 });
+  const { fetchImpl, requests } = provider([
+    { role: 'assistant', content: '', tool_calls: [call('map_query', { kind: 'entity', type: 'light', limit: 12 })] },
+    { role: 'assistant', content: 'Twelve lamps.' },
+  ]);
+  const result = await runAgentTurn({ project, prompt: 'List the lights', apiKey: 'key', fetchImpl });
+  const answer = JSON.parse(requests[1].messages.find(message => message.role === 'tool').content);
+  assert.ok(answer.records.$cols.includes('id'), 'records travel as a table');
+  assert.match(answer.$ref, /^p[0-9a-z]+$/, 'with a reference to the uncompressed payload');
+  assert.ok(result.usage.payloadSaved > 0, 'and the turn reports what that saved');
+  assert.equal(result.usage.payloadCount, 1);
+});
+
 test('the chat is not offered the tools that ferry whole projects', () => {
-  const names = agentTools().map(tool => tool.function.name);
-  for (const excluded of AGENT_EXCLUDED_TOOLS) assert.equal(names.includes(excluded), false, `${excluded} must not be offered`);
-  for (const paged of ['project_overview', 'map_query', 'events_query', 'assets_query', 'hud_query', 'events_catalogue'])
-    assert.ok(names.includes(paged), `${paged} must be offered instead`);
-  assert.ok(names.includes('events_add_rule') && names.includes('map_add_entity'), 'the editing tools stay');
+  for (const prompt of ['', 'add a rule to the map', 'fix the hud']) {
+    const names = agentTools({ prompt }).map(tool => tool.function.name);
+    for (const excluded of AGENT_EXCLUDED_TOOLS) assert.equal(names.includes(excluded), false, `${excluded} must not be offered`);
+    for (const paged of ['project_overview', 'map_query', 'events_query', 'assets_query', 'hud_query', 'events_catalogue'])
+      assert.ok(names.includes(paged), `${paged} must be offered instead`);
+  }
+});
+
+test('a message opens the tools of the domains it names, and the index names the rest', () => {
+  const names = prompt => agentTools({ prompt }).map(tool => tool.function.name);
+  const vague = names('hello');
+  assert.equal(vague.includes('events_add_rule'), false, 'a vague message does not pay for every schema');
+  assert.ok(names('add a rule so the door opens').includes('events_add_rule'), 'an events message opens the rule tools');
+  assert.ok(names('make the imps fire faster').includes('actor_update'), 'an actor message opens the actor tools');
+  assert.ok(names('the hud health bar is wrong').includes('hud_element_update'), 'a HUD message opens the HUD tools');
+  // Every tool the turn was not handed is still named, with its arguments, in the index.
+  const index = agentToolIndex();
+  for (const name of ['events_add_rule', 'map_add_entity', 'hud_set_layout', 'actor_update', 'environment_set_lighting'])
+    assert.ok(index.includes(name), `${name} must be in the index`);
+  assert.ok(index.length < 6000, `the index is ${index.length} characters`);
 });
 
 test('a turn reports what it really cost', async () => {
