@@ -315,7 +315,9 @@ The shapes most levels need are also available as **patterns**, for the Agent ch
 (`{ pattern: 'pickup', params: { ownerId: 'item1', gives: 'health', amount: 25 } }`). A pattern
 produces exactly the rules written by hand below — ordinary, editable rules — so a pattern is a
 starting point, not a locked feature. The shipped set is a pickup, a damaging zone and a zone
-message; anything else is authored with `events_add_rule`.
+message; anything else is authored with `events_add_rule`, edited with `events_update_rule`, and
+removed with `events_delete_rule` — which takes the rule's sub-events with it, exactly as the
+sheet's own delete does. Disabling a rule is the reversible way to switch one off.
 
 **Pickup** (object scope, `forEachType: pickup`)
 

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { addRoom, newId, validateProject, ENTITY_TYPES } from '../shared/project.js';
 import { ENGINE_ACTIONS, ENGINE_CONDITIONS, installEngineScripts } from '../shared/engine-script.js';
 import { installWallWalkDemo } from '../scriptlets/wall-walking.js';
-import { eventBranch, setEventObjectContext, setEventParent } from '../shared/events.js';
+import { eventBranch, removeEventBranch, setEventObjectContext, setEventParent } from '../shared/events.js';
 import { installDefaultHUD, hudElement } from '../shared/hud.js';
 import { parseHUDCSS } from '../shared/hud-style.js';
 import { PLAYER_STATS, WEAPONS, KEYS, AMMO_TYPES } from '../shared/player-state.js';
@@ -223,6 +223,8 @@ export const toolDefinitions = [
       actions: z.array(z.record(z.unknown())).max(32).optional(),
       forEachType: z.enum(INSTANCE_PICKABLE_TYPES).optional(), ownerId: z.string().optional(),
       functionId: z.string().max(80).optional(), includes: z.string().max(80).optional(), parentId: z.string().optional() } },
+  { name: 'events_delete_rule', description: 'Delete a visual rule. Like the sheet\'s own delete, it takes the rule\'s sub-events with it; to keep them, re-parent them first with events_update_rule. Disabling a rule with events_update_rule is the reversible way to switch one off. Returns the ids that went.',
+    shape: { id: z.string() } },
   { name: 'project_replace', description: 'Replace the full project after validation. First read project_get to preserve existing content.',
     shape: { project: z.record(z.unknown()) } },
   { name: 'addons_list', description: 'List the addons installed in this project and the event actions and conditions each one adds. '
@@ -813,6 +815,13 @@ export function applyTool(project, name, args, context = {}) {
         const ids = eventBranch(next.events, event.parentId);
         next.events.splice(next.events.findLastIndex(item => ids.has(item.id)) + 1, 0, event);
       } else next.events.push(event);
+      break;
+    }
+    case 'events_delete_rule': {
+      if (!next.events.some(event => event.id === input.id)) throw new Error('Unknown rule');
+      const ids = eventBranch(next.events, input.id);
+      removeEventBranch(next, input.id);
+      report = `Deleted ${ids.size} rule${ids.size === 1 ? '' : 's'}.`;
       break;
     }
     case 'geometry_cut': cutLevelGeometry(next, input); break;

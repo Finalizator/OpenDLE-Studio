@@ -112,6 +112,22 @@ test('hud_query summarises the layout', () => {
   assert.ok(element.id && element.type && 'name' in element);
 });
 
+test('events_delete_rule removes a rule with its sub-events, and nothing else', () => {
+  // The agent could create and edit rules but had no way to remove one: the only path left was
+  // rewriting the whole project. The editor's own delete takes the branch, so this does too.
+  const project = installEngineScripts(createProject(), { includeHUD: false });
+  project.events = [];
+  const sheet = project.eventSheets[0].id;
+  for (const [id, parentId] of [['keep'], ['a'], ['a1', 'a'], ['a2', 'a']])
+    project.events.push({ id, name: id, sheetId: sheet, enabled: true, once: false,
+      condition: { type: 'always' }, actions: [], ...(parentId ? { parentId } : {}) });
+  const result = applyTool(project, 'events_delete_rule', { id: 'a' });
+  validateProject(result.project);
+  assert.deepEqual(result.project.events.map(event => event.id), ['keep'], 'the branch went, the sibling stayed');
+  assert.match(result.report, /3 rules/);
+  assert.throws(() => applyTool(project, 'events_delete_rule', { id: 'missing' }), /Unknown rule/);
+});
+
 test('events_update_rule can change what events_add_rule can create', () => {
   const project = installEngineScripts(createProject(), { includeHUD: false });
   project.events = [];
