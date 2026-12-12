@@ -664,7 +664,7 @@ export const ENGINE_ACTIONS = [
     fields: [numeric('row', 0, 0, 255), numeric('column', 0, 0, 255), { name: 'value', value: 1, kind: 'value', expression: true }] },
   // Functions. A rule carrying a function id is the body; these two are the call and its result.
   { type: 'callFunction', label: 'Functions: call a function', fields: [
-    { name: 'function', kind: 'text', value: 'My function' },
+    { name: 'function', kind: 'text', value: '', allowEmpty: true },
     { name: 'storeIn', kind: 'text', value: '', allowEmpty: true },
     { name: 'arg1', kind: 'value', value: 0, optional: true }, { name: 'arg2', kind: 'value', value: 0, optional: true },
     { name: 'arg3', kind: 'value', value: 0, optional: true }, { name: 'arg4', kind: 'value', value: 0, optional: true }] },

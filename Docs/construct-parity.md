@@ -22,7 +22,7 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | System: Wait / Wait for signal | partial — `emitSignal` / `onSignal` deliver signals, but `Wait` needs an action scheduler that can resume a rule mid-list, so `Wait` and `Wait for previous actions to complete` are absent |
 | System: Trigger once while true | partial | the rule's **Once** flag does it at event level; the manual's version can sit mid-chain |
 | System: groups | done | `eventGroups` + `setGroupActive` + `groupActive` |
-| System: layers | n/a | there are no layers; objects live in one 3D world |
+| System: layers | partial — world layers exist as visibility/edit-lock groups (`project.worldLayers`, `worldLayerId`); per-layer parallax, scroll, opacity, scale and depth are **not** implemented, so a 2D level has one plane of depth rather than Construct's stacked layers |
 | System: layouts | partial | campaign levels (`game_level_select`, `loadGameLevel`, `finishLevel`) rather than layouts; no `Restart layout`, `Recreate initial objects` |
 | System: memory management, loaders | n/a | assets stream per level; no loader-layout progress model |
 | System: save slots / JSON save | partial | save files (`saveGame`/`loadGame` slots, `saveGameState`, `saveVariables`) exist; `SaveStateJSON` / `Load from JSON` are not exposed to rules |
@@ -45,7 +45,7 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | Text (`left`/`right`/`mid`, search, tokens, `zeropad`, `stringsub`, URL encoding, `regex*`) | done |
 | Type/value conversions (`str`, `number`, `float`, `int`, `rgb*`, `HexColor`, `ColorToHexString`) | partial — colours are `#rrggbb` text here, so the numeric-colour helpers have no counterpart |
 | Time (`dt`, `time`, `fps`, `tickcount`, `timescale`, `wallclock*`) | done |
-| Layout/layer expressions (`ScrollX`, `LayerToCanvasX`, `ViewportWidth`, …) | n/a — no layers or 2D canvas coords |
+| Layout/layer expressions (`ScrollX`, `LayerToCanvasX`, `ViewportWidth`, …) | not done — a 2D level exists (orthogonal camera following the player, `shared/level-view.js`) but layer scroll/parallax coordinates are not modelled |
 | System (`LoopIndex`, `ObjectCount`, `ProjectName`) | partial — `LoopIndex` and `count(type)`; no project metadata expressions |
 | Save/loader/memory (`SaveStateJSON`, `LoadingProgress`, `ImageMemoryUsage`) | n/a |
 
@@ -77,6 +77,16 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | **Functions** (parameters, return values, `Set return value`) | done — `project.functions`, a call action, `parameter("name")` and `setReturnValue`; calls pass up to four arguments positionally and store the result in a named variable, which is this engine's shape rather than Construct's dotted expression call. **Copy picked** and **Asynchronous** are not implemented |
 | Breakpoints / debugger | n/a — no debugger in this editor |
 | Multiple sheet views, bookmarks list | not done |
+
+## 2D levels
+
+A 2D level here is the same map seen through an orthogonal camera that follows the player:
+**Top-down 2D** (the manual's default layout) or **Side-on 2D**, chosen in the Environment tab,
+which creates the camera and the start rule that switches to it. The camera is an ordinary camera
+object — it can be moved, resized with the orthographic size, or switched away from by any camera
+action — and the map's own geometry still gives the depth, with sprites and planes as the objects.
+What a Construct layout has and this does not: **layers with their own parallax, scroll, scale and
+opacity**, a 2D-only authoring surface (no sectors), and the layer/layout expressions.
 
 ## Suggested order for what is left
 

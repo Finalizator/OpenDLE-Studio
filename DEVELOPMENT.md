@@ -6438,6 +6438,20 @@ A turn uses the same `applyTool` operations as MCP, including a shared system pr
 deadline, a ten-round tool limit, and a tool failure returned to the model instead
 of ending the turn.
 
+### 2D levels
+
+`shared/level-view.js` is the manual's 2D layout in this engine's terms: the Environment tab's
+**Play in** chooses first person (the default), **top-down 2D** or **side-on 2D**, and the latter
+two create one camera object plus the start rule that switches to it. The camera is orthogonal
+(`cameraProjection: 'orthogonal'`, `cameraSize`) and follows the player without copying their
+angle, so a top-down level does not spin when they turn. Choosing first person removes both again:
+the view is a setting, not a pile of cameras. The preset is found by id, so an author's own camera
+is never confused with it.
+
+This is a view, not a second renderer: the map's geometry still gives the depth and the objects are
+sprites, planes and models. Per-layer parallax and scroll — Construct's layer stack — are not
+implemented, which is tracked in [construct-parity.md](./Docs/construct-parity.md).
+
 ### Expressions and predicates
 
 The expression language follows Construct's manual, because the event sheet does: `shared/expressions.js`

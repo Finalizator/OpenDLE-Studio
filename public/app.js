@@ -44,6 +44,7 @@ import { formDrag } from '/shared/gizmo-math.js';
 import { commandRow, openCommandDialog, openNodeEventSheet } from './event-sheet.js';
 import { TRIGGER_CONDITIONS } from '/shared/events.js';
 import { installEventSheetKeys } from './event-sheet-keys.js';
+import { LEVEL_VIEWS, LEVEL_VIEW_LABELS, LEVEL_VIEW_SIZE, applyLevelView, levelView } from '/shared/level-view.js';
 import { appendFormattedComment, commentText } from './comment-format.js';
 import { WATER_SHADER_NAME, effectStarter, shadertoyFromDownload as readShadertoyJson, shadertoyStarter, waterDefaults, waterShaderId } from '/shared/shaders.js';
 import { libraryShader, libraryShadersOfKind, setShaderLibrary, shaderFromLibrary } from '/shared/shader-library.js';
@@ -5028,7 +5029,18 @@ function renderEnvironment() {
     next.environment.lighting = current;
     assign(next.environment.lighting, path.split('.'));
   }, 'Lighting updated');
-  parent.append(make('h2', 'Global illumination'),
+  // How the level is looked at while it plays: the manual's 2D layouts are the same map seen
+  // through an orthogonal camera that follows the player.
+  parent.append(make('h2', 'Level view'));
+  field(parent, 'Play in', select(LEVEL_VIEWS.map(mode => [mode, LEVEL_VIEW_LABELS[mode]]), levelView(project).mode,
+    value => edit(next => applyLevelView(next, value, { size: levelView(next).size }), `Level view: ${LEVEL_VIEW_LABELS[value]}`)));
+  if (levelView(project).mode !== 'firstPerson') field(parent, 'Orthographic size', input(String(levelView(project).size), 'number', value => {
+    const size = Number(value);
+    if (!Number.isFinite(size) || size < LEVEL_VIEW_SIZE.min || size > LEVEL_VIEW_SIZE.max) throw new Error(`Orthographic size must be ${LEVEL_VIEW_SIZE.min}-${LEVEL_VIEW_SIZE.max}`);
+    edit(next => applyLevelView(next, levelView(next).mode, { size }), 'Orthographic size updated');
+  }));
+  parent.append(make('p', 'Top-down and side-on place an orthogonal camera that follows the player and switches to it when the level starts. The camera is an ordinary camera object: move it, resize it or switch away from it with the camera actions.', 'muted'),
+    make('h2', 'Global illumination'),
     make('p', 'Doom lights each sector with one number, so every surface in a room is equally bright. These settings add what that model cannot express: a sky/ground fill, a bounce of each room\'s own light, and a sun with a real shadow. All of it is off until you turn it on, and the palette stays exact while it is off.', 'muted'),
     // A hand-drawn room has no sectors, so nothing in it has a light level until this one exists;
     // and the editing view stays flat on purpose, which is worth saying here rather than leaving a

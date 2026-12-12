@@ -1625,6 +1625,7 @@ export function stepRuntime(project, state, dt, keys, pressed = new Set(), obser
     state.callFunction = (action, event, selection) => {
       const wanted = String(action.function || '').trim().toLowerCase();
       const fn = [...tree.functions.values()].find(item => item.name.toLowerCase() === wanted);
+      if (!wanted) throw new Error(`Event "${event.name || event.id}" calls a function but names none`);
       if (!fn) throw new Error(`Event "${event.name || event.id}" calls an unknown function: ${action.function}`);
       const scope = { functionId: fn.id, variables: {}, returned: undefined };
       (fn.parameters || []).forEach((parameter, index) => {

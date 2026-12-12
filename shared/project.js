@@ -2200,7 +2200,7 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
       if (action.type === 'showMessage') isExpression(action.message) ? expression(action.message) : text(action.message, 'Message', 500);
       // A function call names a declaration that has to exist, and may store its result in a
       // variable that does too — a typo is worth catching while the rule is still being written.
-      if (action.type === 'callFunction') {
+      if (action.type === 'callFunction' && String(action.function || '').trim() !== '') {
         const wanted = String(action.function || '').trim().toLowerCase();
         const fn = (project.functions || []).find(item => item.name.toLowerCase() === wanted);
         assert(fn, `Action calls an unknown function: ${action.function}`);
