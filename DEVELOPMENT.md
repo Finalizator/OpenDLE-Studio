@@ -6449,8 +6449,19 @@ the view is a setting, not a pile of cameras. The preset is found by id, so an a
 is never confused with it.
 
 This is a view, not a second renderer: the map's geometry still gives the depth and the objects are
-sprites, planes and models. Per-layer parallax and scroll — Construct's layer stack — are not
-implemented, which is tracked in [construct-parity.md](./Docs/construct-parity.md).
+sprites, planes and models.
+
+**Layers** carry how they are drawn — `parallaxX`/`parallaxY` (0-4), `elevation`, `opacity` and
+`ui` — edited in the World layers panel and validated in `shared/project.js`. `layerTransform` in
+`shared/world-tools.js` is the single piece of arithmetic: parallax 1 carries a member with the
+world, 0 pins it while the camera moves, and the offset is `-(1 - parallax) × camera position`.
+`public/render.js` applies it to sprites and models, caching only the decision per layer and
+working the offset out each frame; a project whose layers are all at their defaults skips the work
+entirely. A layer marked **As interface** places its members relative to the camera instead, so a
+2D scene can be laid over the 3D view as UI — its `elevation` picks how far in front of the camera
+it sits. Layer opacity is stored and validated but not yet applied (materials are shared), and
+walls and floors do not go through the transform: both are listed in
+[construct-parity.md](./Docs/construct-parity.md).
 
 ### Expressions and predicates
 

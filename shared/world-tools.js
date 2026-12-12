@@ -146,9 +146,57 @@ export function unlockWorldEntities(project, ids) {
   project.worldLockedEntityIds = (project.worldLockedEntityIds || []).filter(id => !wanted.has(id));
 }
 
+/** A world layer's own look, with the defaults a project that never touched them implies. */
+export const LAYER_DEFAULTS = Object.freeze({ parallaxX: 1, parallaxY: 1, elevation: 0, opacity: 1, ui: false });
+
+const clampNumber = (value, low, high, fallback) => {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.min(high, Math.max(low, number));
+};
+
 export function worldLayers(project) {
   project.worldLayers ||= [{ id: 'default', name: 'World', visible: true, locked: false }];
   return project.worldLayers;
+}
+
+/**
+ * What a layer does to its members when it is drawn.
+ *
+ * `parallax` is the manual's: 1 moves with the world, 0 stays put while the camera moves, and
+ * anything between is a depth cue. The offset is therefore `-(1 - parallax) × camera position`,
+ * which is zero at the level's own origin and grows exactly as far as the camera has travelled.
+ *
+ * A **UI layer** (`ui: true`) is the same idea taken to the end: its members sit in front of the
+ * camera at a fixed screen position, so a 2D scene can be laid over the 3D view as an interface —
+ * a menu drawn in the sheet's own objects rather than in the HUD's DOM.
+ */
+export function layerTransform(layer, camera = { x: 0, y: 0, z: 0 }) {
+  const settings = { ...LAYER_DEFAULTS, ...(layer || {}) };
+  const parallaxX = clampNumber(settings.parallaxX, 0, 4, 1);
+  const parallaxY = clampNumber(settings.parallaxY, 0, 4, 1);
+  const elevation = clampNumber(settings.elevation, -32768, 32768, 0);
+  const opacity = clampNumber(settings.opacity, 0, 1, 1);
+  const camX = Number(camera?.x) || 0, camY = Number(camera?.y) || 0, camZ = Number(camera?.z) || 0;
+  if (settings.ui) {
+    // Screen-locked: the member keeps its place in view while the camera moves, and sits in
+    // front of everything else along the camera's own axis.
+    return { dx: camX, dy: camY, dz: camZ + elevation, opacity, onTop: true };
+  }
+  // `+ 0` turns -0 into 0: a still layer and a moving one must compare equal when the camera has
+  // not moved, and -0 makes that comparison a surprise for anyone reading the numbers.
+  return { dx: -(1 - parallaxX) * camX + 0, dy: -(1 - parallaxY) * camY + 0, dz: elevation, opacity, onTop: false };
+}
+
+/** The transform for an object, from the layer it belongs to. */
+export function transformFor(project, item, camera) {
+  const layers = project.worldLayers;
+  if (!layers?.length) return null;
+  const layer = layers.find(entry => entry.id === (item?.worldLayerId || 'default'));
+  if (!layer) return null;
+  const touched = layer.parallaxX !== undefined || layer.parallaxY !== undefined || layer.elevation
+    || layer.opacity !== undefined || layer.ui;
+  return touched ? layerTransform(layer, camera) : null;
 }
 
 export function createWorldLayer(project, name) {
@@ -167,6 +215,13 @@ export function setWorldLayer(project, id, patch) {
   if (patch.name !== undefined) layer.name = String(patch.name).trim().slice(0, 100) || layer.name;
   if (patch.visible !== undefined) layer.visible = Boolean(patch.visible);
   if (patch.locked !== undefined) layer.locked = Boolean(patch.locked);
+  // How the layer is drawn: the manual's parallax pair, its depth above the floor, its opacity,
+  // and whether it is an interface layer laid over the 3D view.
+  if (patch.parallaxX !== undefined) layer.parallaxX = clampNumber(patch.parallaxX, 0, 4, 1);
+  if (patch.parallaxY !== undefined) layer.parallaxY = clampNumber(patch.parallaxY, 0, 4, 1);
+  if (patch.elevation !== undefined) layer.elevation = clampNumber(patch.elevation, -32768, 32768, 0);
+  if (patch.opacity !== undefined) layer.opacity = clampNumber(patch.opacity, 0, 1, 1);
+  if (patch.ui !== undefined) layer.ui = Boolean(patch.ui);
   if (patch.delete && id !== 'default') project.worldLayers = worldLayers(project).filter(item => item.id !== id);
   return layer;
 }

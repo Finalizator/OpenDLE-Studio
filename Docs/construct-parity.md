@@ -22,7 +22,7 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | System: Wait / Wait for signal | partial — `emitSignal` / `onSignal` deliver signals, but `Wait` needs an action scheduler that can resume a rule mid-list, so `Wait` and `Wait for previous actions to complete` are absent |
 | System: Trigger once while true | partial | the rule's **Once** flag does it at event level; the manual's version can sit mid-chain |
 | System: groups | done | `eventGroups` + `setGroupActive` + `groupActive` |
-| System: layers | partial — world layers exist as visibility/edit-lock groups (`project.worldLayers`, `worldLayerId`); per-layer parallax, scroll, opacity, scale and depth are **not** implemented, so a 2D level has one plane of depth rather than Construct's stacked layers |
+| System: layers | partial — a layer carries `parallaxX`/`parallaxY` (0-4), `elevation`, `opacity` and a `ui` flag, and sprites and models are drawn through `layerTransform` (`shared/world-tools.js`); the World layers panel edits them. **Layer scroll, scale and blend mode are not implemented**, and `opacity` is stored and validated but not yet applied to the material |
 | System: layouts | partial | campaign levels (`game_level_select`, `loadGameLevel`, `finishLevel`) rather than layouts; no `Restart layout`, `Recreate initial objects` |
 | System: memory management, loaders | n/a | assets stream per level; no loader-layout progress model |
 | System: save slots / JSON save | partial | save files (`saveGame`/`loadGame` slots, `saveGameState`, `saveVariables`) exist; `SaveStateJSON` / `Load from JSON` are not exposed to rules |
@@ -88,25 +88,34 @@ action — and the map's own geometry still gives the depth, with sprites and pl
 What a Construct layout has and this does not: **layers with their own parallax, scroll, scale and
 opacity**, a 2D-only authoring surface (no sectors), and the layer/layout expressions.
 
-### Layer parallax — the plan for the last 2D piece
+### 2D as an interface over the 3D view
 
-`project.worldLayers` currently carries `{ id, name, visible, locked }` and members point at it
-with `worldLayerId` (entities, walls and sectors alike). Construct's layer also has a **parallax
-factor, a scroll offset, a scale and an opacity**, and that is what makes a 2D layout have depth:
+A layer marked **As interface** (`ui: true`) places its members relative to the camera instead of
+the level, so a 2D scene can be laid over the 3D view as UI: the layer's parallax is ignored, the
+member keeps its offset from the camera as it moves, and its `elevation` decides how far in front of
+the camera it sits — negative for a top-down view, whose camera looks down, so the interface layer
+wants an elevation that puts it below the camera's own height. Objects on such a layer are still
+ordinary map objects: they can be moved, animated and switched by rules.
 
-1. `shared/world-tools.js`: add `parallaxX`/`parallaxY` (0-2, default 1), `elevation` (z offset,
-   default 0) and `opacity` (0-1, default 1) to `createWorldLayer`/`setWorldLayer`, with the same
-   clamping the other fields get, and validate them in `shared/project.js`.
-2. A pure helper `layerTransform(layer, cameraWorld)` returning `{ dx, dy, dz, opacity }` where
-   `dx = -(1 - parallaxX) * cameraWorld.x` (parallax 1 moves with the world, 0 is fixed to the
-   screen) — unit-tested, because this is the arithmetic that has to be right.
-3. `public/render.js`: the three per-frame placement sites for models, sprites and sprite planes
-   add that offset to the world position and multiply the material opacity. Guard it so a project
-   whose layers are all at the defaults skips the work entirely.
-4. The World layers panel gets the three fields; `layer_set` (tools) gets them too.
-5. Verification: `sceneStats()`-style read-back of a node's world position in the CDP harness, not
-   a screenshot — assert a sprite on a parallax-0 layer keeps its world position while the camera
-   moves twice as far, and one on parallax-1 moves with it.
+### Layer parallax — what is done and what is not
+
+Done: the fields and their clamping (`setWorldLayer`), validation (`shared/project.js`),
+`layerTransform`/`transformFor` with unit tests, the World layers panel controls, and the renderer
+applying the offset to sprites and models through one lookup per node that is skipped entirely when
+no layer asks for a transform.
+
+Still open:
+
+1. **Opacity on the material.** The value is stored, validated and returned by `layerTransform`, but
+   sprite materials are shared between sprites, so multiplying `material.opacity` would fade every
+   sprite that shares it. Doing it properly means a per-layer material variant.
+2. **Layer scroll and scale** (Construct's `Set layer scroll`/`Set layer scale`), which need the
+   scroll offset and the layer's own zoom in the same transform.
+3. **Walls, sectors and brushes on a layer.** Only sprites and models go through `layerTransform`
+   today; the geometry builder places walls and floors in the level's own space.
+4. **Blend modes.**
+5. Verification to add: a node's world position read back through the CDP harness with the camera
+   moved, rather than a screenshot.
 
 ## Suggested order for what is left
 

@@ -1741,6 +1741,23 @@ export function validateProject(project, { gameLevelIds, fast = false } = {}) {
     if (group.color !== undefined) assert(colorPattern.test(group.color), 'Group colour must be #rrggbb');
     if (group.textColor !== undefined) assert(colorPattern.test(group.textColor), 'Group text colour must be #rrggbb');
   }
+  // World layers: a name, what the editor may do with them, and how they are drawn. A layer that
+  // carries nonsense (a parallax of "far", an opacity of 3) would reach the renderer, so the
+  // numbers are checked here like every other authored number.
+  const layers = project.worldLayers || [];
+  array(layers, 'World layers', 64);
+  const layerIds = new Set();
+  for (const layer of layers) {
+    text(layer.id, 'Layer id', 80);
+    assert(!layerIds.has(layer.id), `Duplicate world layer id: ${layer.id}`);
+    layerIds.add(layer.id);
+    text(layer.name, 'Layer name', 100);
+    for (const flag of ['visible', 'locked', 'ui'])
+      if (layer[flag] !== undefined) assert(typeof layer[flag] === 'boolean', `Layer ${layer.name} ${flag} must be true or false`);
+    for (const key of ['parallaxX', 'parallaxY']) if (layer[key] !== undefined) number(layer[key], `Layer ${layer.name} parallax`, 0, 4);
+    if (layer.elevation !== undefined) number(layer.elevation, `Layer ${layer.name} elevation`, -32768, 32768);
+    if (layer.opacity !== undefined) number(layer.opacity, `Layer ${layer.name} opacity`, 0, 1);
+  }
   const functions = project.functions || [];
   array(functions, 'Functions', 100);
   const functionNames = new Set();

@@ -7,6 +7,7 @@ import { createPostFxStack, toDisplaySpace } from './post-fx-pass.js';
 import { LUT_SIZE, lutTableBytes, postFxParamDefault, postFxSignature } from '/shared/post-fx.js';
 import { validateShaders } from '/shared/shaders.js';
 import { sectorGeometry, createSectorIndex, entitySector, sectorShapes, sectorSurfaces, surfaceMaterials } from '/shared/sectors.js';
+import { layerTransform } from '/shared/world-tools.js';
 import { lowerTextureTop, wallQuadUv, flatUv, brushFaceUv } from '/shared/uv.js';
 import { wallFaceTriangles } from '/shared/wall-openings.js';
 import { brushGeometry, brushPolygonTriangles, isWaterBrush } from '/shared/brushes.js';
@@ -1095,6 +1096,35 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
   const loader = new THREE.TextureLoader();
   let physics = null, environmentTarget = null;
   const models = new Map(), modelList = [], mixers = new Set(), pointLights = [];
+  /**
+   * What the world layer an object belongs to does to it: parallax, elevation and whether the
+   * layer is an interface laid over the 3D view. `null` for the common case — a project whose
+   * layers are all at their defaults pays one lookup per node per frame, not a transform.
+   *
+   * The offset has to be worked out every frame, because it depends on where the camera is; only
+   * the table of ids and the decision that a layer needs one are kept, and both are rebuilt when
+   * an edit replaces the layer list.
+   */
+  let layerTable = null;
+  const layersById = () => {
+    if (layerTable?.source !== project.worldLayers) {
+      const map = new Map((project.worldLayers || []).map(layer => [layer.id, layer]));
+      const looked = new Map();
+      for (const [id, layer] of map) looked.set(id, Boolean(layer.parallaxX !== undefined || layer.parallaxY !== undefined ||
+        layer.elevation || layer.opacity !== undefined || layer.ui));
+      layerTable = { source: project.worldLayers, map, looked };
+    }
+    return layerTable;
+  };
+  const layerFor = item => {
+    if (!project.worldLayers?.length) return null;
+    const table = layersById();
+    const id = item?.worldLayerId || 'default';
+    if (!table.map.has(id)) return null;
+    return table.looked.get(id) ? layerTransform(table.map.get(id), cameraInMap(camera)) : null;
+  };
+  /** The view camera's position in map units (x east, y south, z up). */
+  const cameraInMap = view => ({ x: view.position.x, y: view.position.z, z: view.position.y });
   // The authored sun's shadow casters, and which objects a layer-limited camera hid so the
   // player's own view can show them again.
   const sunLights = [];
@@ -4092,7 +4122,9 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         if (!entity) continue;
         if (editor) entry.object.scale.setScalar(entity.modelScale ?? 32);
         const sector = sectorOf(entity);
-        entry.root.position.set(entity.x, entity.z ?? (sector?.floorHeight || 0) + (entity.elevation || 0), entity.y);
+        const look = layerFor(entity);
+        entry.root.position.set(entity.x + (look?.dx || 0),
+          (entity.z ?? (sector?.floorHeight || 0) + (entity.elevation || 0)) + (look?.dz || 0), entity.y + (look?.dy || 0));
         // Yaw, model tilt and a physics rotation all compose into one quaternion, so a
         // model can be tilted or stood on its head without affecting its facing.
         if (entity.rotation || entity.modelTilt) entry.root.quaternion.fromArray(modelOrientation(entity));
@@ -4246,7 +4278,9 @@ struct FragmentOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: 
         sprite.scale.set(placement.drawWidth, placement.height, 1);
         sprite.userData.shift = placement.shift;
         sprite.userData.offsetY = placement.offsetY;
-        sprite.position.set(placement.centre.x, placement.centre.y, placement.centre.z);
+        const look = layerFor(entity);
+        sprite.position.set(placement.centre.x + (look?.dx || 0), placement.centre.y + (look?.dz || 0),
+          placement.centre.z + (look?.dy || 0));
         // Report the first enemy sprites so a log can answer "why is it drawn buried"
         // with the real numbers instead of a guess.
         if (sector && !editor && report.length < 4 && entity.type === 'enemy') report.push({

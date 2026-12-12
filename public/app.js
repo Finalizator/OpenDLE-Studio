@@ -6566,7 +6566,31 @@ function renderWorldLayers() {
       edit(next => { setWorldLayer(next, layer.id, { locked: !live().locked }); }, 'World layer lock changed');
       renderWorldLayers();
     });
-    row.append(name, visible, locked);
+    // How the layer is drawn: the manual's parallax pair, its depth, its opacity, and whether it
+    // is an interface layer. A number field per property, so a value can be typed exactly.
+    const numbers = make('div', undefined, 'world-layer-numbers');
+    const numberField = (label, key, step, min, max, fallback) => {
+      const input = document.createElement('input');
+      input.type = 'number'; input.step = step; input.min = min; input.max = max;
+      input.value = String(live()[key] ?? fallback);
+      input.title = label;
+      input.setAttribute('aria-label', `${label} for ${layer.name}`);
+      input.addEventListener('change', () => {
+        edit(next => setWorldLayer(next, layer.id, { [key]: Number(input.value) }), `${label} updated`);
+        renderWorldLayers();
+      });
+      return input;
+    };
+    numbers.append(numberField('Parallax X', 'parallaxX', '0.05', 0, 4, 1),
+      numberField('Parallax Y', 'parallaxY', '0.05', 0, 4, 1),
+      numberField('Elevation', 'elevation', '8', -32768, 32768, 0),
+      numberField('Opacity', 'opacity', '0.05', 0, 1, 1));
+    const ui = make('button', live().ui ? 'As interface' : 'In the world');
+    ui.addEventListener('click', () => {
+      edit(next => setWorldLayer(next, layer.id, { ui: !live().ui }), 'Layer interface mode changed');
+      renderWorldLayers();
+    });
+    row.append(name, visible, locked, ui, numbers);
     list.append(row);
   }
   const create = make('button', '+ Create layer');
