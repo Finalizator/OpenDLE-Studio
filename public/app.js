@@ -4516,6 +4516,7 @@ function renderEvents() {
   const count = project.events.filter(matchesScope).length;
   $('script-count').textContent = `${count} events`;
   renderFunctions();
+  renderEventVariables();
   if (!count) appendEmptySheetHint(parent, owner, currentSheet);
   project.events.forEach((event, index) => {
     if (!matchesScope(event)) return;
@@ -4780,6 +4781,53 @@ function openFunctionDialog(existing = null) {
   dialog.append(...actions);
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
   document.body.append(dialog); dialog.showModal();
+}
+
+/**
+ * The manual's "Add variable": project variables, editable from the sheet that reads them.
+ *
+ * A variable's *type* is its initial value's type — a rule that assigns a different type is refused
+ * — so the editor offers one field per variable and derives the type from what is typed.
+ */
+function renderEventVariables() {
+  const list = $('event-variables'); if (!list) return;
+  list.replaceChildren();
+  const entries = Object.entries(project.variables || {});
+  if (!entries.length) list.append(make('p', 'No variables yet.', 'muted'));
+  for (const [name, value] of entries) {
+    const row = make('div', undefined, 'event-variable');
+    const set = (next, message) => edit(project2 => { project2.variables[name] = next; }, message);
+    row.append(make('span', `${name}: ${typeof value}`, 'event-variable-name'));
+    if (typeof value === 'boolean') {
+      row.append(checkbox('Value', value, checked => set(checked, `${name} set`)));
+    } else {
+      row.append(input(String(value), typeof value === 'number' ? 'number' : 'text', text => {
+        const next = typeof value === 'number' ? Number(text) : text;
+        if (typeof value === 'number' && !Number.isFinite(next)) { status('A number variable needs a number', true); return; }
+        set(next, `${name} set`);
+      }));
+    }
+    row.append(button('Remove', () => edit(next => {
+      if (next.events.some(event => [...eventConditions(event), ...event.actions].some(command =>
+        command.variable === name || (isExpression(command.value) && command.value.expr.includes(`global("${name}")`)))))
+        throw new Error(`${name} is still used by a rule; remove those references first`);
+      delete next.variables[name];
+    }, `${name} removed`), 'danger'));
+    list.append(row);
+  }
+  let draftName = '', draftValue = '0';
+  const add = make('div', undefined, 'event-variable');
+  add.append(input('', 'text', text => { draftName = text; }), input(draftValue, 'text', text => { draftValue = text; }),
+    button('+ Variable', () => {
+      try {
+        const name = draftName.trim();
+        if (!name) throw new Error('Give the variable a name');
+        const numeric = Number(draftValue);
+        const value = draftValue === 'true' ? true : draftValue === 'false' ? false : Number.isFinite(numeric) && String(numeric) === draftValue.trim() ? numeric : draftValue;
+        edit(next => { if (Object.hasOwn(next.variables, name)) throw new Error(`${name} already exists`); next.variables[name] = value; }, `${name} added`);
+      } catch (error) { status(error.message, true); }
+    }));
+  list.append(add);
 }
 
 /** The strip above the sheet: one row per declared function, with a way into its rules. */

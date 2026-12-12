@@ -285,6 +285,16 @@ export function installEventSheetKeys(deps) {
         select.dispatchEvent(new Event('change', { bubbles: true }));
         return;
       }
+      case 'v': {
+        // The manual's "Add variable": open the project's variable list and put the cursor in its
+        // name field, which is where an author who pressed V wants to type.
+        const box = document.getElementById('event-variables-box');
+        if (!box) return;
+        event.preventDefault();
+        box.open = true;
+        box.querySelector('#event-variables input')?.focus();
+        return;
+      }
       case 'q': {
         if (!card) return;
         event.preventDefault();

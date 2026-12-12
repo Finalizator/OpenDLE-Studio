@@ -17,7 +17,7 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | System: build the tests the manual documents | done | `evaluateExpression`, `betweenValues`, `betweenAngles`, `clockwiseFrom`, `withinAngle`, `valueIsType`, `testRegex`, `timeCompare` |
 | System: loops | done | `repeat`, `forLoop`, `repeatWhile`, `stopLoop`, `LoopIndex()` / `LoopIndex(name)` |
 | System: Else | done | `elseEvent`, including chains and sub-event positions |
-| System: variables | done | `setVariable`, `addVariable`, `subtractVariable`; object variables via `setObjectVariable` / `addObjectVariable` |
+| System: variables | done | `setVariable`, `addVariable`, `subtractVariable`; object variables via `setObjectVariable` / `addObjectVariable`; the sheet's **Event variables** box adds, edits and removes project variables |
 | System: time | partial | `everySeconds` and `oncePerTic` exist, and `setTimeScale` scales the game clock (0 freezes it) with `timescale`, `wallclocktime`, `wallclockdt`, `tickcount` and `fps` reading the clocks; per-object time scale is absent |
 | System: Wait / Wait for signal | partial — `emitSignal` / `onSignal` deliver signals, but `Wait` needs an action scheduler that can resume a rule mid-list, so `Wait` and `Wait for previous actions to complete` are absent |
 | System: Trigger once while true | partial | the rule's **Once** flag does it at event level; the manual's version can sit mid-chain |
@@ -68,7 +68,7 @@ Legend: **done** — implemented and tested here. **partial** — the behaviour 
 | Keyboard: `C` add condition, `A` add action, `S` sub-event, `E` event, `G` group, `Q` comment, `D` disable, `I` invert, `Y` OR, `X` Else, `Enter` edit, `Delete` delete | done |
 | Keyboard: `F2` bookmark, `Ctrl+F2`/`Shift+F2` next/previous, `Ctrl+F` find with `Enter` for the next match, `Ctrl`+wheel text size | done |
 | `Ctrl`+drag duplication of a rule, condition or action | done — a rule brings its sub-events with new ids |
-| `V` add variable | not done — there is no event-variable UI to add one into |
+| `V` add variable | done — an "Event variables" box in the sheet lists the project's variables, adds, edits and removes them, and `V` opens it with the cursor in the name field |
 | Selection survives an edit | done — the sheet re-renders on every edit, so the row is found again by id |
 | Group colours (background and text) | done — two colour fields in the group dialog |
 | Comment colours | done — a colour field on each rule |

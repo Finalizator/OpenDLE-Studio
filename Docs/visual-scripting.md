@@ -870,6 +870,7 @@ activate in the shot's original frame.
 | for a counter from one value to another | `forLoop` | — | name, from, to, step |
 | while the following conditions hold | `repeatWhile` | — | — |
 | else (the rule above did not run) | `elseEvent` | — | — |
+| repeat this rule N times | `repeat` | — | count |
 | a value is true | `evaluateExpression` | — | value |
 | a value is between two values | `betweenValues` | — | value, lower, upper |
 | an angle is between two angles | `betweenAngles` | — | value, from, to |
